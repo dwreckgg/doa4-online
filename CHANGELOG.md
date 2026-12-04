@@ -1,182 +1,89 @@
 # Changelog
 
-## 0.3.9 (2026-12-03)
+## 0.3.9 (2026-12-04)
 
 **Join the Discord: [discord.gg/3VtKVreXww](https://discord.gg/3VtKVreXww)**
 
 ### New
-- **DOA ONLINE is back: the game's own online mode, with public rooms of up to 6 players.** Pick **DOA ONLINE** on
-  MODE SELECT. The game signs in to a server that stands in for Xbox Live, so you can use the game's own lobbies, rooms
-  and ranking boards. It is on for everyone, with nothing to set up. Every match played through a public lobby is
-  ranked; private matches through a lobby code still work as before (Esc menu > **Online** tab) and don't affect your
-  rank. The project owner may reset all ranks in the future, for example when rollback netcode is released; avatars,
-  lobbies, cosmetics and Zack cash are never reset. Both players need the same release.
-- **No voice chat.** There is no voice chat. You can type messages to other players only in the avatar lobby, after you
-  leave the match queue.
-- **Everything from retail Dead or Alive 4 is unlocked in DOA ONLINE rooms.** In a room, every character and costume
-  of retail Dead or Alive 4 and the stages Nassau Station, Biolab Core and Tatami are open for everyone, whatever each
-  player has unlocked, and all stages are offered in Tag battle. Your own save is not changed by this. Not included:
-  Alpha-152, the extra kimonos, the opera dress, Christie's extra costume, and costumes that are not from retail Dead or
-  Alive 4 (DOA2U costumes, DOAX2 swimsuits and the colour costumes). Extra costumes are planned for DOA ONLINE later,
-  once the public lobbies are more polished. A costume bought in Zack's Shop is still saved to your game as before.
-- **Matches in rooms wait for the other player's input instead of skipping a moment.** If the other fighter's input is
-  late, your game waits a few milliseconds inside the frame (at most 16 ms) instead of dropping a step, and each input
-  is also sent again with the last few, so one lost packet costs nothing.
-- **The players in your room, with your ping to them.** In the Esc overlay menu's **Online** tab, under **Current
-  Connections**, each other player in the room shows as "NAME: ping N ms, auto input delay = N frames", or "NAME:
-  measuring" until the game has a ping for them.
-- **Gamertags.** The Online tab has a **Gamertag** field; it says "DOA ONLINE: signed in as <name>" once you are in. A
-  new gamertag is used from the next start.
-- **Gamertags can have spaces and lower case, like Xbox Live.** 1 to 15 characters: letters (either case, kept as
-  typed), digits and single spaces; the first character is a letter; no space at the start or the end and no two
-  spaces in a row. Gamertags in room lists and on the ranking boards show as typed. Every gamertag that worked before
-  still works. Two players can use the same gamertag.
-- **Online leaderboards are live.** Survival, Time Attack and the other ranking boards hold every player's results on
-  the DOA ONLINE server, so you can see where you rank against everyone. WORLD RANKING > Popularity and > Strength are
-  not available yet.
-- **DOA2U costumes, from your own copy of Dead or Alive 2 Ultimate (the NTSC version).** Like the DOAX2 swimsuits,
-  the game builds them on your PC from your own disc image or folder: on the first start (the setup screen's DOA2U
-  step, under the swimsuits) or any time in the Esc menu (**Extras** tab, **Import DOA2U costumes...**). The first
-  import downloads the DOA2U importer from this release's GitHub page once (about 171 MB, about 412 MB on disk, in the
-  `doa2u` folder beside `dead_or_alive_4.exe`), so it needs an internet connection; later imports, and later game
-  updates whose importer did not change, download nothing. The first import took 9 to 11 minutes on the developer's
-  PC (AMD Ryzen 7 9800X3D, 32 GB DDR5-5600, Samsung 990 PRO NVMe SSD, GeForce RTX 5070), not counting the download;
-  it can take longer on a slower PC. Importing again later reuses what was already built (about 20 seconds when
-  nothing changed). The costumes are offline only for now: online sessions use DOA4's own costumes. They will be made
-  available online in a future update. Windows only for now. Built on the DOA2U model editor and import tool by
-  cambion0685 (Discord), used with their permission: thank you, this is what made the DOA2U costumes in DOA4 possible
-  (THIRD_PARTY_NOTICES.md).
-- **58 DOAX2 swimsuits (24 new).** The DOAX2 swimsuit import now builds 58 swimsuits. It writes about 535 MB into
-  your saves folder and needs about 600 MB free there while it works. If you imported the 34 swimsuits of an earlier
-  version, use **Import again...** (Esc menu, **Extras** tab) to get the new ones.
-- **RecompLauncher can install the game.** The download is now `DOA4-<tag>-Windows-x64.zip` and carries a
-  `recomplauncher.json`, so [RecompLauncher](https://github.com/elripalda/RecompLauncher) can set the game up from
-  your own copy and back up its saves (issue #27).
-- **The hotkeys can be rebound.** The Controls tab of the Esc menu has a **Hotkeys** table: the menu, fullscreen,
-  photo, frames per second, online ping, audio-glitch mark, diagnostics, debug, settings and console keys. Click a
-  key and press the one you want, **Clear** a row, or use **Reset hotkeys**. A key another row already uses is
-  swapped, the menu always keeps a key, and your keys are kept for the next start, also after an online session.
-- **F11 switches between fullscreen and windowed.** From windowed it goes to borderless fullscreen, or to exclusive
-  fullscreen when exclusive was your last fullscreen pick. During an online session the change is not saved.
-- **The controller opens the Esc menu.** The Xbox / PS button (also Share on a Series controller and the PS
-  touchpad) opens and closes the menu, and the controller then drives it: D-pad or left stick to move, A to press,
-  B to go back, LB and RB for the tabs. The game does not see that button. It needs the SDL input backend (the
-  default); Windows' Xbox Game Bar and Steam's overlay may also react to that button, and the README says how to
-  turn them off.
-- **Quit Game asks first.** The Esc menu's **Quit Game** opens a small window, "Quit the game? Any unsaved progress
-  will be lost." (in an online session also "You will leave the online session."; while a DOA2U or DOAX2 costume
-  import is running, also that the import will stop and is offered again at the next start): **Quit** closes the
-  game, and **Cancel** (highlighted first) or the controller's **B** goes back to the menu.
-- **Alpha-152's teleport light takes her colour costume's colour.** In one of her colour costumes, the light of her
-  teleport is drawn in that costume's colour instead of the retail teal, for each fighter on its own (also in Tag,
-  online and in replays).
-- **F8 saves a frame-by-frame trace.** In an online session, F8 marks a glitch, and about 2 seconds later the last 12
-  seconds (each frame's timings, the network wait, the sound output and the pads) are saved as `trace_f<frame>.csv`
-  in the session's folder; a session that ends in the game (not after a crash) also saves `trace_end_f<frame>.csv`.
-  The trace is only written to your own disk: nothing is sent to the other player and nothing in the match changes.
-- **The Online tab says what your router did.** While you host, a **Router:** line shows whether the router opened
-  the game's port (UPnP, PCP or NAT-PMP), sits behind another router or your internet provider's equipment, or whether the game's
-  traffic may leave through another address (a VPN). When the port cannot be reached from outside, the hint says to
-  let the other player host (or to use **Reach out** with their code), and a joiner's connect-timeout message, when
-  the game saw nothing more specific, now asks the two players to swap who hosts.
-- **The Online tab shows the delay Auto picks.** Once the other player has connected, the host sees the line "For this
-  ping (42 ms), Auto picks 3 frames." under the input delay, so a host who prefers **Manual** can compare.
-- **The host's game also tries PCP / NAT-PMP.** When UPnP finds no router or the router refuses it, the hosting game
-  now asks the router to open its port with PCP or NAT-PMP instead. The **Router:** line says which way worked:
-  (UPnP), (PCP) or (NAT-PMP).
-- **Read release notes.** The Online tab has a **Read release notes** button next to **Check for Updates**. It opens
-  the releases page on GitHub in your browser (not during online play).
-- **The Online tab says why a join did not connect.** When a join does not connect, the Online tab says what the game
-  saw - the host answered from another port, the host's Reach out came but your joins got no answer, or the code holds
-  your own internet address - and what to try; the host is told when a player reached it but the host's answers do not
-  reach that player.
-- **Joining works through more routers.** While a join connects, both games also knock on the ports next to the
-  other player's (up to three above and one below), an idea from Melee Unlocked. When the host uses **Reach out** and
-  its router gave the host's game another port, the joiner now follows the host's game to that port.
-- **Online, the sound no longer crackles in a slow match.** When an online match runs below full speed, the sound
-  now slows with it instead of breaking into short gaps and pops; in a slow match it plays a little lower in pitch.
-  At full speed nothing changes. Each player chooses for their own PC: Esc menu > Game, under Volume, **Slow the
-  sound with the game (online)** (on by default).
-- Message boxes (save device, sign in, yes/no) answer to the player's pad, Enter and Esc; the mouse still works.
-- **Ping and input delay during online matches.** While you fight online (a DOA ONLINE room match or a session with
-  a code), a small box at the top of the screen, above "VERSUS", shows your ping to the other fighter (in Tag, the
-  largest ping to the other fighters) and the match's input delay, for example "Ping 42 ms" beside "Delay 3 frames".
-  It is on by default. F9 hides it until the game closes; the Online tab's **Show ping and input delay during
-  matches** checkbox turns it off for good (change it outside an online session). A game that only watches a match
-  shows nothing. It replaces the old F9 box in the top right corner.
+- **DOA ONLINE is back (public lobbies, rooms, and leaderboards).** Pick **DOA ONLINE** on MODE SELECT to join public
+  rooms of up to 6 players and compete on live online leaderboards (Survival, Time Attack, and more; Popularity and
+  Strength rankings are not available yet). Nothing to configure and no Xbox account needed. All retail DOA4 characters,
+  costumes, and stages are unlocked inside DOA ONLINE rooms (your own save is untouched; extra/imported costumes are
+  offline-only for now and planned for DOA ONLINE in a future update). Public lobby matches are ranked; private
+  lobby-code matches (Esc menu > **Online**) still work as before and are unranked. There is no voice chat (text chat
+  works in the avatar lobby). You can set a custom **Gamertag** (1-15 letters, numbers, and single spaces) and view
+  everyone's ping and input delay in the **Online** tab.
+- **Lower input delay (down to 1 frame) and smoother online play.** Both public DOA ONLINE rooms (including 3-4 player
+  Tag) and private lobby-code matches now cut input delay by **1 to 2 frames** while holding a steady 60 fps. Manual
+  input delay now ranges from **1 to 8 frames** (previously 2 to 8), and **Auto** picks lower delay across every ping
+  tier. A compact in-match **Ping & Delay** HUD now shows at the top of the screen during online fights (toggle with
+  **F9** or in the **Online** tab), and online audio now smoothly slows down instead of crackling during laggy matches
+  (Esc menu > **Game** > **Slow the sound with the game (online)**).
+- **DOA2U costumes (from your own NTSC Dead or Alive 2 Ultimate disc/folder).** Import DOA2U costumes during first-time
+  setup or from Esc menu > **Extras** > **Import DOA2U costumes...**. The first import downloads the importer tool once
+  (~171 MB) and builds the costumes on your PC (~9-11 minutes on a fast PC; re-imports take ~20 seconds). Offline and
+  Windows only for now. Built on the DOA2U model editor and import tool by cambion0685 (Discord), used with permission.
+- **58 DOAX2 swimsuits (+24 new).** The DOAX2 swimsuit import now builds 58 swimsuits from your USA DOAX2 disc/folder
+  (~535 MB in your saves folder). If you imported the old 34, use **Import again...** in the **Extras** tab to add the
+  new ones.
+- **Controller menu support, rebindable hotkeys, and quality-of-life upgrades.**
+  - Open and navigate the Esc menu with your controller (Xbox / PS button, Series Share, or PS touchpad; requires default
+    SDL input).
+  - Rebind all game hotkeys under **Controls > Hotkeys**, and toggle fullscreen/windowed anytime with **F11**.
+  - **Quit Game** now asks for confirmation before closing.
+  - **Alpha-152's teleport light** now matches her colour costumes (including Tag, online, and replays).
+  - **RecompLauncher** support (`DOA4-<tag>-Windows-x64.zip` includes `recomplauncher.json`).
+  - Improved connection troubleshooting: automatic PCP / NAT-PMP router fallback, better port traversal for strict
+    routers, clear router/connection hints in the **Online** tab, and a **Read release notes** button.
+
+### Performance & Netcode Benchmarks
+
+Measured against the previous local 0.3.9 build on the test PC (Ryzen 7 9800X3D, RTX 5070, 1440p / 2x render scale):
+
+- **Netcode & Input Delay:**
+  - **1-frame delay (16.7 ms) on low ping:** Live 20 ms ping matches held **60.4 fps** with **99.95% stall-free play**
+    (only 4 brief stalls across a full ~7,500-frame match) and **0 desyncs**.
+  - **Much smoother on high ping:** At 116 ms ping pushed down to 3-frame delay, match stalls dropped by **80.4%**
+    (1,338 -> 262 stalls) and match speed rose **+14.1%** (51.35 -> 58.60 ticks/s), with **0 desyncs** across 14,988
+    live test frames.
+
+  | Ping | Previous Auto delay | New Auto delay | Saved |
+  |---|---|---|---|
+  | <= 25 ms (LAN / local fiber) | 2 frames (33.3 ms) | **1 frame (16.7 ms)** | **-16.7 ms (-50%)** |
+  | 26-65 ms (regional) | 3 frames (50.0 ms) | **2 frames (33.3 ms)** | **-16.7 ms (-33%)** |
+  | 66-105 ms (cross-region) | 4-5 frames (66.7-83.3 ms) | **3 frames (50.0 ms)** | **-16.7 to -33.3 ms** |
+  | 106-140 ms (long-distance) | 5 frames (83.3 ms) | **4 frames (66.7 ms)** | **-16.7 ms (-20%)** |
+  | 141-175 ms | 6 frames (100.0 ms) | **5 frames (83.3 ms)** | **-16.7 ms (-17%)** |
+  | 176-210 ms | 7 frames (116.7 ms) | **6 frames (100.0 ms)** | **-16.7 ms (-14%)** |
+  | 211-245 ms | 8 frames (133.3 ms) | **7 frames (116.7 ms)** | **-16.7 ms (-13%)** |
+  | > 245 ms | 8 frames (133.3 ms) | **8 frames (133.3 ms)** | -- |
+
+  *(In DOA ONLINE rooms, the room host's Auto/Manual setting decides when they fight; when spectating, fighters who all
+  choose a lower Manual delay use the highest of their picks. If a match ever feels like slow motion, raise Manual delay
+  by 1 frame.)*
+- **GPU:** **18.7% less total GPU time per frame** overall (3.69 ms -> 3.00 ms; **-14.9%** during fights: 4.08 ms ->
+  3.47 ms) and **64.5% faster frame resolve** (1.11 ms -> 0.40 ms) by only reading back frames from the GPU when taking
+  a photo instead of on every frame.
+- **CPU:** **9.8% lower main-thread CPU usage**, **4.7% lower background worker CPU usage**, and **9.9% less
+  graphics-thread CPU time** per frame (4.28 ms -> 3.85 ms) from faster math, lighter thread waiting, and reduced
+  per-frame overlay/menu overhead.
+- **Online Server & Logs:** Online relay packet forwarding is **2.3x faster** (**-56.9%** CPU time, zero memory
+  allocations per packet), connection auth is **1.6x-1.8x faster**, and room lookups under load are **1.9x faster**
+  (verified live across 27,409 relayed packets with 0 errors). Client online log files are also **94.3% smaller**
+  (13,649 harmless background warnings eliminated).
 
 ### Fixed
-- **The Esc menu stays inside the game window.** A long message on the Online tab made the menu wider than the game
-  window, so its right side was cut off. The message now wraps inside the menu, and if the menu still grows it moves
-  left to stay inside the window.
-- **Crash message when you close the game window (issue #22).** Since 0.3.4, closing the window often ended with
-  "closed with code -1073741819 (access violation)". The game shuts its threads down when you close it, and some of
-  them were napping while they waited for the graphics side; the next wake-up touched a thread that was already gone.
-  The game now stops those wake-ups before it shuts the threads down, also in online matches, recordings and replays.
-  Saves and settings were never affected. In tests, closes crashed 5 of 6 times before and 0 of 25 after (menus,
-  offline and recording).
-- **Saving settings with the F4 overlay no longer breaks the settings file.** **Save to config** in the F4 overlay
-  broke the settings file when a value held a quote or a backslash (for example a custom photo folder). Such values
-  are now saved correctly. A file an earlier build already broke is not loaded at start (the game starts with default
-  settings, and the settings in that file do not come back): set what you need and press **Save to config** again to
-  write a good file, or delete `dead_or_alive_4.toml`.
-
-### Input delay in DOA ONLINE (public lobbies)
-
-- **Public lobbies need about one frame more input delay than private matches.** A match in DOA ONLINE's public
-  lobbies runs on the retail game's own Xbox Live netcode, which waits for the other player's input in a way that
-  costs about one frame more than a private match through a lobby code. In the developer's tests at a 116 ms ping, a
-  private match ran at full speed (the game's normal 60 steps a second) with an input delay of 3 frames, and a
-  public-lobby match needed 4.
-- **One frame less input delay in public DOA ONLINE, still at a steady 60fps.** We updated the retail Xbox Live
-  netcode so matches in public DOA ONLINE rooms can be played with one frame less input delay than before and still
-  hold a steady 60fps. In our tests, a player with a 116 ms ping can now play at 4 frames of delay instead of 5, and
-  at 150 ms at 5 instead of 6. It is on for everyone, with nothing to set. It works in one-on-one matches; tag
-  matches with four players don't get the lower delay yet.
-- **Want even less delay? Play a private match.** You can always play a private match through a lobby code instead
-  (Esc menu > **Online** tab). It doesn't use the retail netcode, so it can run just as smoothly with one frame less
-  input delay than a public DOA ONLINE room.
-- **How Auto picks the delay.** On **Auto** (Esc menu > **Online** tab > **Input delay**), the match's delay comes from
-  the ping to the other fighter (in Tag, the largest ping to the other fighters), measured by one of the fighters'
-  games, so both players always play at the same delay: 2 frames plus about 1 frame for every 33 ms of ping (about
-  ping x 0.03 + 2, with the fraction dropped), and never more than 8. So Auto picks 3 frames at a 50 ms ping, 4 at
-  80 ms, 5 at 116 ms, 6 at 150 ms, 7 at 200 ms and 8 from about 234 ms. Auto leaves some room for a ping that jumps
-  around, so it is often a frame above the lowest delay that still holds full speed.
-- **Setting the delay yourself works in DOA ONLINE too.** Esc menu > **Online** tab > **Input delay** > **Manual**
-  (2 to 8 frames) applies to retail DOA ONLINE matches, not only to lobby-code matches. Who decides:
-  - **When the room host fights,** the room host's setting decides for everyone in the match. A host on **Manual**
-    plays every match at that delay; a host on **Auto** plays at the delay Auto picks, whatever the others have set.
-  - **When the room host isn't fighting** (they're watching a match between other players in a room of 3 or more),
-    the fighters can each set **Manual** if they want a lower delay than the one Auto picks for them. If both fighters
-    in a 1v1 singles match, or all fighters in a tag match, have set a Manual delay below Auto's pick, the match uses
-    the highest of their numbers; otherwise it uses Auto.
-  - **The room host is whoever created the room,** not the player who currently has the lobby's crown.
-
-  After a match, the Online tab shows "Last match: delay N frames".
-- **Working out the lowest delay to try.** A frame is about 16.7 ms, and your input has to reach the other player
-  within the delay, which needs about half the ping. You can see your ping to each player in the room in the Esc
-  overlay menu's **Online** tab, under **Current Connections**. To leave a little room for a ping that moves, add 10 ms
-  to your ping to the player you'll fight, divide by 33.3, drop the fraction and add 1 (never below 2):
-
-  | Ping | Auto picks | Lowest to try, public lobby | Private match (lobby code), about |
-  |---|---|---|---|
-  | 50 ms | 3 | (60 / 33.3 = 1.8) -> 1 + 1 = **2** | 2 |
-  | 80 ms | 4 | (90 / 33.3 = 2.7) -> 2 + 1 = **3** | 2 |
-  | 116 ms | 5 | (126 / 33.3 = 3.8) -> 3 + 1 = **4** (tested) | 3 (tested) |
-  | 150 ms | 6 | (160 / 33.3 = 4.8) -> 4 + 1 = **5** (tested) | 4 |
-  | 200 ms | 7 | (210 / 33.3 = 6.3) -> 6 + 1 = **7** | 6 |
-
-  If the match runs slow (the fight's timer counts down slower than real seconds and moves look like slow motion),
-  go up one frame. The frame counter (F7) does not show this: the picture keeps 60 frames a second while the match
-  itself slows down. A ping that jumps around a lot needs more room than 10 ms. The tested rows come from two copies
-  of the game on one PC with a simulated ping; a real connection can need a frame more.
+- **Crash message when closing the game window (issue #22).** Closing the window no longer triggers a spurious crash /
+  access-violation error during shutdown.
+- **Esc menu clipping.** Long status messages on the **Online** tab now wrap cleanly instead of pushing the menu off the
+  right edge of the window.
+- **Settings file corruption in the F4 overlay.** **Save to config** now properly saves paths containing quotes or
+  backslashes (such as custom photo folders).
 
 ### Known issues
-
-- **A DOA ONLINE room match can, rarely, go out of sync.** In the developer's tests, 2 test matches at a simulated
-  150 ms ping with an input delay of 4 frames went out of sync partway through a fight: one fighter's move started one
-  frame later on one side, so from then on the two players saw different fights. The cause is not found yet. A fix,
-  if found, comes in 0.4.0. If it happens to you, please open an issue with the time of the match and your ping.
+- **Rare desync in DOA ONLINE rooms.** In testing at high simulated ping (150 ms) with aggressive delay, a DOA ONLINE
+  room match can rarely go out of sync partway through a fight. If this happens to you, please open an issue with the
+  match time and your ping.
 
 ## 0.3.8 (2026-11-24)
 

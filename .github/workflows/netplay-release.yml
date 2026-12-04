@@ -17,19 +17,21 @@ on:
             'dead_or_alive_4_manifest.toml', 'netplay_sdk.txt', 'doa2u_importer_pin.txt', 'pgo/**']
     tags: ['netplay-publish-*']
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: netplay-release
   cancel-in-progress: false
 jobs:
-  release:
+  preflight:
     # forks of this fork publish nothing unless they opt in (repository variable PUBLISH_RELEASES = true)
     if: github.repository == 'Dwreckgg/doa4-online' || vars.PUBLISH_RELEASES == 'true'
     runs-on: windows-2025-vs2026
-    timeout-minutes: 300
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
-        with: { path: doa4-recomp, persist-credentials: false }   # the build never sees the write token
+        with: { path: doa4-recomp, persist-credentials: false }
       - name: Version
         id: version
         shell: pwsh
@@ -56,6 +58,22 @@ jobs:
           python -I doa4-recomp/tools/doa2u_asset.py --check-pin doa4-recomp/doa2u_importer_pin.txt
           if ($LASTEXITCODE -ne 0) { throw 'the DOA2U importer pin is missing or malformed' }
           # the exe is built with this pin and downloads the importer file it names (tools/doa2u_asset.py makes both)
+
+  build:
+    needs: preflight
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: doa4-recomp, persist-credentials: false }   # the build never sees a write token
+      - name: Defender exclusions
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, 'C:\LLVM', $env:TEMP, $env:RUNNER_TEMP -ErrorAction Stop
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
       - name: SDK at the pinned commit
         shell: pwsh
         run: |
@@ -87,7 +105,7 @@ jobs:
       - name: Page file
         shell: pwsh
         run: ./doa4-recomp/.github/scripts/SetPageFileSize.ps1 -MinimumSize 16GB -MaximumSize 32GB -DiskRoot "D:"
-      - name: Configure, build, host tests
+      - name: Configure and build
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS=%%i"
@@ -107,14 +125,95 @@ jobs:
           findstr /b /l /c:"pgo: use " "%RUNNER_TEMP%\pgo_check.txt" >nul && set "PGO_USE_LINE=1"
           if defined PGO_USE_LINE if not defined PGO_USE echo pgo: use line read but no flag set
           if defined PGO_USE_LINE if not defined PGO_USE exit /b 1
-          cmake --preset win-amd64-release -DREXSDK_DIR=%GITHUB_WORKSPACE:\=/%/rexglue-sdk "-DCMAKE_C_FLAGS=-march=x86-64-v2%PGO_USE%" "-DCMAKE_CXX_FLAGS=-march=x86-64-v2%PGO_USE%" -DDOA4_RELEASE_TAG=${{ steps.version.outputs.tag }} -DDOA4_RELEASE_REPO=${{ github.repository }} -DDOA4_RELEASE_CHANNEL=alpha -DDOA4_RPO_RELEASE=ON
+          cmake --preset win-amd64-release -DREXSDK_DIR=%GITHUB_WORKSPACE:\=/%/rexglue-sdk "-DCMAKE_C_FLAGS=-march=x86-64-v2%PGO_USE%" "-DCMAKE_CXX_FLAGS=-march=x86-64-v2%PGO_USE%" -DDOA4_RELEASE_TAG=${{ needs.preflight.outputs.tag }} -DDOA4_RELEASE_REPO=${{ github.repository }} -DDOA4_RELEASE_CHANNEL=alpha -DDOA4_RPO_RELEASE=ON
           if errorlevel 1 exit /b 1
-          cmake --build --preset win-amd64-release -- -j 2
+          rem Build the SDK runtime (small translation units) across all 4 cores first, then the game executable at -j 2
+          rem so the largest generated/*.cpp files stay within memory, skipping unused rexglue.exe / SDL3_test targets.
+          cmake --build --preset win-amd64-release --target rexruntime -- -j 4
           if errorlevel 1 exit /b 1
+          cmake --build --preset win-amd64-release --target dead_or_alive_4 -- -j 2
+          if errorlevel 1 exit /b 1
+      - name: Stage
+        shell: pwsh
+        run: |
+          $pin = Get-Content doa4-recomp/netplay_sdk.txt | ConvertFrom-StringData
+          python -I doa4-recomp/tools/release_stage.py --build doa4-recomp/out/build/win-amd64-release --out staging `
+            --tag ${{ needs.preflight.outputs.tag }} --port-commit $env:GITHUB_SHA --sdk-commit $pin.commit
+          if ($LASTEXITCODE -ne 0) { throw 'staging refused' }
+          Get-ChildItem staging | ForEach-Object { "$($_.Name)  $($_.Length) bytes" }
+      - name: Upload staged release
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-staging
+          path: staging
+          retention-days: 1
+
+  host-tests:
+    needs: preflight
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: doa4-recomp, persist-credentials: false }
+      - name: Defender exclusions
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, 'C:\LLVM', $env:TEMP, $env:RUNNER_TEMP -ErrorAction Stop
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
+      - name: SDK at the pinned commit
+        shell: pwsh
+        run: |
+          $pin = Get-Content doa4-recomp/netplay_sdk.txt | ConvertFrom-StringData
+          git clone --filter=blob:none $pin.repo rexglue-sdk
+          git -C rexglue-sdk checkout $pin.commit
+          if ($LASTEXITCODE -ne 0) { throw "SDK commit $($pin.commit) not found" }
+          git -C rexglue-sdk submodule update --init --recursive
+          python doa4-recomp/tools/fix_git_symlinks.py rexglue-sdk
+      - name: Install pinned LLVM
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.4/clang+llvm-23.1.4-x86_64-pc-windows-msvc.tar.xz'
+          $want = '854BFFCFC84528E0EE92490FF5C178920ABD358A79C3E98F053E41E3E8E4C6D2'
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest $url -OutFile llvm.tar.xz
+          $got = (Get-FileHash llvm.tar.xz -Algorithm SHA256).Hash
+          if ($got -ne $want) { throw "LLVM archive SHA-256 $got, expected $want" }
+          New-Item -ItemType Directory -Force C:\LLVM | Out-Null
+          tar -xf llvm.tar.xz -C C:\LLVM --strip-components 1
+          if ($LASTEXITCODE -ne 0) { throw "tar failed ($LASTEXITCODE)" }
+          Remove-Item llvm.tar.xz
+      - name: Host tests
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS=%%i"
+          set "DOA4_VSDEVCMD=%VS%\Common7\Tools\VsDevCmd.bat"
+          set "DOA4_LLVM_BIN=C:\LLVM\bin"
+          call "%DOA4_VSDEVCMD%" -arch=amd64 -host_arch=amd64
+          set "PATH=%DOA4_LLVM_BIN%;%PATH%"
           set "REXSDK_DIR=%GITHUB_WORKSPACE%\rexglue-sdk"
           set "DOA4_CI=1"
-          python -I tools/run_host_tests.py
+          cd doa4-recomp
+          python -I tools/run_host_tests.py --jobs 3
           if errorlevel 1 exit /b 1
+
+  release-tool-tests:
+    needs: preflight
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: doa4-recomp, persist-credentials: false }
+      - name: Defender exclusions
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:TEMP, $env:RUNNER_TEMP -ErrorAction Stop
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
       - name: Release tool tests
         shell: cmd
         run: |
@@ -122,21 +221,49 @@ jobs:
           cd doa4-recomp
           python -I tests/tools/test_release_tools.py
           if errorlevel 1 exit /b 1
+
+  netplay-tool-tests:
+    needs: preflight
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: doa4-recomp, persist-credentials: false }
+      - name: Defender exclusions
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:TEMP, $env:RUNNER_TEMP -ErrorAction Stop
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
       - name: Netplay tool tests
         shell: cmd
         run: |
           set "DOA4_CI=1"
+          set "NP_TOOLS_SHARD=${{ matrix.shard }}/3"
           cd doa4-recomp
           python -I tests/tools/test_np_tools.py
           if errorlevel 1 exit /b 1
-      - name: Stage
-        shell: pwsh
-        run: |
-          $pin = Get-Content doa4-recomp/netplay_sdk.txt | ConvertFrom-StringData
-          python -I doa4-recomp/tools/release_stage.py --build doa4-recomp/out/build/win-amd64-release --out staging `
-            --tag ${{ steps.version.outputs.tag }} --port-commit $env:GITHUB_SHA --sdk-commit $pin.commit
-          if ($LASTEXITCODE -ne 0) { throw 'staging refused' }
-          Get-ChildItem staging | ForEach-Object { "$($_.Name)  $($_.Length) bytes" }
+
+  publish:
+    needs: [preflight, build, host-tests, release-tool-tests, netplay-tool-tests]
+    permissions:
+      contents: write
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: doa4-recomp, persist-credentials: false }
+      - name: Download staged release
+        uses: actions/download-artifact@v4
+        with:
+          name: release-staging
+          path: staging
       - name: Publish
         shell: pwsh
         env:
@@ -144,7 +271,7 @@ jobs:
         run: |
           $pin = Get-Content doa4-recomp/netplay_sdk.txt | ConvertFrom-StringData
           # the version's CHANGELOG.md section goes above the fixed text; a version without a section is not published
-          $m = [regex]::Match('${{ steps.version.outputs.tag }}', '^[a-z0-9]+-v([0-9]+\.[0-9]+\.[0-9]+)$')
+          $m = [regex]::Match('${{ needs.preflight.outputs.tag }}', '^[a-z0-9]+-v([0-9]+\.[0-9]+\.[0-9]+)$')
           if (-not $m.Success) { throw 'the tag is not <channel>-v<x.y.z>' }
           $version = $m.Groups[1].Value
           python -I doa4-recomp/tools/changelog_section.py $version --changelog doa4-recomp/CHANGELOG.md --out changes.md
@@ -159,6 +286,6 @@ jobs:
           "@
           $notes = "What's new in ${version}:`n`n$changes`n$notes"
           Set-Content notes.md $notes -Encoding utf8
-          gh release create ${{ steps.version.outputs.tag }} (Get-ChildItem staging).FullName --repo $env:GITHUB_REPOSITORY `
-            --prerelease --draft --target $env:GITHUB_SHA --title "Dead or Alive 4 Online ${{ steps.version.outputs.tag }}" --notes-file notes.md
+          gh release create ${{ needs.preflight.outputs.tag }} (Get-ChildItem staging).FullName --repo $env:GITHUB_REPOSITORY `
+            --prerelease --draft --target $env:GITHUB_SHA --title "Dead or Alive 4 Online ${{ needs.preflight.outputs.tag }}" --notes-file notes.md
           if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }

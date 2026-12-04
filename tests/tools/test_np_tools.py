@@ -5153,12 +5153,18 @@ def test_rp_pair_user_save(root):
              ("us_sub1", ("--userdata-1", os.path.join(user, "sub")), "--userdata-1"),
              ("us_dots2", ("--userdata-2", os.path.join(user, "sub", "..", "..", "userdata")), "--userdata-2"),
              ("us_link", ("--userdata", link), "--userdata"),
-             ("us_linksub", ("--userdata-2", os.path.join(link, "sub")), "--userdata-2"),
-             ("us_rel", ("--userdata-1", os.path.relpath(os.path.join(user, "sub"))), "--userdata-1")]
+             ("us_linksub", ("--userdata-2", os.path.join(link, "sub")), "--userdata-2")]
     for name, args, needle in cases:
         code, out, made = rp_refused(root, name, "both quit\n", *args)
         check(code == 2 and "verdict refused: " in out and needle in out, f"rp_pair R12 {name}: refused naming {needle}: exit {code}\n{out}")
         check(rp_nothing_made(made, name), f"rp_pair R12 {name}: nothing created: {made}")
+    # a relative spelling of the save: the driver runs in the test's folder and the path is relative to it (a path relative
+    # to the checkout cannot be made when the checkout and the temp folder are on different drives, as on a GitHub runner)
+    rel = os.path.relpath(os.path.join(user, "sub"), root)
+    code, out, made = rp_refused(root, "us_rel", "both quit\n", "--userdata-1", rel, cwd=root)
+    check(not os.path.isabs(rel) and code == 2 and "verdict refused: " in out and "--userdata-1" in out,
+          f"rp_pair R12 us_rel ({rel}): refused naming --userdata-1: exit {code}\n{out}")
+    check(rp_nothing_made(made, "us_rel"), f"rp_pair R12 us_rel: nothing created: {made}")
     # control: a folder beside it whose name starts the same is not the user's save
     near = os.path.join(droot, "userdata_copy")
     shutil.copytree(ud, near)
@@ -11459,6 +11465,18 @@ def main():
     if only:
         tests = [(n, f) for n, f in tests if only in n]
         print(f"NP_TOOLS_ONLY={only}: {len(tests)} tests")
+    shard = os.environ.get("NP_TOOLS_SHARD")  # CI parallel shards: "K/N" (1 <= K <= N), round-robin over sorted tests
+    if shard:
+        parts = shard.split("/")
+        if len(parts) != 2 or not all(p.isdigit() for p in parts):
+            print(f"FAIL invalid NP_TOOLS_SHARD={shard!r} (expected K/N)")
+            sys.exit(1)
+        idx, total = int(parts[0]), int(parts[1])
+        if total < 1 or idx < 1 or idx > total:
+            print(f"FAIL invalid NP_TOOLS_SHARD={shard!r} (need 1 <= K <= N)")
+            sys.exit(1)
+        tests = [t for i, t in enumerate(tests) if i % total == idx - 1]
+        print(f"NP_TOOLS_SHARD={idx}/{total}: {len(tests)} tests", flush=True)
     for name, fn in tests:
         root = tempfile.mkdtemp(prefix="np_tools_")
         try:
@@ -11471,6 +11489,9 @@ def main():
         finally:
             shutil.rmtree(root, ignore_errors=True)
     print(f"{checks} checks, {failures} failures")
+    if checks == 0:
+        print("FAIL no checks ran")
+        sys.exit(1)
     sys.exit(1 if failures else 0)
 
 

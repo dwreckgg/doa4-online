@@ -24,16 +24,22 @@
 #include <mutex>
 #include <thread>
 
-#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
-#include <immintrin.h>
+#ifdef _WIN32
+#include <intrin.h>
 #endif
 
 namespace doa4::np::stage_wait {
 
 inline void SpinPause() noexcept {
+#ifdef _WIN32
 #if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
   _mm_pause();
-#elif defined(__aarch64__) || defined(_M_ARM64)
+#else
+  std::this_thread::yield();
+#endif
+#elif defined(__x86_64__) || defined(__i386__)
+  __asm__ __volatile__("pause" ::: "memory");
+#elif defined(__aarch64__)
   __asm__ __volatile__("yield" ::: "memory");
 #else
   std::this_thread::yield();
@@ -88,7 +94,9 @@ class Rounds {
     }
     std::unique_lock lk(mu_);
     waiting_.store(true, std::memory_order_seq_cst);
-    const bool ok = cv_.wait_until(lk, t0 + cap, [this] { return !MustWait(); });
+    const bool ok = cv_.wait_until(lk, t0 + cap, [this] {
+      return !Armed() || arrivals_.load(std::memory_order_seq_cst) >= kStageWorkers;
+    });
     waiting_.store(false, std::memory_order_relaxed);
     return ok;
   }

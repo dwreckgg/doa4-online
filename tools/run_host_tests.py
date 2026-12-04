@@ -1,11 +1,15 @@
-"""Runs the host tests (tests/host/run_*_test.bat) one after another and judges each by its own summary line.
+"""Runs the host tests (tests/host/run_*_test.bat) and judges each by its own summary line.
 
-  py -3 -I tools/run_host_tests.py [--only NAME ...] [--dir FOLDER] [--timeout SECONDS]
+  py -3 -I tools/run_host_tests.py [--only NAME ...] [--dir FOLDER] [--timeout SECONDS] [--jobs N]
 
 NAME is a runner's middle part (run_np_files_test.bat -> np_files). --dir (tests: another folder of runners) defaults
 to this repository's tests/host.
 --timeout is the limit for each runner (default 600 s): a runner still running then is stopped with its child
 processes and reported "did not run (timed out after N s)", which fails the run.
+--jobs (-j) is how many runners to run at once (default 1: one after another; >1 gives each runner its own TEMP/TMP
+subdirectory so parallel runners never collide on shared output folders such as %TEMP%\\doa4_suitconv_test).
+When Visual Studio's developer environment is already loaded in this process (VSCMD_VER, INCLUDE and LIB all set),
+DOA4_VSDEVCMD is pointed at a no-op batch file for child runners so 140 runners do not re-run VsDevCmd.bat 140 times.
 Each runner runs as `cmd /d /c <runner>` in its own folder with no input; never through `start /wait`, which hides the
 exit code (observation 0354). A runner passes only if its summary line says it passed, with at least one check, AND
 it exits 0. A runner that prints no summary line never passes ("did not run"). Its summary line is the last line of
@@ -20,15 +24,26 @@ runner passed. The environment passes through to the runners (REXSDK_DIR, DOA4_V
 DOA4_NP_GAME_DIR ...).
 """
 import argparse
+import concurrent.futures
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 TAIL = 40
 DEFAULT_TIMEOUT = 600  # seconds per runner
+# Longest runners submitted first when --jobs > 1 so slow tests do not become tail stragglers.
+SLOW_FIRST = (
+    "np_online", "suitconv_job", "doa2u_runtime", "suitconv_convert", "extras_copies",
+    "rpo_live_stats", "rpo_live_rooms", "suitconv_golden", "rpo_live_start", "suitconv_fixes_posix",
+    "colourgen", "rpo_live_qos", "rpo_client", "rpo_name_field", "rpo_carrier",
+    "colour_costumes", "suitconv_slim", "np_exec", "np_link", "np_live",
+)
 
 DEFAULT = (re.compile(r"PASSED: (\d+) checks, 0 failures"), re.compile(r"FAILED: \d+ checks, \d+ failures"))
 # Runners whose tests print "<name>: all checks passed" / "N check(s) failed" (no check count).
@@ -98,12 +113,12 @@ def runners(folder):
     return out
 
 
-def run_one(path, timeout=DEFAULT_TIMEOUT):
+def run_one(path, timeout=DEFAULT_TIMEOUT, env=None):
     """(output, exit code); exit code None when the runner was still running after `timeout` seconds (it and its child
     processes are then killed, and the output so far is returned)."""
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0  # a hidden console: no window on the user's desktop
     p = subprocess.Popen(["cmd.exe", "/d", "/c", path], cwd=os.path.dirname(path), stdin=subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=flags)
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, creationflags=flags)
     try:
         out, _ = p.communicate(timeout=timeout)
         return out.decode("utf-8", errors="replace"), p.returncode
@@ -118,12 +133,35 @@ def run_one(path, timeout=DEFAULT_TIMEOUT):
         return out.decode("utf-8", errors="replace"), None
 
 
+def _schedule_order(names):
+    """Slowest known runners first (longest-processing-time scheduling), then the rest alphabetically."""
+    rank = {n: i for i, n in enumerate(SLOW_FIRST)}
+    return sorted(names, key=lambda n: (rank.get(n, len(SLOW_FIRST)), n))
+
+
+def _prepare_vsdev_noop(scratch_dir):
+    """When Visual Studio's environment is already loaded in this process, point DOA4_VSDEVCMD at a no-op batch file so
+    140 runners do not each re-run VsDevCmd.bat."""
+    if os.name != "nt":
+        return None
+    if not (os.environ.get("VSCMD_VER") and os.environ.get("INCLUDE") and os.environ.get("LIB")):
+        return None
+    noop = os.path.join(scratch_dir, "noop_vsdev.bat")
+    with open(noop, "w", encoding="ascii", newline="\r\n") as f:
+        f.write("@exit /b 0\n")
+    return noop
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Runs the host tests and judges each by its own summary line.")
     ap.add_argument("--only", nargs="+", metavar="NAME", help="run only these runners (run_<NAME>_test.bat)")
     ap.add_argument("--dir", default=os.path.join(REPO, "tests", "host"), help="the runners' folder (tests: another one)")
     ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="seconds each runner may take (default 600)")
+    ap.add_argument("-j", "--jobs", type=int, default=1, help="runners to run in parallel (default 1)")
     a = ap.parse_args(argv)
+    if a.jobs < 1:
+        print(f"run_host_tests: --jobs must be at least 1 (got {a.jobs})")
+        return 1
     found = runners(a.dir) if os.path.isdir(a.dir) else {}
     if not found:
         print(f"run_host_tests: no runner (run_*_test.bat) in {a.dir}")
@@ -136,20 +174,54 @@ def main(argv=None):
             return 1
         names = [n for n in names if n in a.only]
     tally = {"passed": 0, "FAILED": 0, "did not run": 0}
-    for name in names:
-        output, code = run_one(found[name], a.timeout)
-        if code is None:  # a hung runner never passes, whatever it printed before it hung
-            verdict, count, why = "did not run", None, f"timed out after {a.timeout:g} s"
+    long_temp = os.path.realpath(tempfile.gettempdir())
+    scratch = tempfile.mkdtemp(prefix="doa4_host_tests_", dir=long_temp)
+    try:
+        noop_vsdev = _prepare_vsdev_noop(scratch)
+        base_env = None
+        if noop_vsdev is not None:
+            base_env = dict(os.environ)
+            base_env["DOA4_VSDEVCMD"] = noop_vsdev
+        lock = threading.Lock()
+
+        def exec_one(name):
+            sub_temp = None
+            env = base_env
+            if a.jobs > 1:
+                sub_temp = os.path.join(scratch, f"t_{name}")
+                os.makedirs(sub_temp, exist_ok=True)
+                env = dict(base_env if base_env is not None else os.environ)
+                env["TEMP"] = env["TMP"] = sub_temp
+            try:
+                output, code = run_one(found[name], a.timeout, env=env)
+            finally:
+                if sub_temp is not None:
+                    shutil.rmtree(sub_temp, ignore_errors=True)
+            if code is None:  # a hung runner never passes, whatever it printed before it hung
+                verdict, count, why = "did not run", None, f"timed out after {a.timeout:g} s"
+            else:
+                verdict, count, why = judge(name, output, code)
+            with lock:
+                tally[verdict] += 1
+                if verdict == "passed":
+                    print(f"{name}: passed" + (f" {count}" if count is not None else ""), flush=True)
+                else:
+                    print(f"{name}: {verdict} ({why})", flush=True)
+                    for line in output.splitlines()[-TAIL:]:
+                        print(f"    | {line.rstrip()}")
+                    sys.stdout.flush()
+
+        if a.jobs == 1 or len(names) <= 1:
+            for name in names:
+                exec_one(name)
         else:
-            verdict, count, why = judge(name, output, code)
-        tally[verdict] += 1
-        if verdict == "passed":
-            print(f"{name}: passed" + (f" {count}" if count is not None else ""), flush=True)
-        else:
-            print(f"{name}: {verdict} ({why})", flush=True)
-            for line in output.splitlines()[-TAIL:]:
-                print(f"    | {line.rstrip()}")
-            sys.stdout.flush()
+            ordered = _schedule_order(names)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(a.jobs, len(ordered))) as pool:
+                futs = [pool.submit(exec_one, name) for name in ordered]
+                for fut in futs:
+                    fut.result()
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
     print(f"run_host_tests: {len(names)} runners: {tally['passed']} passed, {tally['FAILED']} failed, "
           f"{tally['did not run']} did not run")
     return 0 if tally["passed"] == len(names) else 1

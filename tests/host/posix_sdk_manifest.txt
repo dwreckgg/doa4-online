@@ -16,6 +16,7 @@
 # are not applied to this file: a left-out reason here is free text.
 
 submit_snapshot | tests/host/submit_snapshot_host_test.cpp src/graphics/submit_snapshot.cpp | -I include -pthread
+unlocked | tests/host/unlocked_host_test.cpp | -I include -ffp-contract=off
 
 !blend_factor_select | not on the Linux list yet
 !box_input | not on the Linux list yet

@@ -4,18 +4,20 @@
 
 ![Dead or Alive 4 Online title screen running on PC](docs/images/title-screen.jpg)
 
-**Dead or Alive 4 Online** is a native Windows build of **Dead or Alive 4** (Xbox 360) with two-player
-online play, statically recompiled with the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk). It
-also builds **58 swimsuits from Dead or Alive Xtreme 2** (DOAX2) on your PC from your own disc, as extra
-costumes. This is **alpha 0.3.9**: it works and is used, but it is still an alpha, and the
-[known issues](#known-issues) are listed below. **No game data is included.** You need your own copy of
-the game, and the swimsuits need your own DOAX2 disc.
+**Dead or Alive 4 Online** is a native Windows build of **Dead or Alive 4** (Xbox 360) with **DOA ONLINE**
+public lobbies and leaderboards plus private two-player online matches, statically recompiled with the
+[ReXGlue SDK](https://github.com/rexglue/rexglue-sdk). It also builds **58 swimsuits from Dead or Alive Xtreme 2**
+(DOAX2) and **costumes from Dead or Alive 2 Ultimate** (DOA2U) on your PC from your own discs. This is
+**alpha 0.3.9**: it works and is used, but it is still an alpha, and the [known issues](#known-issues) are listed
+below. **No game data is included.** You need your own copy of the game, and optional costume imports need your own
+DOAX2 / DOA2U discs.
 
 It is a fork of [parkerallan/doa4-recomp](https://github.com/parkerallan/doa4-recomp), published at
-[Dwreckgg/doa4-online](https://github.com/Dwreckgg/doa4-online). On top of it: two-player **online
-play**, the DOAX2 swimsuits, colour costumes for Alpha-152 and Spartan-458, a first-run setup that finds
-or extracts the game files, an Esc menu with graphics and display options, an option to skip the boot
-intro, full-quality photos, a toggle to unlock all in-game content, and more.
+[Dwreckgg/doa4-online](https://github.com/Dwreckgg/doa4-online). On top of it: **DOA ONLINE** public rooms and
+leaderboards, private lobby-code **online play** (down to 1-frame input delay), DOAX2 swimsuits, DOA2U costumes,
+colour costumes for Alpha-152 and Spartan-458, a first-run setup that finds or extracts the game files, an Esc menu
+(with full controller navigation, rebindable hotkeys, graphics and display options), an option to skip the boot intro,
+full-quality photos, a toggle to unlock all in-game content, and more.
 Building it yourself is for contributors: see [docs/BUILDING.md](docs/BUILDING.md).
 
 ## Easy setup and how to play online with a friend
@@ -177,11 +179,12 @@ starting with a letter."
 **Ranking boards.** Boards download when you sign in and again when you open one that is not fresh. World Popularity
 and Strength are not available yet.
 
-**DOA ONLINE and private matches.** DOA ONLINE has public lobbies and rooms. Private matches through a lobby code (Host /
-Join in the Esc menu's **Online** tab) are a separate mode that works as it did in 0.3.8: the two of you only, no server
-lobbies, and they don't affect your rank. While you are in a DOA ONLINE room, **Host** and **Join** are greyed and the
-tab says: "Please exit the Online Lobby match if you'd like to Host or Join a Private match via Lobby Code". The input
-delay is set in the same place for both (**Input delay**, Auto or Manual 2 to 8).
+**DOA ONLINE and private matches.** DOA ONLINE has public lobbies and rooms (up to 6 players, supporting 1v1 and 3-4
+player Tag). Private matches through a lobby code (Host / Join in the Esc menu's **Online** tab) are a separate mode
+for the two of you only, with no server lobbies, and they don't affect your rank. While you are in a DOA ONLINE room,
+**Host** and **Join** are greyed and the tab says: "Please exit the Online Lobby match if you'd like to Host or Join a
+Private match via Lobby Code". The input delay is set in the same place for both (**Input delay**, **Auto** or **Manual**
+1 to 8 frames, down to 1 frame on low-ping connections <= 25 ms).
 
 **Known issues.** A DOA ONLINE room match can, rarely, go out of sync. The server can be busy or full in release week.
 
@@ -330,8 +333,9 @@ costume import is running, the window also says that the import will stop and is
 - **Texture filtering:** Off, 2x, 4x, 8x or 16x. "Applies to textures as the game draws them; you may
   see it after the next screen loads."
 - **Volume:** the game's overall loudness on your PC, 0 to 200 % (100 % by default), with a **Reset**
-  button. It acts at once. In an online session the tab says "In an online session the volume is kept
-  until the game closes."
+  button and **Slow the sound with the game (online)** (on by default, prevents audio crackling if an online match slows
+  down). It acts at once. In an online session the tab says "In an online session the volume is kept until the game
+  closes."
 - **Speakers:** Automatic, Stereo or 5.1 surround. "Automatic follows Windows: 5.1 when the speakers are
   set to 5.1 or more, stereo otherwise. 5.1 surround always sends six channels." It takes effect after a
   restart: until then the tab says "Applies after a restart (running on Automatic)." (with the choice
@@ -414,14 +418,18 @@ The top of the Game tab:
   DOA4."). It takes effect at once. Online, the host's setting is used for both players.
 - **DOAX2 swimsuits:** **Import DOAX2 swimsuits...** (or **Import again...**), then **Restart now** to
   use them; see [DOAX2 swimsuits](#doax2-swimsuits-and-doa2u-costumes).
+- **DOA2U costumes:** **Import DOA2U costumes...** (NTSC disc image or folder), then **Restart now** once
+  finished; see [DOA2U costumes](#doa2u-costumes).
 
 **Online**
 - **Play with a friend:** **Host** shows **Your code** (**Copy** puts it on the clipboard); the other
   player types it and presses **Join**. The tab then shows the connection and the ping. The host
   presses **Start online session** to begin, and **Leave online session** ends it. **Disconnect**
   stops hosting or drops the connection before a session starts.
-- **Input delay:** **Auto**, or **Manual** with a slider from 2 to 8 frames. The host's choice applies
-  to both players. Once the other player has connected, the host sees what Auto picks for the measured ping.
+- **Input delay:** **Auto**, or **Manual** with a slider from **1 to 8 frames** (applies to both private matches and
+  DOA ONLINE rooms). Auto picks 1 frame at <= 25 ms, 2 at 26-65 ms, 3 at 66-105 ms, 4 at 106-140 ms, 5 at 141-175 ms,
+  6 at 176-210 ms, 7 at 211-245 ms, and 8 above 245 ms. Once connected, the host sees what Auto picks for the measured
+  ping.
 - **Router:** (the host, while hosting) what the router did with the game's port: opened it, sits behind
   another router or the internet provider's equipment, opened it but the game's traffic may leave
   through another address (a VPN, or a second internet connection), or did not open it. In the last
@@ -431,8 +439,8 @@ The top of the Game tab:
   **Reach out**.
 - **Show ping and input delay during matches (F9)** (on unless you turn it off): a small box at the top
   of the screen while you fight online.
-- **Check for Updates** downloads the newest release, and **Open session logs** opens the folder of
-  online session logs. **About** shows which version you run.
+- **Check for Updates** downloads the newest release, **Read release notes** opens the GitHub releases page, and
+  **Open session logs** opens the folder of online session logs. **About** shows which version you run.
 - **Tell me about new versions at start-up** (on unless you turn it off): when a newer release is out,
   the title screen shows "Update available:" with its version number (for example "Update available:
   0.3.2") until you press Start. It only tells you; **Check for Updates** does the download.
@@ -559,8 +567,7 @@ join the same self-built game, never the release, so for playing online with eve
 Planned, no dates:
 
 - Rollback netcode for online play.
-- More costumes, including importing existing costumes from other DOA games, for example Dead or Alive 2 Ultimate
-  (each from your own disc, as with DOAX2).
+- Online support for extra costumes (DOA2U costumes, DOAX2 swimsuits, and colour costumes) in DOA ONLINE rooms.
 - A free camera / noclip mode.
 - A toggle to show hitboxes and hurtboxes.
 

@@ -853,6 +853,7 @@ static void TestEndRequest() {
       threads.emplace_back([&, i] {
         ready.fetch_add(1);
         while (!go.load()) {
+          std::this_thread::yield();
         }
         if (e.Set(EndCause::kFrame, "thread " + std::to_string(i))) {
           won.fetch_add(1);
@@ -861,6 +862,7 @@ static void TestEndRequest() {
       });
     }
     while (ready.load() < 8) {
+      std::this_thread::yield();
     }
     go.store(true);
     for (std::thread& th : threads) th.join();
