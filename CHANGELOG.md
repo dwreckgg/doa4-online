@@ -26,6 +26,11 @@
 - **58 DOAX2 swimsuits (+24 new).** The DOAX2 swimsuit import now builds 58 swimsuits from your USA DOAX2 disc/folder
   (~535 MB in your saves folder). If you imported the old 34, use **Import again...** in the **Extras** tab to add the
   new ones.
+- **Unlocked Frame Rate (120 / 240 / Unlocked FPS — experimental, Windows D3D12).** Renders smooth predicted frames
+  between DOA4's native 60 Hz game ticks while keeping every real 60 Hz frame pixel-exact and game simulation locked
+  at 60 Hz. Includes an automatic **adaptive GPU/CPU budget guard** that steps down smoothly whenever a heavy scene or
+  high render scale would otherwise slow the 60 Hz simulation. Off by default (`60`, zero overhead); enable by adding
+  `unlocked_frame_rate = 120` (or `240`, or `0` for unlocked) to `dead_or_alive_4.toml` next to `dead_or_alive_4.exe`.
 - **Controller menu support, rebindable hotkeys, and quality-of-life upgrades.**
   - Open and navigate the Esc menu with your controller (Xbox / PS button, Series Share, or PS touchpad; requires default
     SDL input).
@@ -61,16 +66,32 @@ Measured against the previous local 0.3.9 build on the test PC (Ryzen 7 9800X3D,
   *(In DOA ONLINE rooms, the room host's Auto/Manual setting decides when they fight; when spectating, fighters who all
   choose a lower Manual delay use the highest of their picks. If a match ever feels like slow motion, raise Manual delay
   by 1 frame.)*
-- **GPU:** **18.7% less total GPU time per frame** overall (3.69 ms -> 3.00 ms; **-14.9%** during fights: 4.08 ms ->
-  3.47 ms) and **64.5% faster frame resolve** (1.11 ms -> 0.40 ms) by only reading back frames from the GPU when taking
-  a photo instead of on every frame.
-- **CPU:** **9.8% lower main-thread CPU usage**, **4.7% lower background worker CPU usage**, and **9.9% less
-  graphics-thread CPU time** per frame (4.28 ms -> 3.85 ms) from faster math, lighter thread waiting, and reduced
-  per-frame overlay/menu overhead.
+- **GPU (60 fps, 1440p / 2x render scale):** **20.2% less total GPU time per frame** overall (3.68 ms -> 2.94 ms;
+  **-16.7%** during fights: 4.04 ms -> 3.36 ms), **66.2% faster frame resolve** (1.11 ms -> 0.38 ms) by only reading
+  back frames from the GPU when taking a photo instead of on every frame, and **14.7% fewer D3D12 command submissions**
+  (2,098 -> 1,789 per 600-frame window).
+- **CPU (60 fps, 1440p / 2x render scale):** **12.7% lower main-thread CPU usage** (33.12G -> 28.91G cycles), **8.8%
+  lower background worker CPU usage** (89.22G -> 81.34G cycles), **36.4% lower stage-wait p99 latency** (2.75 ms ->
+  1.75 ms), and **22.4% less graphics-thread CPU time** per frame (4.28 ms -> 3.32 ms) from cached graphics cvar
+  lookups, trimmed GPU idle spinning, scoped host floating-point flags, faster math, lighter thread waiting, and
+  reduced per-frame overlay/menu overhead.
+- **Unlocked Frame Rate (120 / 240 fps, RTX 5070, Stage 1 baseline -> Batch 4):** Cutting redundant render-target and
+  depth/stencil copy traffic by **73% to 78%**, staging vertex constants on the CPU (eliminating ~10M GPU buffer copies
+  per run), trimming predicted-pass CPU overhead by **48% to 56%**, and adding the adaptive GPU/CPU budget guard made
+  high-refresh play hold a locked 60 Hz simulation tick across 1x, 2x, and 4x scales (0 differing pixels on real 60 Hz
+  frames, 6,501/6,501 frames deterministic):
+
+  | Scale & Mode | Tick pace (before -> after) | Predicted-pass GPU | Total GPU | Pass CPU | Copy volume / pass |
+  |---|---|---|---|---|---|
+  | **1x (720p) @ 120 fps** | 60.0 Hz -> **60.0 Hz** (p95 17.30 ms) | 7.08 -> **3.93 ms (-44.4%)** | 12.03 -> **7.65 ms (-36.4%)** | 2.48 -> **1.30 ms (-47.7%)** | 212 -> **46 MiB (-78.2%)** |
+  | **2x (1440p) @ 120 fps** | 38.4 Hz -> **60.0 Hz** (p95 17.34 ms) | 14.16 -> **5.22 ms (-63.1%)** | 22.09 -> **9.76 ms (-55.8%)** | 2.87 -> **1.27 ms (-55.8%)** | 831 -> **182 MiB (-78.2%)** |
+  | **2x (1440p) @ 240 fps** | **60.0 Hz** (98.7% ticks made, p95 17.31 ms) | **5.94 ms** | **11.08 ms** | **1.41 ms** | **182 MiB** |
+  | **4x (5K) @ 120 fps (guarded)** | 35.3 Hz -> **60.0 Hz** (p95 18.04 ms) | 18.64 -> **10.51 ms (-43.6% raw)** | 27.06 -> **16.39 ms** | 2.09 -> **0.91 ms (-56.5% raw)** | 2,682 -> **723 MiB (-73.0%)** |
+
 - **Online Server & Logs:** Online relay packet forwarding is **2.3x faster** (**-56.9%** CPU time, zero memory
   allocations per packet), connection auth is **1.6x-1.8x faster**, and room lookups under load are **1.9x faster**
-  (verified live across 27,409 relayed packets with 0 errors). Client online log files are also **94.3% smaller**
-  (13,649 harmless background warnings eliminated).
+  (verified live across 37,994 relayed packets / 10.22 MB with 0 errors and 13,031/13,031 fight frames in sync). Client
+  online log files are also **94.3% smaller** (13,649 harmless background warnings eliminated).
 
 ### Fixed
 - **Crash message when closing the game window (issue #22).** Closing the window no longer triggers a spurious crash /

@@ -16,7 +16,8 @@ It is a fork of [parkerallan/doa4-recomp](https://github.com/parkerallan/doa4-re
 [Dwreckgg/doa4-online](https://github.com/Dwreckgg/doa4-online). On top of it: **DOA ONLINE** public rooms and
 leaderboards, private lobby-code **online play** (down to 1-frame input delay), DOAX2 swimsuits, DOA2U costumes,
 colour costumes for Alpha-152 and Spartan-458, a first-run setup that finds or extracts the game files, an Esc menu
-(with full controller navigation, rebindable hotkeys, graphics and display options), an option to skip the boot intro,
+(with full controller navigation, rebindable hotkeys, graphics and display options), experimental 120 / 240 / unlocked
+frame rate support, an option to skip the boot intro,
 full-quality photos, a toggle to unlock all in-game content, and more.
 Building it yourself is for contributors: see [docs/BUILDING.md](docs/BUILDING.md).
 
@@ -349,6 +350,13 @@ costume import is running, the window also says that the import will stop and is
 - **Game files:** the folder the game runs from, with **Change...** to pick another and **Open
   folder**. "A new location is used from the next start."
 - **Saves:** the folder that holds your saves and shader cache.
+
+**Unlocked frame rate (experimental, Windows D3D12):** DOA4 runs its game logic at 60 fps. You can optionally enable
+predicted intermediate frames at **120 fps**, **240 fps**, or **unlocked** by adding `unlocked_frame_rate = 120` (or
+`240`, or `0` for unlocked) to `dead_or_alive_4.toml` next to `dead_or_alive_4.exe` and restarting the game (default is
+`60`, completely off with zero overhead). Every real 60 Hz frame stays pixel-exact and the 60 Hz simulation is never
+altered; an automatic adaptive GPU/CPU budget guard steps down smoothly if a heavy scene or high render scale would
+ever slow the game below 60 Hz.
 
 The top of the Game tab:
 
