@@ -565,6 +565,19 @@ The parts under `doa2u/engine/_internal/`, with the licence each ships with:
     `unicorn-2.1.4.dist-info/METADATA` says "License: BSD License" and, in its description, "Distributed under free
     software license GPLv2" (the Unicorn engine, https://www.unicorn-engine.org, by Nguyen Anh Quynh and others).
 
+## Art in this repository
+
+### Kenney "Input Prompts" (CC0)
+
+Created and distributed by Kenney (https://kenney.nl/assets/input-prompts), licence: Creative Commons Zero (CC0,
+http://creativecommons.org/publicdomain/zero/1.0/). The PlayStation and Nintendo Switch button icons of the Esc menu's
+Button prompts option: 20 of the pack's 128x128 "Double" PNGs, unmodified, in `assets/button_prompts/` with the pack's
+`License.txt` (version 1.1a, taken from the copy vendored in https://github.com/NodotProject/nodot,
+`addons/nodot/textures/kenney_inputs/`). `tools/make_button_prompt_icons.py` packs them into
+`src/doa4_button_prompt_icons.inc`, which the game compiles in
+(the coloured cross's purple is made DualShock 4 blue while packing; the PNGs themselves stay as Kenney made them). CC0 asks for nothing; Kenney is credited here and in the
+README because the pack asks for it as a courtesy.
+
 ## Credits
 
 The same names are in the README's Credits section.
@@ -592,5 +605,6 @@ The same names are in the README's Credits section.
   original Blender script to import models into DOA4, found on the XeNTaX forums. That script could load a basic
   armature and the models; sheikproject heavily modified and updated it, and the converter's recipe follows their
   version. The original script's author is not known.
+- Kenney (https://kenney.nl): the PlayStation and Nintendo Switch button icons ("Input Prompts", CC0; above).
 - Thanks to everyone who helped playtest the online play.
 - GGPO: no GGPO code is taken. GekkoNet is inspired by it and carries no GGPO code, so no GGPO notice is needed.

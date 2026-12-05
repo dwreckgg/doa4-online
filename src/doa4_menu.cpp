@@ -47,6 +47,7 @@
 #include <windows.h>
 #endif
 
+#include "doa4_button_prompts.h"
 #include "doa4_config.h"
 #include "doa4_discord.h"
 #include "doa4_display.h"
@@ -216,6 +217,9 @@ constexpr const char* kFollowSpeedNote =
     "Online, when a match runs below full speed, the sound plays slower and lower instead of crackling.";
 constexpr const char* kFollowSpeedSessionNote = "In an online match a change here lasts until it ends.";
 constexpr float kLanguageComboWidth = 220.0f;
+constexpr float kButtonPromptsComboWidth = 260.0f;
+constexpr const char* kButtonPromptsNote =
+    "Shown in menus, tutorials and the Command List. Icons by Kenney (kenney.nl, CC0).";
 constexpr const char* kSkipIntroLabel = "Skip the intro at start-up";
 constexpr const char* kSkipIntroNote = "Starts at the title screen. Applies at the next start.";
 constexpr const char* kDiscordLabel = "Show \"Playing Dead or Alive 4 Online\" on Discord";
@@ -819,6 +823,11 @@ float MenuDialog::WidestRow() {
   w.push_back(text(DiscordNote()));
   w.push_back(row({button("Change..."), text(online_view::kLockedText), button("Open folder")}));
   // Controls
+  w.push_back(display::MenuPx(kButtonPromptsComboWidth, ImGui::GetFontSize()));
+  w.push_back(text(kButtonPromptsNote));
+  for (const prompts::Choice& c : prompts::kChoices) {
+    w.push_back(text(fmt::format("Applies after a restart. Now showing: {}.", c.label)));
+  }
   w.push_back(toggles(std::array<std::string, 4>{"Player 1", "Player 2", "Player 3", "Player 4"}));
   w.push_back(toggle("Vibration (Player 4)"));
   w.push_back(text(kNoControllerNote));
@@ -1111,6 +1120,8 @@ void MenuDialog::DrawSpeakerSettings() {
 void MenuDialog::DrawControlsTab() {
   DrawPadSection();
   ImGui::Spacing();
+  DrawButtonPromptsSection();
+  ImGui::Spacing();
   ImGui::SeparatorText("What the buttons do");
   if (ImGui::BeginTable("button_notes", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
     ImGui::TableSetupColumn("Button", ImGuiTableColumnFlags_WidthFixed, display::MenuPx(kTableFirstColumnWidth, ImGui::GetFontSize()));
@@ -1129,6 +1140,40 @@ void MenuDialog::DrawControlsTab() {
   DrawKeyboardSection();
   ImGui::Spacing();
   DrawHotkeysSection();
+}
+
+// The button prompts (doa4_button_prompts.h): read once at start-up, so a pick is saved for the next start and the
+// running game keeps its pictures. Host-only (only pictures change; netplay never hashes them), so the choice is saved in
+// a session too, as the render scale is; only the restart is locked there.
+void MenuDialog::DrawButtonPromptsSection() {
+  ImGui::SeparatorText("Button prompts");
+  const prompts::Style saved = prompts::FromSetting(rex::cvar::Query<std::string>("doa4_button_prompts"));
+  ImGui::SetNextItemWidth(display::MenuPx(kButtonPromptsComboWidth, ImGui::GetFontSize()));
+  if (ImGui::BeginCombo("##button_prompts", prompts::ChoiceOf(saved).label)) {
+    for (const prompts::Choice& choice : prompts::kChoices) {
+      const bool selected = choice.style == saved;
+      if (ImGui::Selectable(choice.label, selected) && !selected) {
+        SaveThenSet("doa4_button_prompts", choice.value, true);
+      }
+      if (selected) ImGui::SetItemDefaultFocus();
+    }
+    ImGui::EndCombo();
+  }
+  ImGui::TextDisabled("%s", kButtonPromptsNote);
+  if (saved != prompts::Running()) {
+    ImGui::TextColored(kNoteColor, "Applies after a restart. Now showing: %s.", prompts::ChoiceOf(prompts::Running()).label);
+    ImGui::BeginDisabled(Locked(online_view::Control::kVideoRestart));
+    if (ImGui::Button("Restart now##prompts")) {
+      Restart(online_view::Control::kVideoRestart);
+    }
+    ImGui::EndDisabled();
+    if (Locked(online_view::Control::kVideoRestart)) {
+      ImGui::TextColored(kNoteColor, "%s", online_view::kLockedText);
+    }
+    if (const char* warning = UnsavedUnlocksWarning(*host_.extras)) {
+      ImGui::TextColored(kErrorColor, "%s", warning);
+    }
+  }
 }
 
 void MenuDialog::DrawPadSection() {

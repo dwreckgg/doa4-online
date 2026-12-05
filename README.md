@@ -599,6 +599,7 @@ Report bugs on the [Issues page](https://github.com/Dwreckgg/doa4-online/issues)
   DOA4 was found on the XeNTaX forums; it could load a basic armature and the models. sheikproject
   heavily modified and updated it, and the swimsuit converter's recipe is built on that version. The
   original script's author is not known.
+- [Kenney](https://kenney.nl): the PlayStation and Nintendo Switch button icons (the "Input Prompts" pack, CC0).
 - Thanks to everyone who helped playtest the online play, all users who downloaded the recomp, and everyone who
   has taken the time to report the bugs they found.
 

@@ -243,6 +243,7 @@ class MenuDialog : public rex::ui::ImGuiDialog, public rex::ui::WindowInputListe
   void PickLanguage(uint8_t id);
   void DrawControlsTab();
   void DrawPadSection();
+  void DrawButtonPromptsSection();
   void DrawKeyboardSection();
   // The Controls tab's last section (Hotkeys Task 5, spec Part 1): one row per hotkeys::kHotkeys entry, its key button
   // (a click listens), Clear (not on the menu row), then Reset hotkeys.
