@@ -1112,17 +1112,19 @@ class DeadOrAlive4App : public rex::ReXApp {
   void BuildExtrasCopies() {
     const bool opera_on = rex::cvar::Query<bool>("doa4_helena_opera");
     const bool kimonos_on = rex::cvar::Query<bool>("doa4_kokoro_kimonos");
-    std::filesystem::path archive;
+    const bool christie_on = rex::cvar::Query<bool>("doa4_christie_costume");  // issue #24: cri05 in chrthree.afs
+    std::filesystem::path dir;
     if (rex::Runtime* rt = runtime()) {
       std::error_code ec;
       const std::filesystem::path root = std::filesystem::absolute(rt->game_data_root(), ec);
-      archive = (ec ? rt->game_data_root() : root) / "chrtwo.afs";
+      dir = ec ? rt->game_data_root() : root;
     }
     {
-      // The reader keeps chrtwo.afs open while it lives and is for this thread only: made, used and destroyed here
-      // (never stored). With both boxes off Build never calls it, so the file is not even opened.
-      const doa4::extras_copies::ReadEntry read_entry = doa4::extras_copies::ReadEntryFrom(archive);
-      extras_built_ = doa4::extras_copies::Build(opera_on, kimonos_on, read_entry);
+      // The readers keep their archive open while they live and are for this thread only: made, used and destroyed
+      // here (never stored). With a reader's boxes off Build never calls it, so its file is not even opened.
+      const doa4::extras_copies::ReadEntry read_chrtwo = doa4::extras_copies::ReadEntryFrom(dir / "chrtwo.afs");
+      const doa4::extras_copies::ReadEntry read_chrthree = doa4::extras_copies::ReadEntryFrom(dir / "chrthree.afs");
+      extras_built_ = doa4::extras_copies::Build({opera_on, kimonos_on, christie_on}, read_chrtwo, read_chrthree);
     }
     for (const std::string& line : extras_built_.log) REXLOG_INFO("[doa4][EXTRAS] {}", line);
     extras_copies_at_start_.store(static_cast<int>(extras_built_.boxes_at_start), std::memory_order_release);
@@ -1133,11 +1135,12 @@ class DeadOrAlive4App : public rex::ReXApp {
   void StartNetplaySession() {
     doa4::np::Host host;
     // The extras copies' key (np::ExtrasCopiesMetaLine): their SHA-1 when copies were built, else none (the same as both
-    // boxes off). Built::sha1 is "" exactly when chrtwo is empty; the decision reads chrtwo all the same (ledger X80).
-    host.extras_copies_sha1 = extras_built_.chrtwo.empty() ? std::string() : extras_built_.sha1;
+    // boxes off). Built::sha1 is "" exactly when Built::Empty() (no chrtwo and no chrthree copy); the decision reads
+    // Empty() all the same (ledger X80).
+    host.extras_copies_sha1 = extras_built_.Empty() ? std::string() : extras_built_.sha1;
     REXLOG_INFO("[doa4][EXTRAS] extras copies: sha1={} built={}",
                 host.extras_copies_sha1.empty() ? std::string("none") : host.extras_copies_sha1,
-                extras_built_.chrtwo.size() / 2);
+                extras_built_.Copies());
 #ifdef DOA4_DOA2U_TEST_NP
     // DOA2U fix 4 plan P8 (Task 6b), test build only: the DOA2U library's key (np::Doa2uMetaLine, record and replay): the
     // lowercase hex SHA-1 of the bytes of <user data>/costumes/doa2u/manifest.txt (the file doa4_library.cpp ReadManifest
@@ -3349,7 +3352,7 @@ class DeadOrAlive4App : public rex::ReXApp {
     } else if (doa4::colour_costumes::MustRefuse(kind_, colour.outcome)) {
       doa4::np::RefuseRun(doa4::colour_costumes::RefusalMessage(colour.outcome, colour.usable, colour.load_notes,
                                                                 colour.error, colour.retry_error, colour.test_unusable));
-    } else if (doa4::extras_copies::MustRefuseExtras(match_process, !extras_built_.chrtwo.empty(),
+    } else if (doa4::extras_copies::MustRefuseExtras(match_process, !extras_built_.Empty(),
                                                      colour.extras_installed)) {
       doa4::np::RefuseRun(doa4::extras_copies::ExtrasRefusalMessage(colour.extras_error));
     } else if (doa4::extras_copies::MustRefuseNotBuilt(match_process, extras_built_.selected, extras_built_.built)) {
@@ -3583,12 +3586,14 @@ class DeadOrAlive4App : public rex::ReXApp {
     // and its Fail never see an extras failure (Decide(false, false, ...) is kFailed: an extras-only PC would be failed).
     // A match process whose X failed is refused on SetUpSuits' exit (MustRefuseExtras: its meta claims the copies).
     bool extras_installed = false;
-    if (!extras_built_.chrtwo.empty()) {
+    if (!extras_built_.Empty()) {
       std::map<std::string, std::vector<doa4::afs::Replacement>> x_entries =
           doa4::colour_costumes::Replacements(colours, guest_);  // empty unless colours.usable
       size_t x_colour_count = 0;
       for (const auto& [archive, list] : x_entries) x_colour_count += list.size();
-      x_entries["chrtwo.afs"] = extras_built_.chrtwo;  // the colours' key is avt.afs only (doa4_colour_costumes.h)
+      // the colours' key is avt.afs only (doa4_colour_costumes.h)
+      if (!extras_built_.chrtwo.empty()) x_entries["chrtwo.afs"] = extras_built_.chrtwo;
+      if (!extras_built_.chrthree.empty()) x_entries["chrthree.afs"] = extras_built_.chrthree;  // issue #24
       // First-read labels: the suits', the colours' when their entries are in, and one per built copy's two entries.
       auto x_labels = doa4::suits::EntryLabels(suits_status_, guest_);
       if (colours.usable) {
@@ -3597,8 +3602,9 @@ class DeadOrAlive4App : public rex::ReXApp {
         }
       }
       for (const doa4::extras_copies::Costume& c : doa4::extras_copies::Costumes()) {
-        for (const doa4::afs::Replacement& r : extras_built_.chrtwo) {
-          if (r.entry == c.tpr_entry || r.entry == c.cat_entry) x_labels["chrtwo.afs"][r.entry] = c.label;
+        const char* archive = c.chrthree ? "chrthree.afs" : "chrtwo.afs";
+        for (const doa4::afs::Replacement& r : c.chrthree ? extras_built_.chrthree : extras_built_.chrtwo) {
+          if (r.entry == c.tpr_entry || r.entry == c.cat_entry) x_labels[archive][r.entry] = c.label;
         }
       }
       std::string x_error;
@@ -3611,8 +3617,8 @@ class DeadOrAlive4App : public rex::ReXApp {
             doa4::colour_costumes::Decide(colours.usable, true, true, false);
         colour->outcome = outcome;  // kInstalled or kNotUsable: what the refusal on SetUpSuits' exit reads
         installed = std::move(x_overlays);
-        REXLOG_INFO("[doa4][EXTRAS] installed: {} copies ({} chrtwo.afs entries overlaid)", extras_built_.chrtwo.size() / 2,
-                    extras_built_.chrtwo.size());
+        REXLOG_INFO("[doa4][EXTRAS] installed: {} copies ({} chrtwo.afs, {} chrthree.afs entries overlaid)",
+                    extras_built_.Copies(), extras_built_.chrtwo.size(), extras_built_.chrthree.size());
         if (outcome == doa4::colour_costumes::InstallOutcome::kInstalled) {
           REXLOG_INFO("[doa4][COLOURS] installed: {} colour entries overlaid, beside {} swimsuits", x_colour_count,
                       suits_status_.suits.size());
@@ -4079,6 +4085,7 @@ class DeadOrAlive4App : public rex::ReXApp {
             }
           };
           check("chrtwo.afs", extras_built_.chrtwo);
+          check("chrthree.afs", extras_built_.chrthree);
           if (is_replaced) {
             uint8_t b[16] = {};
             safe = replaced && replaced->size() == doa4::suits::kPlaceholderSize && replaced->Read(0, b, 16) &&
@@ -4125,10 +4132,13 @@ class DeadOrAlive4App : public rex::ReXApp {
       std::map<std::string, std::vector<doa4::afs::Replacement>> entries;
       std::map<std::string, std::map<uint32_t, std::string>> labels;
       if (with_copies) {
-        entries["chrtwo.afs"] = extras_built_.chrtwo;  // a lobby's only start-up replacements (ruling C94)
+        // a lobby's only start-up replacements (ruling C94)
+        if (!extras_built_.chrtwo.empty()) entries["chrtwo.afs"] = extras_built_.chrtwo;
+        if (!extras_built_.chrthree.empty()) entries["chrthree.afs"] = extras_built_.chrthree;  // issue #24
         for (const doa4::extras_copies::Costume& c : doa4::extras_copies::Costumes()) {
-          for (const doa4::afs::Replacement& r : extras_built_.chrtwo) {
-            if (r.entry == c.tpr_entry || r.entry == c.cat_entry) labels["chrtwo.afs"][r.entry] = c.label;
+          const char* archive = c.chrthree ? "chrthree.afs" : "chrtwo.afs";
+          for (const doa4::afs::Replacement& r : c.chrthree ? extras_built_.chrthree : extras_built_.chrtwo) {
+            if (r.entry == c.tpr_entry || r.entry == c.cat_entry) labels[archive][r.entry] = c.label;
           }
         }
       }
@@ -4154,15 +4164,15 @@ class DeadOrAlive4App : public rex::ReXApp {
     };
     bool library_installed = false;
     bool extras_installed = false;
-    if (!extras_built_.chrtwo.empty()) {
+    if (!extras_built_.Empty()) {
       // Attempt X: the extras copies and the library (its colour slots in it).
       std::string x_error;
       if (attempt(true, library_ready, &x_error)) {
         extras_installed = true;
         colour->extras_installed = true;
         library_installed = library_ready;
-        REXLOG_INFO("[doa4][EXTRAS] installed: {} copies ({} chrtwo.afs entries overlaid)", extras_built_.chrtwo.size() / 2,
-                    extras_built_.chrtwo.size());
+        REXLOG_INFO("[doa4][EXTRAS] installed: {} copies ({} chrtwo.afs, {} chrthree.afs entries overlaid)",
+                    extras_built_.Copies(), extras_built_.chrtwo.size(), extras_built_.chrthree.size());
       } else {
         colour->extras_error = x_error;
         REXLOG_WARN("[doa4][EXTRAS] the attempt with the extras copies failed: {}; installing without them", x_error);

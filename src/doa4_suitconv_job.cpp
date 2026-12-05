@@ -38,6 +38,7 @@
 #include "doa4_suits_manifest.h"
 #include "doa4_suits_picks.h"
 #include "doa4_suitconv_num.h"
+#include "doa4_suitconv_slim.h"
 
 namespace doa4::suitconv {
 
@@ -1011,6 +1012,40 @@ struct ImportJob::Impl {
     if (cancel.cancelled() || abort_all.load()) return;
     if (!out) return skip(failure.stage.empty() ? "convert" : failure.stage, failure.what);
 
+    // The reference build's checksums are of the converter's own output (before the copies below).
+    const std::string conv_tpr_sha = gamefiles::Sha1Hex(out->tpr.data(), out->tpr.size());
+    const std::string conv_cat_sha = gamefiles::Sha1Hex(out->cat.data(), out->cat.size());
+    const bool tpr_differs = conv_tpr_sha != suit.out_tpr_sha1;
+    const bool cat_differs = conv_cat_sha != suit.out_cat_sha1;
+
+    // Issue #24: the converter writes no reflection (group 0x02) or shadow (group 0x04) copy objects, so a suit showed
+    // a stand-in or nothing in water and glass and cast no proper shadow. The slim core (the extras copies' builder,
+    // doa4_suitconv_slim.h) adds them, with the girl's own DOA4 reference model as the reference, as the DOAX2 suit
+    // add-on did in the Python tool. A suit whose copies cannot be built keeps the converter's output (one log line);
+    // the import goes on. A test's convert hook (synthetic suits) skips this step.
+    if (hooks.add_copies && !hooks.convert && in.ref_tpr && in.ref_cat) {
+      suitconv::slim::Result copies;
+      std::string why;
+      bool ok = false;
+      try {
+        ok = suitconv::slim::SlimCopies(pick.Label(), out->tpr, out->cat, *in.ref_tpr, *in.ref_cat,
+                                        suitconv::slim::CopyMode::kSlim, &copies, &why);
+      } catch (const std::bad_alloc&) {
+        ok = false;
+        why = "out of memory";
+      } catch (...) {
+        ok = false;
+        why = "unexpected exception";
+      }
+      if (ok) {
+        out->tpr = std::move(copies.tpr);
+        out->cat = std::move(copies.cat);
+      } else {
+        Log("suit " + pick.Label() + ": reflection and shadow copies not built (" + why + "); kept without them");
+      }
+    }
+    if (cancel.cancelled() || abort_all.load()) return;
+
     // R7: a file over its budget fails the suit.
     if (out->tpr.size() > girl->budget_tpr)
       return skip("budget", pick.tpr.name + " is " + std::to_string(out->tpr.size()) + " bytes, over the limit of " +
@@ -1023,12 +1058,10 @@ struct ImportJob::Impl {
     slot.cat_size = out->cat.size();
     slot.tpr_sha = gamefiles::Sha1Hex(out->tpr.data(), out->tpr.size());
     slot.cat_sha = gamefiles::Sha1Hex(out->cat.data(), out->cat.size());
-    const bool tpr_differs = slot.tpr_sha != suit.out_tpr_sha1;
-    const bool cat_differs = slot.cat_sha != suit.out_cat_sha1;
     if (tpr_differs || cat_differs) {
       slot.differs = true;
       Log("suit " + pick.Label() + ": output differs from the reference build (" +
-          (tpr_differs ? slot.tpr_sha : slot.cat_sha) + ")");
+          (tpr_differs ? conv_tpr_sha : conv_cat_sha) + ")");
     }
 
     const fs::path nw = New(req.user_data);

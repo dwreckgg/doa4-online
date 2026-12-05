@@ -222,7 +222,7 @@ static void TestRecipeMatchesPicks() {
         s.design);
   }
   CK(n_port == 5 && n_gen == 2 && n_unstick == 3 && n_fit == 3);  // the sets above are all present among the 58
-  CK(kConverterWord == "proto-2b");  // X040 Task 10c: the 24 extra suits, so proto-2a (34-suit) imports are told to re-import
+  CK(kConverterWord == "proto-2c");  // issue #24: the reflection and shadow copies, so proto-2b imports are told to re-import
 }
 
 static void TestEntryTablesComplete() {

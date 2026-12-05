@@ -17,13 +17,14 @@
 
 namespace doa4::suitconv {
 
-// The importer's version word, written into the manifest ("converter proto-2b"). A build marker, not converter output: an
+// The importer's version word, written into the manifest ("converter proto-2c"). A build marker, not converter output: an
 // installed manifest with another word gets the re-import line (suits_import::ReimportNote). proto-1e (Task 6c) marked the
 // Helena type-2 map fix of Task 6b; proto-2a (X040 Task 2) marks the 0.4.0 fixes level (Level::kX040); proto-2b (X040 Task
 // 10c) the 24 extra suits, so a 34-suit import of an older build gets the line too. The oracles' manifests carry their own
 // word (oracle_040's says "converter x040-oracle"), so the gated oracle comparisons treat the converter line as their one
-// exception. The online checksum (suits::ImportChecksum) never reads it.
-inline constexpr std::string_view kConverterWord = "proto-2b";
+// exception. The online checksum (suits::ImportChecksum) never reads it. proto-2c (issue #24) adds the reflection and
+// shadow copies to every suit, so proto-2b imports are told to re-import.
+inline constexpr std::string_view kConverterWord = "proto-2c";
 
 // A cooperative cancel flag, shared by the caller and the converter's worker threads.
 class CancelToken {

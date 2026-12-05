@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **Reflections and shadows of extra costumes and DOAX2 swimsuits** ([issue #24](https://github.com/dwreckgg/doa4-online/issues/24)):
+  - **Christie's cutscene costume** (Esc menu > Extras) now gets proper reflection and shadow copies at start-up, as
+    Helena's opera dress and Kokoro's kimonos have since 0.3.8. Its builder used to stop on a part of the model that has
+    no normals; it now works them out from the triangles. Restart after ticking the box (the Extras tab's note and
+    "Restart now" button now cover Christie's box too).
+  - **DOAX2 swimsuits** now get reflection and shadow copies when they are imported, built from the girl's own DOA4
+    model, so they no longer show a stand-in body (or nothing) in water and glass and they cast a proper shadow.
+    **Import the swimsuits again** to get them: imports made before this show the "built by an older importer" note.
+    A suit whose copies cannot be built is still imported, without them, and the import log names it ("reflection and
+    shadow copies not built").
+  - Not yet fixed: reflections on the Kyoto in Bloom and dinosaur stages' water, and the swimsuits' missing physics.
+
 ## 0.4.0 (2026-12-05)
 
 ### New

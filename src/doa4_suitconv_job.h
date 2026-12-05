@@ -128,6 +128,10 @@ struct Hooks {
   std::function<std::optional<SuitOutput>(const SuitRecipe&, const GirlRecipe&, const SuitInputs&, const CancelToken&,
                                           ConvertFailure*)>
       convert;
+  // Issue #24: add the reflection and shadow copies (the slim core, girl's reference model) to each converted suit.
+  // Production: true. Skipped whenever `convert` is set (synthetic suits). The real sections that compare the folder
+  // with the 0.4.0 oracle (whose files have no copies) set it false.
+  bool add_copies = true;
   // The tables: the 58 suits in picks order (reference sizes and SHA-1s), the girls (budgets), the entries the two
   // checks verify (the recipe entries plus the 0.4.0 fixes' entries: 137 disc, 24 game).
   std::span<const SuitRecipe> suits = Suits();

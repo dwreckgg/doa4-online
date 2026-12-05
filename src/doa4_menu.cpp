@@ -1443,7 +1443,8 @@ void MenuDialog::DrawExtrasTab() {
     const int at_start = host_.extras_copies_at_start ? host_.extras_copies_at_start() : -1;
     const bool opera_now = rex::cvar::Query<bool>(tweaks::AllTweaks()[tweaks::kHelenaOpera].cvar);
     const bool kimonos_now = rex::cvar::Query<bool>(tweaks::AllTweaks()[tweaks::kKokoroKimonos].cvar);
-    if (extras_copies::ShowRestartButton(at_start, opera_now, kimonos_now)) {
+    const bool christie_now = rex::cvar::Query<bool>(tweaks::AllTweaks()[tweaks::kChristieCostume].cvar);
+    if (extras_copies::ShowRestartButton(at_start, opera_now, kimonos_now, christie_now)) {
       ImGui::BeginDisabled(extras_locked);
       if (ImGui::Button(extras_copies::kRestartButton)) {
         Restart(online_view::Control::kExtras);

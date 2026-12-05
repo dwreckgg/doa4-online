@@ -109,6 +109,53 @@ const tpr::DeclElem* ElemOf(const tpr::Decl& dc, uint8_t usage) {
   return nullptr;
 }
 
+// Issue #24: per-vertex normals for a decl that has none (see the caller): the sum of the unit normals of the triangles
+// each vertex is in (its meshes' strips, degenerate triangles skipped), normalised; a vertex whose sum is zero gets
+// (0, 1, 0). Plain sequential double arithmetic in triangle order, so the result is the same on every PC.
+std::unordered_map<uint16_t, std::array<double, 3>> DerivedNormals(const std::vector<size_t>& meshes,
+                                                                   const tpr::ObjGeo& g, const std::vector<uint16_t>& idx,
+                                                                   int64_t vb, int64_t stride, const Bytes& data,
+                                                                   const tpr::DeclElem& ep) {
+  std::unordered_map<uint16_t, std::array<double, 3>> sum;
+  std::unordered_map<uint16_t, std::array<double, 3>> pos;
+  const auto at = [&](uint16_t v) -> const std::array<double, 3>& {
+    auto it = pos.find(v);
+    if (it != pos.end()) return it->second;
+    const tpr::ElemValue p = tpr::DecodeElem(S(data), vb + static_cast<int64_t>(v) * stride + ep.b, ep.c);
+    if (p.n < 3) Fail("IndexError: tuple index out of range");
+    return pos.emplace(v, std::array<double, 3>{p.v[0], p.v[1], p.v[2]}).first->second;
+  };
+  for (size_t mi : meshes) {
+    const Reader rm(S(g.meshes[mi]));
+    const uint64_t st = rm.U32(0x10), cnt = rm.U32(0x14);
+    const uint64_t a = std::min<uint64_t>(st, idx.size()), b = std::min<uint64_t>(st + cnt, idx.size());
+    const std::span<const uint16_t> run(idx.data() + a, b > a ? static_cast<size_t>(b - a) : 0);
+    for (const auto& tri : core::StripTris(run)) {
+      const auto p0 = at(tri[0]), p1 = at(tri[1]), p2 = at(tri[2]);
+      const std::array<double, 3> e1{p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+      const std::array<double, 3> e2{p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+      std::array<double, 3> n{e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
+                              e1[0] * e2[1] - e1[1] * e2[0]};
+      const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+      if (!(len > 0.0) || !std::isfinite(len)) continue;
+      for (double& c : n) c /= len;
+      for (uint16_t v : tri) {
+        auto& acc = sum[v];
+        for (int c = 0; c < 3; ++c) acc[c] += n[c];
+      }
+    }
+  }
+  for (auto& [v, n] : sum) {
+    const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (len > 0.0 && std::isfinite(len)) {
+      for (double& c : n) c /= len;
+    } else {
+      n = {0.0, 1.0, 0.0};
+    }
+  }
+  return sum;
+}
+
 // slim_addon._heaviest(slots, ws): sum per bone over the palette slots (weight slots past the palette name no bone;
 // plain sequential w.get(b, 0.0) + ws[k]), then max(sorted(w), key=w): the first maximum in ascending bone order.
 int64_t Heaviest(const std::vector<int64_t>& slots, const tpr::ElemValue& ws) {
@@ -439,6 +486,13 @@ Scan ScanKind(const Suit& suit, const core::Model& ref, const Layout& lay, int k
       if (static_cast<uint64_t>(ib0) > data.size()) Fail("struct.error: offset out of range for the data");
       const std::vector<uint16_t> idx = rd.U16s(ib0, dc.head[3]);
       const tpr::DeclElem *ep = ElemOf(dc, 0), *en = ElemOf(dc, 3), *eu = ElemOf(dc, 5), *ew = ElemOf(dc, 1);
+      // Issue #24 (beyond the Python tool, which refuses such a decl): a kind-2 decl with a uv0 but no normal (Christie's
+      // cutscene costume cri05, object 0 decl 1: position, vertex colour, uv0) gets each vertex's normal derived from
+      // its triangles, so the costume still gets a reflection copy. Every input the Python tool accepts has a normal in
+      // each decl and never reaches this, so the oracle's byte-for-byte outputs are unchanged.
+      const std::unordered_map<uint16_t, std::array<double, 3>> derived =
+          kind == 2 && !en && eu && ep ? DerivedNormals(meshes, g, idx, vb, stride, data, *ep)
+                                       : std::unordered_map<uint16_t, std::array<double, 3>>{};
       ++stamp;
       const auto corner = [&](uint16_t v) -> uint32_t {
         if (vstamp[v] == stamp) return vcache[v];
@@ -452,14 +506,20 @@ Scan ScanKind(const Suit& suit, const core::Model& ref, const Layout& lay, int k
         std::array<double, 2> uv{};
         uint8_t nn = 0, un = 0;
         if (kind == 2) {
-          if (!en || !eu)
+          if (!eu)
             Fail(name + ": object " + Dec(static_cast<int64_t>(oid)) + " decl " + Dec(static_cast<int64_t>(k)) +
                  " has no normal or uv0");
-          const tpr::ElemValue en_v = tpr::DecodeElem(S(data), o + en->b, en->c);
           const tpr::ElemValue eu_v = tpr::DecodeElem(S(data), o + eu->b, eu->c);
-          nn = static_cast<uint8_t>(std::min(en_v.n, 3));
           un = static_cast<uint8_t>(std::min(eu_v.n, 2));
-          for (int a = 0; a < nn; ++a) nrm[a] = en_v.v[a];
+          if (en) {
+            const tpr::ElemValue en_v = tpr::DecodeElem(S(data), o + en->b, en->c);
+            nn = static_cast<uint8_t>(std::min(en_v.n, 3));
+            for (int a = 0; a < nn; ++a) nrm[a] = en_v.v[a];
+          } else {
+            const auto dn = derived.find(v);
+            nrm = dn != derived.end() ? dn->second : std::array<double, 3>{0.0, 1.0, 0.0};
+            nn = 3;
+          }
           for (int a = 0; a < un; ++a) uv[a] = eu_v.v[a];
         }
         const uint32_t vid = static_cast<uint32_t>(out.vid_src.size());
