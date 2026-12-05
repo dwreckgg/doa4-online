@@ -26,13 +26,13 @@ uint32_t End(uint32_t first, uint32_t count) { return std::min(first + kRows, co
 std::string ModeText(Mode mode) {
   switch (mode) {
     case Mode::kButtonDigits:
-      return "a 15-row window, rows = the button + digits";
+      return "a 13-row window, rows = the button + digits";
     case Mode::kBlankCell:
-      return "a 15-row window, rows = the blank cell";
+      return "a 13-row window, rows = the blank cell";
     case Mode::kGameIds:
       break;
   }
-  return "a 15-row window, rows = the game's labels up to COS. 74";
+  return "a 13-row window, rows = the game's labels up to COS. 74";
 }
 
 std::optional<uint32_t> GameId(uint32_t costume) {

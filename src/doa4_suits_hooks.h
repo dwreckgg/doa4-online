@@ -36,7 +36,7 @@ void InstallLabelTable(uint32_t table, uint32_t records);
 // The installed table (0 = none), read back for the start-up log.
 uint32_t InstalledLabelTable();
 
-// The costume list as a 15-row window (costume limit plan Task 13, ruling C112; doa4_select_window.h): from this call
+// The costume list as a 13-row window (costume limit plan Task 13, ruling C112; doa4_select_window.h): from this call
 // on, the hook on sub_82528190 draws every list with our copy of the drawer (doa4_select_drawer.cpp) instead of the
 // original. A LOBBY process only, called from SetUpLabels before any guest code runs; never called (a match process),
 // the hook runs the 0.3.8 path. `ink`: the digit cells' ink extents when they were composed and installed, else null.

@@ -4390,7 +4390,7 @@ class DeadOrAlive4App : public rex::ReXApp {
     REXLOG_INFO("[doa4][SUITS] load-request guard: {} costume records point at empty slots",
                 doa4::suits::InstalledEmptySlots());
     if (any_applied || doa4::rp::Get().mode == doa4::rp::Mode::kOnline) {
-      SetUpLabels(memory, game_root, true);  // a lobby (or DOA ONLINE room peer): + the digit cells & 15-row window (ruling C100)
+      SetUpLabels(memory, game_root, true);  // a lobby (or DOA ONLINE room peer): + the digit cells & 13-row window (ruling C100)
     }
     LogSafeFileAsServed();  // after the last overlay install of a lobby start (SetUpLabels' spr.afs)
     REXLOG_INFO("[doa4][SUITS] {}{}", suits_status_.Summary(),
@@ -4474,7 +4474,7 @@ class DeadOrAlive4App : public rex::ReXApp {
                     art.digits_error);
       }
     }
-    // Task 13 (ruling C112): a lobby draws the costume list as a 15-row window from here on, whatever happens to the
+    // Task 13 (ruling C112): a lobby draws the costume list as a 13-row window from here on, whatever happens to the
     // table below; the digit ink only when the digit cells composed and were installed (NotInstalled drops it).
     const doa4::labels::DigitInk* ink = lobby && art.digits_error.empty() && art.ink ? &*art.ink : nullptr;
     if (lobby) doa4::suits::InstallSelectWindow(ink);

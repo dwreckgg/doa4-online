@@ -27,7 +27,9 @@
 
 namespace doa4::select_window {
 
-inline constexpr uint32_t kRows = 15;  // y = 131 + 25 * row, row 0..14 (design section 7): the last row at 481
+// 13 rows: y = 131 + 25 * row, row 0..12, the last row at 431. The design's 15 (last row at 481) drew rows 14 and 15
+// below the character preview's frame onto the portrait strip; row 13's button still ends inside the frame.
+inline constexpr uint32_t kRows = 13;
 inline constexpr int kFirstY = 131;
 inline constexpr int kRowStep = 25;
 
@@ -46,7 +48,7 @@ enum class Mode {
   kBlankCell,     // the lobby table without the digit art: the button record alone (it shows the blank cell)
   kButtonDigits,  // the lobby table with the digit art: the button and the digits of costume + 1
 };
-// The start-up line's text for a mode: "a 15-row window, rows = the button + digits" and the like.
+// The start-up line's text for a mode: "a 13-row window, rows = the button + digits" and the like.
 std::string ModeText(Mode mode);
 
 // The game's own sprite for `costume` (kGameIds): 0x6007B + costume while that record lies inside sheet 6's own table

@@ -1,4 +1,4 @@
-// The costume list drawer sub_82528190, copied so that a lobby draws the list as a 15-row window (costume limit plan
+// The costume list drawer sub_82528190, copied so that a lobby draws the list as a 13-row window (costume limit plan
 // Task 13; the window rule and the row layout: doa4_select_window.h).
 //
 // CopyOf_sub_82528190 below is the generated body (generated/default/dead_or_alive_4_recomp.19.cpp, DEFINE_REX_FUNC of

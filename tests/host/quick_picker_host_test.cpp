@@ -399,14 +399,14 @@ void TestResetAndDrawerWindow() {
   Group("reset_and_drawer_window");
   qp::State st{};
 
-  // Scroll costume list of 24 costumes down to cursor 19 -> window [5, 20).
+  // Scroll costume list of 24 costumes down to cursor 19 -> window [7, 20).
   sw::ListView v1 = qp::DrawerWindow(st, 19, 24, nullptr);
   CHECK(!v1.row_is_list);
-  CHECK(v1.first == 5u && v1.end == 20u);
+  CHECK(v1.first == 7u && v1.end == 20u);
   CHECK(v1.highlight == 19u);
-  CHECK(st.costume_prev == 5u);
+  CHECK(st.costume_prev == 7u);
 
-  // Open a DOA2U second list of R = 4 rows, cursor at 2 -> window shows list rows [0, 4), costume_prev stays 5!
+  // Open a DOA2U second list of R = 4 rows, cursor at 2 -> window shows list rows [0, 4), costume_prev stays 7!
   const sel::Dims dims{2, 4};
   st.doa2u.open = true;
   st.doa2u.cursor = 2;
@@ -415,13 +415,13 @@ void TestResetAndDrawerWindow() {
   CHECK(v2.row_is_list);
   CHECK(v2.first == 0u && v2.end == 4u);
   CHECK(v2.highlight == 2u);
-  CHECK(st.costume_prev == 5u);
+  CHECK(st.costume_prev == 7u);
 
-  // Close the DOA2U second list -> costume window resumes at [5, 20) without jumping!
+  // Close the DOA2U second list -> costume window resumes at [7, 20) without jumping!
   st.doa2u.open = false;
   sw::ListView v3 = qp::DrawerWindow(st, 19, 24, &dims);
   CHECK(!v3.row_is_list);
-  CHECK(v3.first == 5u && v3.end == 20u);
+  CHECK(v3.first == 7u && v3.end == 20u);
   CHECK(v3.highlight == 19u);
 
   // Reset clears everything.

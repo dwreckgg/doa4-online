@@ -1,4 +1,4 @@
-// Host test for src/doa4_select_window.cpp (costume limit plan Task 13): the costume-select list as a 15-row window
+// Host test for src/doa4_select_window.cpp (costume limit plan Task 13): the costume-select list as a 13-row window
 // (First, End), the game-id fallback, the start-up line's mode texts, and where a row's button and digit sprites go
 // (DigitColumns, PlaceRow) at scale 1.0 and 0.8; Task 14 fix 1: the row's parts tile its label (RowParts), checked on
 // synthetic art through the real ComposeDigits / DigitRecords / PartRecords. Built and run by run_select_window_test.bat.
@@ -86,7 +86,7 @@ static WalkResult Walk(uint32_t count) {
 }
 
 static void TestWalks() {
-  for (uint32_t count : {1u, 15u, 16u, 17u, 255u}) {
+  for (uint32_t count : {1u, 13u, 14u, 15u, 255u}) {
     const WalkResult r = Walk(count);
     const int n = int(2 * (count + 2));
     CHECK(int(r.firsts.size()) == n);
@@ -94,40 +94,40 @@ static void TestWalks() {
     CHECK(r.end == n);     // first + kRows <= count, or first == 0
     CHECK(r.step == n - r.wraps_seen);  // |first - previous| <= 1 off the wrap steps
     CHECK(r.wrap == r.wraps_seen);      // on them: 0 (wrapped to the top) or count - kRows (to the bottom)
-    CHECK(r.small == n);   // count <= 15: 0 throughout
+    CHECK(r.small == n);   // count <= kRows: 0 throughout
     CHECK(r.still == n);   // the cursor inside the previous window: first == previous_first
     CHECK(r.wraps_seen == (count > 1 ? 2 : 0));
-    // The list scrolls only past 15: a count of 16 moves by one row each way; 255 scrolls the whole way.
+    // The list scrolls only past kRows (13): a count of 14 moves by one row each way; 255 scrolls the whole way.
     if (count <= sw::kRows) CHECK(r.moves == 0);
-    if (count == 16) CHECK(r.moves == 4);
-    if (count == 255) CHECK(r.moves == 2 * (255 - 15) + 2);
+    if (count == 14) CHECK(r.moves == 4);
+    if (count == 255) CHECK(r.moves == 2 * (255 - sw::kRows) + 2);
   }
-  // Count 17, derived by hand: down from 0 (cursor 1..16, 0, 1, 2), then up (1, 0, 16, 15 .. 0).
-  const std::vector<uint32_t> want17 = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0,
-                                        0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0};
-  CHECK(Walk(17).firsts == want17);
+  // Count 15, derived by hand: down from 0 (cursor 1..14, 0, 1, 2), then up (1, 0, 14, 13 .. 0).
+  const std::vector<uint32_t> want15 = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0,
+                                        0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0};
+  CHECK(Walk(15).firsts == want15);
 }
 
 static void TestFirstEdges() {
-  CHECK(sw::First(14, 16, 0) == 0);    // the last row of the window: no move
-  CHECK(sw::First(15, 16, 0) == 1);    // one past it: down by one
-  CHECK(sw::First(19, 40, 5) == 5);    // cursor = first + 14
-  CHECK(sw::First(20, 40, 5) == 6);    // cursor = first + 15
+  CHECK(sw::First(12, 14, 0) == 0);    // the last row of the window: no move
+  CHECK(sw::First(13, 14, 0) == 1);    // one past it: down by one
+  CHECK(sw::First(17, 40, 5) == 5);    // cursor = first + 12
+  CHECK(sw::First(18, 40, 5) == 6);    // cursor = first + 13
   CHECK(sw::First(5, 40, 5) == 5);     // cursor = first: no move
   CHECK(sw::First(4, 40, 5) == 4);     // one above: up by one
   CHECK(sw::First(0, 255, 240) == 0);  // wrapped to the top: a jump
-  CHECK(sw::First(254, 255, 0) == 240);  // wrapped to the bottom
-  CHECK(sw::First(7, 15, 3) == 0);     // count 15: always 0
-  CHECK(sw::First(16, 17, 2) == 2);    // the bottom window of 17
-  // previous_first past the end (the count shrank): pulled back to count - 15 before the rule.
-  CHECK(sw::First(15, 16, 200) == 1);
+  CHECK(sw::First(254, 255, 0) == 242);  // wrapped to the bottom
+  CHECK(sw::First(7, 13, 3) == 0);     // count 13: always 0
+  CHECK(sw::First(14, 15, 2) == 2);    // the bottom window of 15
+  // previous_first past the end (the count shrank): pulled back to count - 13 before the rule.
+  CHECK(sw::First(13, 14, 200) == 1);
   CHECK(sw::First(3, 20, 240) == 3);
-  CHECK(sw::First(10, 20, 240) == 5);
-  CHECK(sw::First(16, 17, 3) == 2);    // previous one past the end of 17 (2 is the last valid)
+  CHECK(sw::First(10, 20, 240) == 7);
+  CHECK(sw::First(14, 15, 3) == 2);    // previous one past the end of 15 (2 is the last valid)
   // A cursor past the count is taken as the last costume.
-  CHECK(sw::First(254, 16, 0) == 1);
-  CHECK(sw::First(200, 40, 0) == 25);
-  CHECK(sw::First(200, 40, 30) == 25);
+  CHECK(sw::First(254, 14, 0) == 1);
+  CHECK(sw::First(200, 40, 0) == 27);
+  CHECK(sw::First(200, 40, 30) == 27);
   // The count shrank below a window (the player picked a character with fewer costumes): 0, not the old first.
   CHECK(sw::First(5, 10, 20) == 0);
   // Count 0: no rows.
@@ -135,8 +135,8 @@ static void TestFirstEdges() {
   CHECK(sw::First(5, 0, 7) == 0);
   // The shrink sweep of the controller's model: both bounds hold for every previous_first and cursor.
   int held = 0, tried = 0;
-  for (uint32_t count : {16u, 17u, 40u}) {
-    for (uint32_t prev : {count - 14, count - 15, 200u, 240u, 0xFFFFFFFFu}) {
+  for (uint32_t count : {14u, 15u, 40u}) {
+    for (uint32_t prev : {count - 12, count - 13, 200u, 240u, 0xFFFFFFFFu}) {
       for (uint32_t cursor : {0u, count - 1, count, 200u, 254u, 0xFFFFFFFFu}) {
         const uint32_t f = sw::First(cursor, count, prev);
         const uint32_t c = cursor < count ? cursor : count - 1;
@@ -151,11 +151,12 @@ static void TestFirstEdges() {
 static void TestEnd() {
   CHECK(sw::End(0, 0) == 0);
   CHECK(sw::End(0, 1) == 1);
-  CHECK(sw::End(0, 15) == 15);
-  CHECK(sw::End(0, 16) == 15);
-  CHECK(sw::End(1, 16) == 16);
-  CHECK(sw::End(3, 40) == 18);
-  CHECK(sw::End(240, 255) == 255);
+  CHECK(sw::End(0, 13) == 13);
+  CHECK(sw::End(0, 14) == 13);
+  CHECK(sw::End(1, 14) == 14);
+  CHECK(sw::End(3, 40) == 16);
+  CHECK(sw::End(242, 255) == 255);
+  CHECK(sw::End(240, 255) == 253);
 }
 
 static void TestGameId() {
@@ -169,9 +170,9 @@ static void TestGameId() {
 }
 
 static void TestModeText() {
-  CHECK(sw::ModeText(sw::Mode::kButtonDigits) == "a 15-row window, rows = the button + digits");
-  CHECK(sw::ModeText(sw::Mode::kBlankCell) == "a 15-row window, rows = the blank cell");
-  CHECK(sw::ModeText(sw::Mode::kGameIds) == "a 15-row window, rows = the game's labels up to COS. 74");
+  CHECK(sw::ModeText(sw::Mode::kButtonDigits) == "a 13-row window, rows = the button + digits");
+  CHECK(sw::ModeText(sw::Mode::kBlankCell) == "a 13-row window, rows = the blank cell");
+  CHECK(sw::ModeText(sw::Mode::kGameIds) == "a 13-row window, rows = the game's labels up to COS. 74");
 }
 
 // ---- The row layout (ruling C113).
@@ -600,37 +601,39 @@ static void TestSecondList() {
   std::printf("group second_list_rows_count\n");  // open: R rows from 0, the highlight on the list's cursor
   {
     const sw::ListView v = sw::ListWindow(true, 2, 4, 0, 40, 60, 30);
-    CHECK(v.row_is_list && v.first == 0 && v.end == 4 && v.highlight == 2);  // the costume window gives 30 .. 45, 40
+    CHECK(v.row_is_list && v.first == 0 && v.end == 4 && v.highlight == 2);  // the costume window gives 30 .. 43, 40
     CHECK(v.costume_previous == 30 && v.list_previous == 0);
     const sw::ListView c = sw::ListWindow(false, 2, 4, 0, 40, 60, 30);  // closed: the costume window as before
-    CHECK(!c.row_is_list && c.first == 30 && c.end == 45 && c.highlight == 40);
+    CHECK(!c.row_is_list && c.first == 30 && c.end == 43 && c.highlight == 40);
     CHECK(c.costume_previous == 30 && c.list_previous == 0);
-    const sw::ListView r16 = sw::ListWindow(true, 0, 16, 0, 3, 5, 0);  // 16 rows: a window of 15 (kMaxRows 16 > kRows)
-    CHECK(r16.row_is_list && r16.first == 0 && r16.end == 15 && r16.highlight == 0);
+    const sw::ListView r14 = sw::ListWindow(true, 0, 14, 0, 3, 5, 0);  // 14 rows: a window of 13 (kRows)
+    CHECK(r14.row_is_list && r14.first == 0 && r14.end == 13 && r14.highlight == 0);
+    const sw::ListView r16 = sw::ListWindow(true, 0, 16, 0, 3, 5, 0);  // 16 rows (kMaxRows): a window of 13
+    CHECK(r16.row_is_list && r16.first == 0 && r16.end == 13 && r16.highlight == 0);
   }
-  std::printf("group second_list_wraps_window\n");  // R 16: the window follows a wrap both ways
+  std::printf("group second_list_wraps_window\n");  // R 14: the window follows a wrap both ways
   {
-    const sw::ListView a = sw::ListWindow(true, 15, 16, 0, 3, 5, 0);  // up from 0 to R - 1
-    CHECK(a.first == 1 && a.end == 16 && a.highlight == 15 && a.list_previous == 1);
-    const sw::ListView b = sw::ListWindow(true, 0, 16, a.list_previous, 3, 5, 0);  // down from R - 1 to 0
-    CHECK(b.first == 0 && b.end == 15 && b.highlight == 0 && b.list_previous == 0);
+    const sw::ListView a = sw::ListWindow(true, 13, 14, 0, 3, 5, 0);  // up from 0 to R - 1
+    CHECK(a.first == 1 && a.end == 14 && a.highlight == 13 && a.list_previous == 1);
+    const sw::ListView b = sw::ListWindow(true, 0, 14, a.list_previous, 3, 5, 0);  // down from R - 1 to 0
+    CHECK(b.first == 0 && b.end == 13 && b.highlight == 0 && b.list_previous == 0);
   }
   std::printf("group b_returns_cursor_unchanged\n");  // S1: open, moves, B: the costume window where it was (30)
   {
     uint32_t cp = 30, lp = 0;
-    const sw::ListView before = sw::ListWindow(false, 0, 16, lp, 40, 60, cp);
+    const sw::ListView before = sw::ListWindow(false, 0, 14, lp, 40, 60, cp);
     CHECK(before.first == 30 && before.highlight == 40);
     cp = before.costume_previous;
     lp = before.list_previous;
-    for (uint32_t cursor : {0u, 15u, 14u}) {  // the list's window moves to first 1
-      const sw::ListView v = sw::ListWindow(true, cursor, 16, lp, 40, 60, cp);
+    for (uint32_t cursor : {0u, 13u, 12u}) {  // the list's window moves to first 1
+      const sw::ListView v = sw::ListWindow(true, cursor, 14, lp, 40, 60, cp);
       CHECK(v.row_is_list && v.costume_previous == 30);
       cp = v.costume_previous;
       lp = v.list_previous;
     }
     CHECK(lp == 1);
-    const sw::ListView after = sw::ListWindow(false, 14, 16, lp, 40, 60, cp);  // B: a shared previous gives 26
-    CHECK(!after.row_is_list && after.first == 30 && after.end == 45 && after.highlight == 40);
+    const sw::ListView after = sw::ListWindow(false, 12, 14, lp, 40, 60, cp);  // B: a shared previous gives 28
+    CHECK(!after.row_is_list && after.first == 30 && after.end == 43 && after.highlight == 40);
     CHECK(after.list_previous == 1);
   }
   std::printf("group second_list_row_is_place_row\n");  // Q8.1 route 2: row r is drawn as costume r (COS. r+1)

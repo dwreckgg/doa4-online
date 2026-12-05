@@ -85,7 +85,7 @@
 //   sub_823BF210 and sub_823B9C28) has no indirect call, no import and no wait, so the flag cannot
 //   leak onto other work on this thread.
 //   In a LOBBY process (InstallSelectWindow, costume limit plan Task 13) the hook never runs the original: our copy
-//   (doa4_select_drawer.cpp) draws a 15-row window of the list, each row the "COS." button and its digits (records
+//   (doa4_select_drawer.cpp) draws a 13-row window of the list, each row the "COS." button and its digits (records
 //   204-253, Task 14 fix 1: the row tiled by parts) or, without the lobby table, the game's own label ids up to COS. 74; the same pointer check, WARN and
 //   ListingScope apply. A match process keeps the path above unchanged.
 // - sub_823BF210(r3, draw struct r4, r5): the sprite resolver. It reads the id at r4 + 4 at entry
@@ -183,7 +183,7 @@ void doa4_doa2u_preview_lookup_args(PPCContext& ctx, uint8_t* base);
 }
 
 namespace doa4::select_drawer {
-// doa4_select_drawer.cpp: our copy of sub_82528190, drawing the costume list as a 15-row window (Task 13).
+// doa4_select_drawer.cpp: our copy of sub_82528190, drawing the costume list as a 13-row window (Task 13).
 void Draw(PPCContext& ctx, uint8_t* base, select_window::Mode mode, const labels::DigitInk* ink);
 }  // namespace doa4::select_drawer
 
@@ -1799,7 +1799,7 @@ REX_HOOK_RAW(sub_825211D0) {
                 host_draws ? ", DOA ONLINE: host roll" : "");
 }
 
-// A lobby's costume list (Task 13, ruling C112): our copy of the drawer draws a 15-row window, every frame, whatever the
+// A lobby's costume list (Task 13, ruling C112): our copy of the drawer draws a 13-row window, every frame, whatever the
 // table's state; the mode only picks what a row is made of. With the lobby table still named by the pointer word the copy
 // runs inside a ListingScope, as the original does below (no id of the window is one the resolver rewrites; the scope
 // keeps the steering of ids 133-139 exactly as it is for the original). The pointer check and its WARN are the original
