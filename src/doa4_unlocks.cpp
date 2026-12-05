@@ -2,6 +2,8 @@
 
 #include "doa4_unlocks.h"
 
+#include <atomic>
+
 namespace doa4::unlocks {
 
 namespace {
@@ -15,6 +17,9 @@ uint8_t MaxCostumes(const GuestBytes& guest, int index) {
 }
 
 std::array<uint8_t, kCharIdCount> g_suit_costumes{};  // written once before guest code runs, then only read
+std::atomic<bool> g_earned_extras{false};             // doa4_earned_extra_costumes (SetEarnedExtras)
+std::array<std::atomic<uint8_t>, kCharIdCount> g_tweak_costumes{};  // SetTweakCostumes: written on the UI tick
+std::array<uint8_t, kCharIdCount> g_colour_costumes{};  // SetColourCostumes: written once before guest code runs
 
 // The costumes the game itself offers her: the table's maximum without the imported suits.
 uint8_t OwnMaxCostumes(const GuestBytes& guest, int index) {
@@ -22,6 +27,22 @@ uint8_t OwnMaxCostumes(const GuestBytes& guest, int index) {
   const uint8_t max = guest.Read(kMaxCostumes + id);
   const uint8_t suits = id < kCharIdCount ? g_suit_costumes[id] : uint8_t(0);
   return suits < max ? uint8_t(max - suits) : uint8_t(0);
+}
+
+// The maximum while costumes are earned: the table's, without the appended colour costumes (Alpha-152, Spartan-458),
+// which stay offered without the save's count as before (SetColourCostumes).
+uint8_t EarnedMaxCostumes(const GuestBytes& guest, int index) {
+  const uint8_t id = CharId(guest, index);
+  const uint8_t max = guest.Read(kMaxCostumes + id);
+  const uint8_t colours = id < kCharIdCount ? g_colour_costumes[id] : uint8_t(0);
+  return colours < max ? uint8_t(max - colours) : uint8_t(0);
+}
+
+// The maximum "Unlock all" and the unlock check use: the table's for kTable; the earned one while costumes are earned;
+// else her own.
+uint8_t UnlockMax(const GuestBytes& guest, int index, CostumeMax which) {
+  if (which == CostumeMax::kTable) return MaxCostumes(guest, index);
+  return EarnedExtras() ? EarnedMaxCostumes(guest, index) : OwnMaxCostumes(guest, index);
 }
 
 uint8_t ProfileByte(const GuestBytes& guest, uint32_t profile, uint32_t offset, int index = 0) {
@@ -57,7 +78,7 @@ int UnlockCostumes(const GuestBytes& guest, uint32_t profile, CostumeMax which) 
   for (int i = 0; i < kCharacterCount; ++i) {
     const uint32_t address = profile + kCostumeCount + uint32_t(i);
     const uint8_t count = guest.Read(address);
-    const uint8_t max = which == CostumeMax::kTable ? MaxCostumes(guest, i) : OwnMaxCostumes(guest, i);
+    const uint8_t max = UnlockMax(guest, i, which);
     if (count < max) {
       guest.Write(address, max);
       changed += max - count;
@@ -122,6 +143,14 @@ std::optional<uint32_t> FindLoadedRecord(const GuestBytes& guest) {
 
 void SetSuitCostumes(const std::array<uint8_t, kCharIdCount>& by_char) { g_suit_costumes = by_char; }
 
+void SetColourCostumes(const std::array<uint8_t, kCharIdCount>& by_char) { g_colour_costumes = by_char; }
+
+void SetEarnedExtras(bool on) { g_earned_extras.store(on, std::memory_order_release); }
+bool EarnedExtras() { return g_earned_extras.load(std::memory_order_acquire); }
+void SetTweakCostumes(const std::array<uint8_t, kCharIdCount>& by_char) {
+  for (int i = 0; i < kCharIdCount; ++i) g_tweak_costumes[i].store(by_char[i], std::memory_order_relaxed);
+}
+
 uint32_t ThresholdIndex(uint32_t count, uint32_t bias) {
   const int64_t index = int64_t(count) - int64_t(bias);
   const int64_t last = int64_t(kThresholdWords) - 1;
@@ -137,10 +166,24 @@ bool CostumesComplete(const GuestBytes& guest, uint32_t profile, uint8_t char_id
   if (char_id >= kCharIdCount) return true;  // no maximum: the game's li 0
   const uint8_t count = guest.Read(profile + kCostumeCount + guest.Read(kCharToProfileIndex + char_id));
   const uint8_t table = guest.Read(kMaxCostumes + char_id);
-  const uint8_t suits = offline ? g_suit_costumes[char_id] : uint8_t(0);
+  // Earned: the imported costumes are earned like her own, so only the colour costumes (offered without the save's
+  // count, as before) are left out of the table's maximum.
+  const uint8_t suits = !offline ? uint8_t(0) : EarnedExtras() ? g_colour_costumes[char_id] : g_suit_costumes[char_id];
   const uint8_t max = suits < table ? uint8_t(table - suits) : uint8_t(0);
   return count >= max;
 }
+
+namespace {
+// Tatami's maximum: her own; with Earn extra costumes on, also without the tweak costumes on now, so a save keeps the
+// stage it earned without them (the tweaks no longer raise the count for it).
+uint8_t TatamiMax(const GuestBytes& guest, int index) {
+  const uint8_t own = OwnMaxCostumes(guest, index);
+  if (!EarnedExtras()) return own;
+  const uint8_t id = CharId(guest, index);
+  const uint8_t tweaks = id < kCharIdCount ? g_tweak_costumes[id].load(std::memory_order_relaxed) : uint8_t(0);
+  return tweaks < own ? uint8_t(own - tweaks) : own;
+}
+}  // namespace
 
 bool TatamiOpen(const GuestBytes& guest, uint32_t profile) {
   // Tatami: every costume but Alpha-152's at the game's own maximum (the suits are not costumes of the save), every
@@ -148,7 +191,7 @@ bool TatamiOpen(const GuestBytes& guest, uint32_t profile) {
   bool tatami = AllStoryCleared(guest, profile);
   for (int i = 0; i < kCharacterCount && tatami; ++i) {
     if (i != kAlphaIndex &&
-        ProfileByte(guest, profile, kCostumeCount, i) < OwnMaxCostumes(guest, i)) {
+        ProfileByte(guest, profile, kCostumeCount, i) < TatamiMax(guest, i)) {
       tatami = false;
     }
     if (i != kEinIndex && ProfileByte(guest, profile, kVoiceUnlocked, i) == 0) tatami = false;
@@ -230,8 +273,7 @@ bool IsUnlocked(const GuestBytes& guest, uint32_t profile, Unlock what, CostumeM
       return true;
     case Unlock::kCostumes:
       for (int i = 0; i < kCharacterCount; ++i) {
-        if (ProfileByte(guest, profile, kCostumeCount, i) <
-            (max == CostumeMax::kTable ? MaxCostumes(guest, i) : OwnMaxCostumes(guest, i))) {
+        if (ProfileByte(guest, profile, kCostumeCount, i) < UnlockMax(guest, i, max)) {
           return false;
         }
       }

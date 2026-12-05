@@ -236,6 +236,8 @@ class MenuDialog : public rex::ui::ImGuiDialog, public rex::ui::WindowInputListe
   void DrawLanguageSettings();
   // The Game tab's "Skip the intro at start-up" box (doa4_skip_intro, read at the next start; doa4_intro_skip.h).
   void DrawIntroSettings();
+  // The Extras tab's "Earn extra and imported costumes" box (doa4_earned_extra_costumes; doa4_unlocks.h SetEarnedExtras).
+  void DrawEarnedExtras(bool locked);
   void DrawDiscordSettings();
   // The box's change (and the test action "skip_intro B"): saved, then set; near a session only set, as Show FPS does.
   void SetSkipIntro(bool on);

@@ -15,6 +15,10 @@ REXCVAR_DEFINE_BOOL(doa4_mp_hidden_characters, false, "DOA4",
 REXCVAR_DEFINE_BOOL(doa4_helena_opera, false, "DOA4", "Helena's opera dress as an extra costume");
 REXCVAR_DEFINE_BOOL(doa4_kokoro_kimonos, false, "DOA4", "Kokoro's pink and blue kimonos as extra costumes");
 REXCVAR_DEFINE_BOOL(doa4_christie_costume, false, "DOA4", "Christie's cutscene costume as an extra costume");
+// Extras tab: the extra and imported costumes are earned like the game's own (doa4_unlocks.h SetEarnedExtras) instead of
+// offered at once. Offline only; not carried into a session (a session runs the game's rule on its own save copy).
+REXCVAR_DEFINE_BOOL(doa4_earned_extra_costumes, false, "DOA4",
+                    "Extra and imported costumes are earned like the game's own (Story Mode and Time Attack)");
 // Alpha-152 playable: read once at start-up (the game copies her select cell at boot), so the menu's box only saves it and a
 // change applies at the next start. Carried into a session like every tweak: both PCs start with the host's.
 REXCVAR_DEFINE_BOOL(doa4_alpha152, false, "DOA4",

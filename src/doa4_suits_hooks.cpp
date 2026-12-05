@@ -63,6 +63,10 @@
 // route=local line. Test switch DOA4_ULP_PROBE=1, read once: outside rooms sub_82521478's hook logs the switch, the Tag
 // bytes and cell 16.
 //
+// With "Earn extra costumes" on (unlocks::EarnedExtras) the copy is raised only for the colour costumes
+// (InstallColourCounts) and the complete rule below compares with the table's maximum less those, so the suits are earned
+// one per Story clear or award, like her own costumes.
+//
 // sub_82408398(r3 = charId) returns r3 = "her costume count >= her maximum" (a leaf; direct callers sub_824082F0 Story-clear
 // unlock, sub_824C3238 award, sub_8249A710, sub_82408F60, sub_824C1E48, sub_824C5BD0). The maximum is the table's, which
 // includes the suits, so with suits imported a girl at her own maximum is "not complete" and a Story clear or award would
@@ -253,6 +257,7 @@ const std::vector<SceneForce>& Forces() {
 }
 
 doa4::costumes::SuitCounts g_suit_counts;  // written before guest code, read after
+doa4::costumes::SuitCounts g_colour_counts;  // InstallColourCounts: the colour costumes among g_suit_counts
 std::atomic<bool> g_suit_counts_on{false};
 std::atomic<int> g_count_logs{0};
 
@@ -286,9 +291,14 @@ const char* GirlName(uint32_t character) {
 
 void RaiseRow(uint8_t* base, uint32_t row, const char* writer, uint32_t player) {
   if (!g_suit_counts_on.load(std::memory_order_acquire) || !CountCopyOffline()) return;
+  // Earn extra costumes (unlocks::EarnedExtras): the copy keeps the save's count, so the imported costumes show only once
+  // earned (the save's count reaches them, one per Story clear or award, as the game's own costumes). The colour
+  // costumes (Alpha-152's, Spartan-458's; no import or tweak adds to those two) keep the raise they had.
+  const bool earned = doa4::unlocks::EarnedExtras();
   const doa4::GuestBytes guest{[base](uint32_t address) { return base[address]; },
                                [base](uint32_t address, uint8_t value) { base[address] = value; }};
-  const std::vector<doa4::costumes::Raised> raised = doa4::costumes::RaiseCountRow(guest, row, g_suit_counts);
+  const std::vector<doa4::costumes::Raised> raised =
+      doa4::costumes::RaiseCountRow(guest, row, earned ? g_colour_counts : g_suit_counts);
   if (g_count_trace && g_count_logs.fetch_add(1, std::memory_order_relaxed) < 60) {
     REXLOG_INFO("[doa4][SUITS] count copy: {} wrote player {} row {:#x} on thread {}; {} girl(s) raised", writer, player,
                 row, rex::thread::current_thread_system_id(), raised.size());
@@ -669,6 +679,8 @@ void doa4::suits::InstallSuitCounts(const costumes::SuitCounts& counts) {
 }
 
 doa4::costumes::SuitCounts doa4::suits::InstalledSuitCounts() { return g_suit_counts; }
+
+void doa4::suits::InstallColourCounts(const costumes::SuitCounts& counts) { g_colour_counts = counts; }
 
 void doa4::suits::InstallSelectSwitchWriter(std::function<bool(uint8_t)> writer) {
   g_switch_writer_storage = std::move(writer);
@@ -1669,7 +1681,9 @@ REX_HOOK_RAW(sub_82537350) {
     return;
   }
   static const bool trace = std::getenv("DOA4_SUITS_TATAMI_TRACE") != nullptr;
-  if (!g_suit_counts_on.load(std::memory_order_acquire) || !CountCopyOffline()) {  // a session keeps the game's rule
+  // Earn extra costumes: ours even without suits, so the tweak costumes (no longer raised) do not lock Tatami.
+  if ((!g_suit_counts_on.load(std::memory_order_acquire) && !doa4::unlocks::EarnedExtras()) ||
+      !CountCopyOffline()) {  // a session keeps the game's rule
     __imp__sub_82537350(ctx, base);
     return;
   }
@@ -1824,7 +1838,10 @@ static void DrawWindow(PPCContext& ctx, uint8_t* base) {
 }
 
 REX_HOOK_RAW(sub_82528190) {
-  if (g_count_trace && g_suit_counts_on.load(std::memory_order_acquire) && CountCopyOffline()) CheckRowsAtDrawer(base);
+  if (g_count_trace && g_suit_counts_on.load(std::memory_order_acquire) && CountCopyOffline() &&
+      !doa4::unlocks::EarnedExtras()) {
+    CheckRowsAtDrawer(base);
+  }
   if (g_select_window.load(std::memory_order_acquire)) {  // a lobby (Task 13); a match process never sets it
     DrawWindow(ctx, base);
     return;

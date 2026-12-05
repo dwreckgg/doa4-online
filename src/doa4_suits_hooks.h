@@ -51,6 +51,10 @@ select_window::Mode WindowMode(uint32_t pointer_word);
 void InstallSuitCounts(const costumes::SuitCounts& counts);
 // The installed counts, read back from the hook's state for the start-up log.
 costumes::SuitCounts InstalledSuitCounts();
+// Of those, the appended colour costumes (Alpha-152's and Spartan-458's) per charId: with "Earn extra costumes" on
+// (unlocks::EarnedExtras) the copy is raised only for the girls that have them, so they stay offered as before while the
+// imports are earned. Called with InstallSuitCounts.
+void InstallColourCounts(const costumes::SuitCounts& counts);
 
 // The costume library's test switch DOA4_LIBRARY_TEST_FORCE (costume limit plan Task 10, D8): per charId the model that
 // every load request for her loads instead of the one asked (her first held library costume's model), 255 = none. The
