@@ -54,6 +54,8 @@ set(DEADORALIVE4_SOURCES
     src/doa4_select_window.cpp
     src/doa4_quick_picker.cpp
     src/doa4_threshold_readers.cpp
+    src/doa4_ultrawide.cpp
+    src/doa4_ultrawide_copies.cpp
     src/doa4_colour_costumes.cpp
     src/doa4_colour_make.cpp
     src/doa4_suits.cpp

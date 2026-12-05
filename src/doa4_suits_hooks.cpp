@@ -139,6 +139,11 @@
 #include "retail/rpo_live.h"
 #include "generated/default/dead_or_alive_4_init.h"
 
+namespace doa4::ultrawide {  // doa4_ultrawide_copies.cpp: the original, or its ultrawide copy when a wide ratio runs
+void Call_sub_823C1280(PPCContext& __restrict ctx, uint8_t* base);
+void Call_sub_823C15E8(PPCContext& __restrict ctx, uint8_t* base);
+}  // namespace doa4::ultrawide
+
 REXCVAR_DECLARE(int32_t, doa4_bust_age);
 REXCVAR_DECLARE(bool, doa4_bust_age_on);
 
@@ -1863,12 +1868,12 @@ REX_HOOK_RAW(sub_823BF210) {
 // The frame flush's two sprite cases (command in r5, sprite id at +32): trace only.
 REX_HOOK_RAW(sub_823C1280) {
   if (g_label_trace) TraceFlush(0, Be32(base, ctx.r5.u32 + 32));
-  __imp__sub_823C1280(ctx, base);
+  doa4::ultrawide::Call_sub_823C1280(ctx, base);  // __imp__, or its ultrawide copy (doa4_ultrawide_copies.cpp)
 }
 
 REX_HOOK_RAW(sub_823C15E8) {
   if (g_label_trace) TraceFlush(1, Be32(base, ctx.r5.u32 + 32));
-  __imp__sub_823C15E8(ctx, base);
+  doa4::ultrawide::Call_sub_823C15E8(ctx, base);  // __imp__, or its ultrawide copy (doa4_ultrawide_copies.cpp)
 }
 
 // The costume lookup sub_82526B78(character r3, costume r4, variant r5) -> model r3 (a leaf: list[c][sum(var[c][0..

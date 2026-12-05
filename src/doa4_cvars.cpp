@@ -20,6 +20,14 @@ REXCVAR_DEFINE_BOOL(doa4_christie_costume, false, "DOA4", "Christie's cutscene c
 REXCVAR_DEFINE_BOOL(doa4_alpha152, false, "DOA4",
                     "Alpha-152 playable, with a Random cell beside her (Xenia patch by ryu_highabusa); applies at the next start");
 
+// Game tab: the picture's aspect ratio (doa4_ultrawide.h): "16:9", "21:9" or "32:9". Latched at start-up in a lobby process
+// (a change applies at the next start); a match process always runs 16:9. Host-only: not carried to the other player.
+REXCVAR_DEFINE_STRING(doa4_aspect_ratio, "16:9", "DOA4",
+                      "Aspect ratio: 16:9, 21:9 or 32:9 (ultrawide; HUD and menus stay 16:9, centred); applies at the next start");
+// Game tab: every story ending can be skipped, the first viewing included (Xenia patch "Skippable Story Endings on First
+// Playthrough"). Read live, lobby processes only. Host-only: not carried to the other player.
+REXCVAR_DEFINE_BOOL(doa4_skippable_endings, false, "DOA4", "Story endings can be skipped the first time they play");
+
 // Game tab and F7: frames per second over the game. Host-only: not carried to the other player.
 REXCVAR_DEFINE_BOOL(doa4_show_fps, false, "DOA4", "Show frames per second over the game");
 

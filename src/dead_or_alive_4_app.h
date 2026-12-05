@@ -118,6 +118,7 @@
 #include "doa4_unlocks.h"
 #include "doa4_updater.h"
 #include "doa4_utf8.h"
+#include "doa4_ultrawide.h"
 #include "doa4_vanilla.h"
 #include "net/np_files.h"
 #include "net/np_handoff.h"
@@ -4567,10 +4568,40 @@ class DeadOrAlive4App : public rex::ReXApp {
     }
   }
 
+  // A wide ratio (doa4_ultrawide.h): the camera constant (READONLY_DATA) is written before any guest code runs, and the
+  // presenter stretches the 16:9 picture over the whole display (present_letterbox off, in memory only: never saved). The
+  // copies in doa4_ultrawide_copies.cpp follow the latched ratio by themselves.
+  void SetUpUltrawide() {
+    namespace uw = doa4::ultrawide;
+    if (!uw::Active()) return;
+    const uint32_t value = uw::Values().camera_aspect;
+    if (protect_(uw::kCameraAspect, 4, true)) {
+      guest_.write_be32(uw::kCameraAspect, value);
+      if (!protect_(uw::kCameraAspect, 4, false)) {
+        REXLOG_WARN("[doa4][ULTRAWIDE] {:#010x} could not be made read-only again", uw::kCameraAspect);
+      }
+    } else {
+      // The 3D view would stay 16:9: run all of it at 16:9 (letterboxed, the 2D copies off) rather than stretch it.
+      REXLOG_ERROR("[doa4][ULTRAWIDE] {:#010x} could not be made writable: running at 16:9", uw::kCameraAspect);
+      uw::FallBackTo16x9();
+      return;
+    }
+    if (!rex::cvar::SetFlagByName("present_letterbox", "false")) {
+      REXLOG_WARN("[doa4][ULTRAWIDE] could not switch present_letterbox off: the picture may be pillarboxed");
+    }
+    REXLOG_INFO("[doa4][ULTRAWIDE] running at {} (camera {:#010x}, 2D scale {:#010x})", uw::AspectText(uw::Running()), value,
+                uw::Values().scale);
+  }
+
   void SetUpExtras() {
     // Vanilla mode (doa4_vanilla.h): latched once, first, before the early return below (a lobby with no guest memory still
     // latches) and before any covered reader runs. A match process latches off whatever is saved.
     doa4::vanilla::Latch(doa4::vanilla::LatchValue(kind_, rex::cvar::Query<bool>("doa4_vanilla_only")));
+    {  // The aspect ratio (doa4_ultrawide.h): latched once, here, before any guest code; a match process runs 16:9.
+      namespace uw = doa4::ultrawide;
+      const bool lobby = kind_ == doa4::colour_costumes::ProcessKind::kLobby;
+      uw::Latch(uw::LatchValue(lobby, uw::AspectFromText(rex::cvar::Query<std::string>("doa4_aspect_ratio"))), lobby);
+    }
     rex::Runtime* rt = runtime();
     rex::memory::Memory* memory = rt ? rt->memory() : nullptr;
     if (!memory) {
@@ -4626,6 +4657,7 @@ class DeadOrAlive4App : public rex::ReXApp {
       }
     }
     guest_ready_ = true;
+    SetUpUltrawide();
     const auto& tweaks = doa4::tweaks::AllTweaks();
     // Vanilla mode leaves out the colour and swimsuit rows only: the saved tweak boxes apply at load as with it off.
     if (doa4::vanilla::Running()) REXLOG_INFO("[doa4][VANILLA] on: colour and swimsuit rows left out; tweaks and Age follow their own boxes");

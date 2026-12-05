@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Ultrawide (21:9 and 32:9):** Esc menu > Game > **Aspect ratio**. Widens the 3D view, switches sphere culling off and
+  stretches the picture over the whole screen, while the HUD and menus stay 16:9 in the centre (fades and cutscene
+  transitions stay full width; character-select portraits, reflections and Alpha-152's outline follow the new ratio).
+  Applies after a restart. Online matches always run at 16:9. Port of the Xenia "Ultrawide (All-in-One)" patches.
+- **Skippable story endings:** Esc menu > Game > Start-up > **Story endings can be skipped the first time**. Port of the
+  Xenia "Skippable Story Endings on First Playthrough" patch.
+
 ## 0.4.0 (2026-12-05)
 
 ### New
