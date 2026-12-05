@@ -60,6 +60,7 @@
 #include <rex/system/util/object_table.h>
 #include <rex/system/xthread.h>
 
+#include "doa4_button_prompts.h"
 #include "doa4_config.h"
 #include "doa4_cpu_info.h"
 #include "doa4_diag_overlay.h"
@@ -982,6 +983,7 @@ class DeadOrAlive4App : public rex::ReXApp {
     MountDiscRoot();
     MountCacheDevice();
     SetUpTitleWord();  // after the mounts, before any guest code runs: the game reads spr.afs and sheet 3's sprite records
+    SetUpButtonPrompts();  // after the title word (served over its spr.afs), before SetUpSuits (whose labels go on top)
     StartDoa2uImportTestSeam();  // before SetUpSuits: its Start waits for the DOA2U swap there (DOA4_TEST_DOA2U_IMPORT only)
     SetUpSuits();      // after the mounts and SetUpExtras (OnPostLoadXexImage), before any guest code runs
     doa4_file_readers_log("start-up");  // the readers' counts (0 before guest code) and the installed second table
@@ -1101,6 +1103,41 @@ class DeadOrAlive4App : public rex::ReXApp {
     // The digest in the log lets two players' logs be compared by eye as well.
     REXLOG_INFO("[doa4][TITLE] ONLINE under the logo: {}x{} composed into spr.afs entries {} and {}, {}", width, height,
                 doa4::title_word::kSprLogoN, doa4::title_word::kSprLogoW, title_word_line_.substr(0, title_word_line_.size() - 1));
+  }
+
+  // The button prompts (doa4_button_prompts.h; Esc menu > Controls): spBase.xpr and spCmdlst.xpr redrawn in the saved
+  // style and served through spr.afs, on top of the title word's spr.afs when that is in place. Read once here; the menu
+  // offers a restart while the saved setting differs. Anything that fails leaves the game's own Xbox buttons and says why.
+  void SetUpButtonPrompts() {
+    if (!runtime()) return;
+    const doa4::prompts::Style style =
+        doa4::prompts::FromSetting(rex::cvar::Query<std::string>("doa4_button_prompts"));
+    doa4::prompts::SetRunning(style);
+    if (style == doa4::prompts::Style::kXbox) return;
+    const char* value = doa4::prompts::ChoiceOf(style).value;
+    const std::filesystem::path game_root = std::filesystem::absolute(runtime()->game_data_root());
+    std::vector<std::string> notes;
+    std::string error;
+    const std::shared_ptr<const doa4::afs::Overlay> spr =
+        doa4::prompts::BuildOverlay(game_root, title_spr_, style, &notes, &error);
+    for (const std::string& note : notes) REXLOG_WARN("[doa4][PROMPTS] {}", note);
+    if (spr) {
+      error = doa4::afs::InstallOverlays(
+          *runtime()->file_system(), {{doa4::prompts::kSprArchive, spr}},
+          {{doa4::prompts::kSprArchive,
+            {{doa4::prompts::kSprBase, "spBase.xpr (button prompts)"},
+             {doa4::prompts::kSprCmdlst, "spCmdlst.xpr (button prompts)"}}}});
+    } else if (error.empty()) {
+      error = "nothing could be redrawn";
+    }
+    if (!error.empty()) {
+      doa4::prompts::SetRunning(doa4::prompts::Style::kXbox);
+      REXLOG_WARN("[doa4][PROMPTS] {} button prompts not installed: {}; the game's own Xbox buttons", value, error);
+      return;
+    }
+    title_spr_ = spr;  // SetUpLabels composes on top of this one
+    REXLOG_INFO("[doa4][PROMPTS] {} button prompts composed into spr.afs entries {} and {}{}", value,
+                doa4::prompts::kSprBase, doa4::prompts::kSprCmdlst, notes.empty() ? "" : " (in part: see above)");
   }
 
   // Extras copies (doa4_extras_copies.h; extras-copies plan D1, Task 9): with Helena's opera dress or Kokoro's kimonos
@@ -3265,7 +3302,8 @@ class DeadOrAlive4App : public rex::ReXApp {
   // Set once InstallSuitsAndColours has run the DOA2U swap step (or decided it has none); Task 5 may read it from another thread.
   std::atomic<bool> doa2u_swap_done_{false};
   std::string suits_checksum_;              // suits::ImportChecksum, what this PC tells the other player; "" without an import
-  std::shared_ptr<const doa4::afs::Overlay> title_spr_;  // spr.afs as the title word serves it (SetUpLabels goes on top)
+  // spr.afs as the title word and the button prompts serve it (SetUpLabels goes on top)
+  std::shared_ptr<const doa4::afs::Overlay> title_spr_;
   doa4::tweaks::ProtectFn protect_;
   doa4::ExtrasState extras_;
   // The Esc menu's exclusive mode list (Task 10 review I1): kept across menu openings (MenuHost::exclusive_modes).

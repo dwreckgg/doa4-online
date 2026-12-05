@@ -41,6 +41,7 @@ afs_overlay | tests/host/afs_overlay_host_test.cpp src/doa4_afs_overlay.cpp |
 alpha_select | tests/host/alpha_select_host_test.cpp |
 archive_grow | tests/host/archive_grow_host_test.cpp src/doa4_archive_grow.cpp |
 backup | tests/host/backup_host_test.cpp src/doa4_backup.cpp |
+button_prompts | tests/host/button_prompts_host_test.cpp src/doa4_button_prompts.cpp src/doa4_afs_overlay.cpp |
 costumes | tests/host/costumes_host_test.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp |
 cpu_info | tests/host/cpu_info_host_test.cpp |
 discord | tests/host/discord_host_test.cpp src/doa4_discord_proto.cpp |
