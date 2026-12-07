@@ -188,6 +188,8 @@ class MenuDialog : public doa4::ui::ImGuiDialog, public rex::ui::IUIEventListene
   // Logs the Online tab's state and the session locks if they changed (the same call OnDraw makes every frame). The
   // app calls it from a timer when DOA4_MENU_OPEN=1: a minimized window never paints, so OnDraw alone would not log.
   void PollNetState();
+  // Whether a row is waiting for a key or a pad button (UI thread): the pad's Back then closes nothing.
+  bool Listening() const { return listen_ != Listen::kNone; }
   // Test switch DOA4_EXTRAS_REQUEST: what a click would do, without drawing. "wipe", "restart", "language N" (a pick of
   // text id N in the Language dropdown) or "tweak NB" (tweak N, B = 0 or 1).
   // "suits_import" starts the Esc import from DOA4_SUITS_IMPORT_TEST=<ASCII path> as a click on the button would.

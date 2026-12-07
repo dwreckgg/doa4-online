@@ -791,7 +791,7 @@ void MenuDialog::DrawQuitConfirm() {
                                   ImGuiWindowFlags_NoSavedSettings)) {
     return;
   }
-  ImGui::TextUnformatted("Quit the game? Any unsaved progress will be lost.");
+  ImGui::TextUnformatted("Quit the game?");
   for (const char* line : online_view::QuitConfirmLines(
            SessionLocked(), host_.doa2u_import && host_.doa2u_import->busy(),
            host_.suits_import && host_.suits_import->busy())) {

@@ -64,6 +64,7 @@ lagtrace | tests/host/lagtrace_host_test.cpp src/doa4_lagtrace.cpp |
 launcher | tests/host/launcher_host_test.cpp | -D_GLIBCXX_ASSERTIONS
 library | tests/host/library_host_test.cpp src/doa4_library.cpp src/doa4_suits.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp |
 library_layout | tests/host/library_layout_host_test.cpp src/doa4_library_layout.cpp src/doa4_library.cpp src/doa4_suits.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp |
+mode_select | tests/host/mode_select_host_test.cpp src/doa4_mode_select.cpp src/doa4_afs_overlay.cpp | -D_GLIBCXX_ASSERTIONS
 move_guard | tests/host/move_guard_host_test.cpp |
 np_core | tests/host/np_core_host_test.cpp src/net/np_core.cpp |
 np_lanes | tests/host/np_lanes_host_test.cpp src/net/np_lanes_pure.cpp | -D_GLIBCXX_ASSERTIONS
@@ -182,3 +183,4 @@ vanilla | tests/host/vanilla_host_test.cpp | -D_GLIBCXX_ASSERTIONS
 !toml_upsert | needs the SDK: ../rexglue-sdk/thirdparty/tomlplusplus/include
 !updater | windows header: tests/host/updater_host_test.cpp:13 windows.h
 !xdvdfs | windows header: tests/host/xdvdfs_host_test.cpp:7 windows.h
+pc_settings | tests/host/pc_settings_host_test.cpp src/doa4_pc_settings.cpp src/doa4_afs_overlay.cpp | -D_GLIBCXX_ASSERTIONS

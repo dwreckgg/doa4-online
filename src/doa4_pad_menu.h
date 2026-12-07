@@ -18,6 +18,7 @@ constexpr uint16_t kDpadLeft = 0x0004;
 constexpr uint16_t kDpadRight = 0x0008;
 constexpr uint16_t kLB = 0x0100;  // left shoulder
 constexpr uint16_t kRB = 0x0200;  // right shoulder
+constexpr uint16_t kBack = 0x0020;  // Xbox Back / View; SDL maps Share / Create, Minus and Select to it
 constexpr uint16_t kGuide = 0x0400;
 constexpr uint16_t kA = 0x1000;
 constexpr uint16_t kB = 0x2000;

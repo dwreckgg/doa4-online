@@ -50,6 +50,12 @@ src/doa4_texture_guard_hooks.cpp
     src/doa4_language.cpp
     src/doa4_language_hooks.cpp
     src/doa4_title_word.cpp
+    src/doa4_mode_select.cpp
+    src/doa4_mode_select_hooks.cpp
+    src/doa4_mode_select_copies.cpp
+    src/doa4_pc_settings.cpp
+    src/doa4_pc_settings_hooks.cpp
+    src/doa4_pc_settings_copies.cpp
     src/doa4_intro_skip.cpp
     src/doa4_discord.cpp
     src/doa4_discord_proto.cpp

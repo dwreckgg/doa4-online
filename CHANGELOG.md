@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **PC SETTINGS in OPTIONS and QUIT GAME on the main menu:** The game's OPTIONS screen gets a **PC SETTINGS** row
+  between WARNING and EXIT, labelled in the game's own lettering. It opens a native settings page (Display, Graphics,
+  Audio and Game, plus a More Settings row that opens the Esc menu for everything else). MODE SELECT gets a
+  **QUIT GAME** item between DOA ONLINE and STORY, with its own label, picture and help line in every game language; it
+  asks with the game's own Yes / No prompt before it closes the game, and does nothing during an online match or a
+  replay. Adapted from the PC Settings and Quit options in [NoRain211/doa2u-re](https://github.com/NoRain211/doa2u-re).
+- **Back closes the Esc menu:** a controller's Back button (View, Share / Create, Minus) closes the Esc menu.
+
 ## 0.4.22 (2026-12-06)
 
 ### Added

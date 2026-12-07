@@ -40,9 +40,10 @@ namespace doa4::np::title_mask {
 
 inline constexpr uint32_t kTitleLogoSprite = 0x30000;
 // Mode Select's item captions (doa4_online_item_block.h): STORY 0x40002, TIME ATTACK 0x40005, DOA ONLINE 0x4000d, and the
-// others in the order that header lists them.
+// others in the order that header lists them; then QUIT GAME 0x40062 (doa4_mode_select.h), which the cursor can rest on
+// when Mode Select opens.
 inline constexpr uint32_t kMenuCaptionSprites[] = {0x40002, 0x40005, 0x40006, 0x40009, 0x4000a, 0x4000e, 0x40003,
-                                                   0x4000c, 0x40013, 0x4000f, 0x40011, 0x40004, 0x4000d};
+                                                   0x4000c, 0x40013, 0x4000f, 0x40011, 0x40004, 0x4000d, 0x40062};
 
 inline bool IsMenuSignal(uint32_t sprite, bool visible) {
   if (!visible) return false;
