@@ -810,10 +810,11 @@ static void TestFinalSnapshotDecidesCount() {
 }
 
 static void TestReimportNote() {
-  // X040 Task 10c: proto-2b (the 24 extra suits) is current; 34-suit proto-2a and older imports are told to re-import.
+  // X041 Task 2: proto-3a (Stage 1 fixes) is current; proto-2b and older imports are told to re-import.
   CHECK(!ReimportNote("proto-1e").empty());
   CHECK(ReimportNote("proto-2a") == std::string(kReimportLine));
-  CHECK(ReimportNote("proto-2b").empty());
+  CHECK(ReimportNote("proto-2b") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-3a").empty());
   CHECK(ReimportNote(sc::kConverterWord).empty());
   // Task 6c: imports made before the Helena map fix carry proto-1d and are told to re-import.
   CHECK(ReimportNote("proto-1d") == std::string(kReimportLine));

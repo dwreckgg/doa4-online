@@ -241,7 +241,7 @@ void RunConvert(Job& job) {
   // X040 Task 6, rule N3 part 1 (convert.py:1616-1626, right after the suit parts and before carry_head, the N2 ring and
   // the accessories): the reference's copy of the DOA4 head part's neck piece, cut to the piece's footprint, carried as a
   // verbatim part. Only at kX040 on a fix-table neck suit; part 2 (neck::Cover) runs after BuildObjects.
-  const bool neck_on = job.level == Level::kX040 && FixFor(sr).neck != NeckHead::kNone;
+  const bool neck_on = job.level >= Level::kX040 && FixFor(sr).neck != NeckHead::kNone;
   std::optional<c::Model> neck_head;
   if (neck_on) {
     stage("neck_copy");
@@ -319,7 +319,7 @@ void RunConvert(Job& job) {
   // X040 Task 7b, rule H2 (convert.py:1672-1704, `if a.head_fit:`): after rule A1, so head accessories (Kasumi COS. 9's
   // ears) move too, and before build_objects. Only at kX040 on the fix table's two head_fit suits (vks_cs_a, vcr_cs_g). An
   // untraced step: the moved positions show in the state lines after "S objects".
-  if (job.level == Level::kX040 && FixFor(sr).head_fit != HeadFit::kNone) {
+  if (job.level >= Level::kX040 && FixFor(sr).head_fit != HeadFit::kNone) {
     step("head_fit");
     if (!in.head_fit_doax2_tpr) throw ConvertError("input missing: the head fit's DOAX2 head .tpr");
     if (!in.head_fit_doa4_tpr) throw ConvertError("input missing: the head fit's DOA4 head .tpr");
@@ -332,7 +332,7 @@ void RunConvert(Job& job) {
 
   stage("objects");
   // rule E1 (--holder-palette-ref) on the fix table's E1 suits at kX040 only; kM1 and every other suit pass false
-  const bool holder_palette_ref = job.level == Level::kX040 && FixFor(sr).holder_palette_ref;
+  const bool holder_palette_ref = job.level >= Level::kX040 && FixFor(sr).holder_palette_ref;
   c::BuiltObjects bo = c::BuildObjects(ctx, parts, nodes, ref, holder_palette_ref);
   if (tr.on()) {
     tr.K("nparts_total", std::to_string(parts.size()));
@@ -477,7 +477,7 @@ void RunConvert(Job& job) {
   std::vector<std::pair<int64_t, int64_t>> hand_objects;
   // X040 W3 / W4 (--hand-tuck 0 0 0 0 --hand-pose-fade 20 45) and W2 (--wrist-sleeve 3 4 1 1) on the wrist_w suits only;
   // the options are chosen once and passed to both PrepHands (the tuck) and BuildHands (the fade).
-  const bool wrist_w = job.level == Level::kX040 && FixFor(sr).wrist_w;
+  const bool wrist_w = job.level >= Level::kX040 && FixFor(sr).wrist_w;
   const hands::HandOptions& hand_opt = wrist_w ? hands::kWristW : hands::kM1;
   if (job.level >= Level::kL3) {
     step("hands_model");
@@ -505,7 +505,7 @@ void RunConvert(Job& job) {
   // (after prep_head_physics and W2, as in convert.main). An untraced step: a refusal fails the suit at stage "chains";
   // with a trace on, one K chain_prep line and the state follow (no S line, so the m1 lines stay a prefix up to here).
   std::optional<chains::Plan> chain_plan;
-  const SuitFix* xfix = job.level == Level::kX040 ? &FixFor(sr) : nullptr;
+  const SuitFix* xfix = job.level >= Level::kX040 ? &FixFor(sr) : nullptr;
   if (xfix && xfix->port_chains != nullptr) {  // X040 Task 7b: the head_fit gate (X040-R39) is gone
     step("chains");
     chain_plan = chains::Prep(suit, bo.objects, xfix->port_chains, maps, chan2id, body, xfix->chain_head_on_neck);
@@ -699,7 +699,7 @@ void RunConvert(Job& job) {
   out.cat = catx::Attach(base, mpv ? &*mpv : nullptr, cloth ? &*cloth : nullptr, hand_donor ? &hand_donor->Cat() : nullptr,
                           head_sec);
   tr.B("cat", out.cat);
-  if (job.level == Level::kX040) {  // the 0.4.0 fixes, per the suit's row: every other pass runs mid-pipeline above (the
+  if (job.level >= Level::kX040) {  // the 0.4.0 fixes, per the suit's row: every other pass runs mid-pipeline above (the
     const SuitFix& fix = FixFor(sr);  // W sleeve, tuck and fade at w2 / hands_prep / hands_build, Task 4; the neck cover at
     // neck_copy / neck_cover, Task 6; the chains at chains, Tasks 7a / 7b; rule H2 at head_fit, Task 7b; rule H3 (hair
     // shapes) inside stage "spares", Task 8)

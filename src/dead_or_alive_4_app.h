@@ -3236,6 +3236,10 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     if (session) {
       REXLOG_INFO("[doa4][SUITS] session: the hand-off says swimsuits {}", doa4::np::rules::SuitSessionName(suit_state));
     }
+    if (doa4::costumes::ShouldWriteKasumiSplit(session, doa4::vanilla::Running(),
+                                               suit_state != SuitSession::kNone)) {
+      doa4::costumes::WriteKasumiSplit(guest_);
+    }
     if (!session || suit_state != SuitSession::kNone) {
       suits_status_ = doa4::suits::LoadImport(UserData() / "doax2_suits", game_root, guest_);
     }

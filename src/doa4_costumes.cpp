@@ -588,6 +588,11 @@ std::map<std::string, std::string> CheckSplits(const Splits& splits, const std::
   return refused;
 }
 
+void WriteKasumiSplit(const GuestBytes& g) {
+  PutBe32(g, kSplitTable + 8 * kKasumiCharacter, kKasumiSplit.tpr);
+  PutBe32(g, kSplitTable + 8 * kKasumiCharacter + 4, kKasumiSplit.cat);
+}
+
 std::map<std::string, std::string> WriteSplitsAndCheck(const GuestBytes& g, const std::vector<SplitRecord>& records) {
   bool leon = false;
   for (const SplitRecord& r : records) leon = leon || (r.character == kLeonCharacter && r.outfit_part);

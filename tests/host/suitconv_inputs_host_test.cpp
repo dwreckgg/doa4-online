@@ -155,7 +155,7 @@ static void TestRecipeMatchesPicks() {
 
   // The girls: nine, with the per-girl table's budgets and options.
   static const ExpectGirl kGirls[] = {
-      {"vks", 5, 2, ArcId::kChrone, 51, ArcId::kChrone, 51, 0xA00000, 0x200000, false, false, false, true},
+      {"vks", 5, 2, ArcId::kChrone, 51, ArcId::kChrone, 51, 0xB00000, 0x200000, false, false, false, true},
       {"vay", 13, 10, ArcId::kChrtwo, 116, ArcId::kChrtwo, 116, 0x900000, 0x200000, false, false, false, false},
       {"vht", 21, 16, ArcId::kChrthree, 72, ArcId::kChrthree, 72, 0xC00000, 0x200000, false, false, false, false},
       {"vco", 10, 6, ArcId::kChrtwo, 40, ArcId::kChrtwo, 40, 0xCB0000, 0x300000, false, false, false, true},
@@ -222,7 +222,7 @@ static void TestRecipeMatchesPicks() {
         s.design);
   }
   CK(n_port == 5 && n_gen == 2 && n_unstick == 3 && n_fit == 3);  // the sets above are all present among the 58
-  CK(kConverterWord == "proto-2b");  // X040 Task 10c: the 24 extra suits, so proto-2a (34-suit) imports are told to re-import
+  CK(kConverterWord == "proto-3a");  // X041 Task 2: Stage 1 fixes (slim, K1, B2/B3, S2F), so proto-2b and older imports are told to re-import
 }
 
 static void TestEntryTablesComplete() {

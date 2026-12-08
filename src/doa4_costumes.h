@@ -226,6 +226,14 @@ inline constexpr uint32_t kLeonCharacter = 8;
 // Leon's split, written at start-up when the library lists a Leon outfit with a `part` row (R2 Q3 [P]: retail Leon's largest
 // body tpr 0xFA2800 and cat 0xE8D10 fit; his retail records have no part and keep the whole budget).
 inline constexpr Split kLeonSplit{0x1000000, 0x200000};
+inline constexpr uint32_t kKasumiCharacter = 5;
+// Kasumi's split (X041 Stage 1): raises her body tpr budget from retail 0xA00000 to 0xB00000 (leaving 0x900000 for her
+// head parts; kasDA.tpr is 5144576 B) so post-slim vks_sp_d_0.tpr (0xA31000) fits.
+inline constexpr Split kKasumiSplit{0xB00000, 0x200000};
+constexpr bool ShouldWriteKasumiSplit(bool session, bool vanilla, bool session_has_suits) {
+  return (!session && !vanilla) || session_has_suits;
+}
+void WriteKasumiSplit(const GuestBytes& guest);  // writes kKasumiSplit at kSplitTable + 8 * kKasumiCharacter
 // The 25 pairs as the table holds them now.
 Splits ReadSplits(const GuestBytes& guest);
 

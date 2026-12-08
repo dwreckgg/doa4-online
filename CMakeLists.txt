@@ -486,6 +486,9 @@ set(DOA4_SUITCONV_SOURCES
     src/doa4_suitconv_slimgrid.cpp
     src/doa4_suitconv_slimscan.cpp
     src/doa4_suitconv_slimwrite.cpp
+    src/doa4_suitconv_skirt.cpp
+    src/doa4_suitconv_bustcover.cpp
+    src/doa4_suitconv_sarong.cpp
 )
 target_sources(dead_or_alive_4_common PRIVATE ${DOA4_SUITCONV_SOURCES})
 # Extras copies (the start-up builder that calls the slim core): not a converter file, so not in the list above; the

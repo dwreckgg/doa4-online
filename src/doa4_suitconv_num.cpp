@@ -1291,4 +1291,12 @@ double NpRoundDecimals(double x, int decimals) {
   return decimals >= 0 ? rint(x * f) / f : rint(x / f) * f;
 }
 
+// X041 Stage 1 stubs (replaced in Tasks 4, 5, 6).
+double NpDegrees(double /*x*/) { throw ConvertError("not yet implemented"); }
+int64_t PyTuple3Hash(int64_t /*a*/, int64_t /*b*/, int64_t /*c*/) { throw ConvertError("not yet implemented"); }
+std::vector<std::array<int64_t, 3>> PySetOrderTuple3(std::span<const std::array<int64_t, 3>> /*keys*/) {
+  throw ConvertError("not yet implemented");
+}
+std::vector<double> Pcg64Uniform2Pi(uint64_t /*seed*/, size_t /*count*/) { throw ConvertError("not yet implemented"); }
+
 }  // namespace doa4::suitconv::num

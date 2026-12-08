@@ -2577,6 +2577,66 @@ static void TestLeonSplitNotWrittenWithoutLibrary() {
   CHECK(g.written.empty());
 }
 
+// kasumi_split_gate (X041 Task 2): ShouldWriteKasumiSplit truth table across all 8 (session, vanilla, session_has_suits) rows.
+static void TestKasumiSplitGate() {
+  std::printf("group: kasumi_split_gate\n");
+  struct Row {
+    bool session, vanilla, session_has_suits, want;
+  };
+  const Row rows[] = {
+      {false, false, false, true},   // offline/lobby, not vanilla
+      {false, false, true, true},    // offline/lobby, not vanilla (with suits)
+      {false, true, false, false},   // vanilla mode, no session suits: keep retail 0xA00000
+      {false, true, true, true},     // session_has_suits overrides
+      {true, false, false, false},   // online session without swimsuits: keep retail 0xA00000
+      {true, false, true, true},     // online session with swimsuits: write 0xB00000
+      {true, true, false, false},    // online session, vanilla, no swimsuits
+      {true, true, true, true},      // online session with swimsuits
+  };
+  for (const Row& r : rows) {
+    CHECK(ShouldWriteKasumiSplit(r.session, r.vanilla, r.session_has_suits) == r.want);
+  }
+}
+
+// write_kasumi_split (X041 Task 2): WriteKasumiSplit writes exactly 8 bytes {0xB00000, 0x200000} at kSplitTable + 40
+// (char 5), leaving every other character's split untouched; CheckSuit then accepts 0xA50000 and 0xB00000 Kasumi bodies
+// and rejects 0xB00001; WriteSplitsAndCheck accepts kasDA.tpr (5144576 B) and 0x900000 inside the remaining 0x900000 head
+// budget while rejecting 0x900001.
+static void TestWriteKasumiSplit() {
+  std::printf("group: write_kasumi_split\n");
+  CHECK(kKasumiCharacter == 5 && kKasumiSplit.tpr == 0xB00000u && kKasumiSplit.cat == 0x200000u);
+  FakeGuest g;
+  const std::vector<uint8_t> before = SplitBytes(g);
+  WriteKasumiSplit(g.guest);
+  CHECK(g.written.size() == 8);
+  const std::vector<uint8_t> want = {0x00, 0xB0, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00};
+  std::vector<uint8_t> got;
+  for (uint32_t i = 0; i < 8; ++i) got.push_back(g.Get(kSplitTable + 40 + i));
+  CHECK(got == want);
+  const std::vector<uint8_t> after = SplitBytes(g);
+  bool others_equal = before.size() == after.size();
+  for (size_t i = 0; others_equal && i < before.size(); ++i) others_equal = (i / 8 == 5) || before[i] == after[i];
+  CHECK(others_equal);
+  // CheckSuit sees the raised 0xB00000 body budget (accepts 0xA50000 and 0xB00000, rejects 0xB00001).
+  ExpectCheckExactOn(g, WithSizes(MakeSuit(5, 7, 269, 270, 509, 510, "ks_a5"), 0xA50000, 0x200000), "");
+  ExpectCheckExactOn(g, WithSizes(MakeSuit(5, 7, 269, 270, 509, 510, "ks_b0"), 0xB00000, 0x200000), "");
+  ExpectCheckExactOn(g, WithSizes(MakeSuit(5, 7, 269, 270, 509, 510, "ks_b1"), 0xB00001, 0x200000),
+                     "the model file is 0xB00001 bytes, over her budget of 0xB00000");
+  // WriteSplitsAndCheck checks Kasumi's head part against remaining 0x1400000 - 0xB00000 = 0x900000.
+  auto kas_rec = [](const char* key, uint64_t part_tpr) {
+    SplitRecord r;
+    r.key = key;
+    r.character = kKasumiCharacter;
+    r.bodies.push_back({{"vks_sp_d_0.tpr", 0xA50000}, {"vks_sp_d_0.cat", 0x100000}});
+    r.parts.push_back({{"kasDA.tpr", part_tpr}, {"kasDA.cat", 0x10000}});
+    return r;
+  };
+  CHECK(WriteSplitsAndCheck(g.guest, {kas_rec("k/da", 5144576u), kas_rec("k/max", 0x900000u)}).empty());
+  const auto refused = WriteSplitsAndCheck(g.guest, {kas_rec("k/over", 0x900001u)});
+  CHECK(refused.size() == 1 && refused.count("k/over") &&
+        refused.at("k/over") == "head part tpr kasDA.tpr is 0x900001 bytes, over the room left 0x900000");
+}
+
 // retail_leon_unaffected: the table's bytes for every character but 8 are equal before and after the Leon write; 8's are
 // {0, 0} before (retail Leon has no part, so his records take the whole budget at :160-167 of the loader either way).
 static void TestRetailLeonUnaffected() {
@@ -2830,6 +2890,7 @@ int main() {
   TestVisibleCount();
   TestFileLocationSecondTable();
   TestForceFullReload();
+  TestKasumiSplitGate();
   if (image && max_costumes) {
     g_image = &*image;
     g_max_costumes = *max_costumes;
@@ -2887,6 +2948,7 @@ int main() {
     TestLeonSplitWrittenOnlyWithLeonPart();
     TestLeonSplitNotWrittenWithoutLibrary();
     TestRetailLeonUnaffected();
+    TestWriteKasumiSplit();
     TestApplyExcept();
     TestLimitDropsDoa2uFirst();
     TestYieldingNoneSameAsBefore();

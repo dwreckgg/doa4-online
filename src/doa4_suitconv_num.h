@@ -177,4 +177,10 @@ std::vector<double> NpArange(double start, double stop, double step);  // np.ara
 size_t NpArgmax(std::span<const double> v);           // np.argmax of a 1-D array (X040 Task 8: ported, no longer a stub)
 double NpRoundDecimals(double x, int decimals);       // np.round(x, decimals) (NpRound3 = decimals 3)
 
+// X041 Stage 1 (Task 1 census, X041-E3): new numeric/order primitives (stubs until Tasks 4, 5, 6).
+double NpDegrees(double x);
+int64_t PyTuple3Hash(int64_t a, int64_t b, int64_t c);
+std::vector<std::array<int64_t, 3>> PySetOrderTuple3(std::span<const std::array<int64_t, 3>> keys);
+std::vector<double> Pcg64Uniform2Pi(uint64_t seed, size_t count);
+
 }  // namespace doa4::suitconv::num

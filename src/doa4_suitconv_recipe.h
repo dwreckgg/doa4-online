@@ -17,13 +17,13 @@
 
 namespace doa4::suitconv {
 
-// The importer's version word, written into the manifest ("converter proto-2b"). A build marker, not converter output: an
+// The importer's version word, written into the manifest ("converter proto-3a"). A build marker, not converter output: an
 // installed manifest with another word gets the re-import line (suits_import::ReimportNote). proto-1e (Task 6c) marked the
 // Helena type-2 map fix of Task 6b; proto-2a (X040 Task 2) marks the 0.4.0 fixes level (Level::kX040); proto-2b (X040 Task
-// 10c) the 24 extra suits, so a 34-suit import of an older build gets the line too. The oracles' manifests carry their own
-// word (oracle_040's says "converter x040-oracle"), so the gated oracle comparisons treat the converter line as their one
-// exception. The online checksum (suits::ImportChecksum) never reads it.
-inline constexpr std::string_view kConverterWord = "proto-2b";
+// 10c) the 24 extra suits; proto-3a (X041 Task 2) the Stage 1 fixes level (Level::kX041), so older imports get the line too.
+// The oracles' manifests carry their own word (oracle_040's says "converter x040-oracle"), so the gated oracle comparisons
+// treat the converter line as their one exception. The online checksum (suits::ImportChecksum) never reads it.
+inline constexpr std::string_view kConverterWord = "proto-3a";
 
 // A cooperative cancel flag, shared by the caller and the converter's worker threads.
 class CancelToken {
@@ -133,6 +133,11 @@ struct SuitFix {
   HeadFit head_fit;         // --head-fit (vks_cs_a kVks, vcr_cs_g kVcr)
   bool chain_rest_pull;     // --chain-rest-pull 0 0.10 -0.02 (vco_cs_i)
   bool hair_shapes;         // --port-hair-shapes vleAA.cat (Lei's 7)
+  bool slim;                // kX041: slim::AddCopies after T1 (all 58 suits)
+  bool soft_hem;            // kX041: cloth_gen --soft-hem 0.05 (vks_on_o c0)
+  bool skirt_k1;            // kX041: skirt::FitChunk + unstick_cloth (vks_on_o c0)
+  bool bust_cover;          // kX041: bustcover::FollowTop (vks_on_o c0)
+  bool sarong_s2f;          // kX041: sarong::ApplyChunk + RelaxFree + unstick_cloth (vco_sk_c c0)
 };
 std::span<const SuitFix> SuitFixes();  // 58, Suits() order
 // The row whose design and colour are the suit's (a design can be on two girls: vhe_on_l c0 is Kokoro's, c2 Helena's); a pair

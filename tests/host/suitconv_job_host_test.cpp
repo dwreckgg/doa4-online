@@ -600,7 +600,7 @@ static void TestDefaultsAreProduction() {
     for (size_t i = 0; head && i < 134; ++i) head = same(d.disc[i], DiscEntries()[i]);
     for (size_t i = 0; head && i < 21; ++i) head = same(d.game[i], GameEntries()[i]);
     CK(head);
-    CK(kImportLevel == Level::kX040);
+    CK(kImportLevel == Level::kX041);
   }
   World w("defaults_are_production");
   // 1. Everything defaulted, through Start: the real tables, the real disk, InputSet::Open over paths that do not exist.
