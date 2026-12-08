@@ -3802,7 +3802,7 @@ static void TestE1GateByTable() {
   std::printf("e1_gate_by_table: own design '%.24s', as vht_cs_f '%.24s'\n", lo.c_str(), la.c_str());
 }
 
-// ---- X041 Tasks 3-5: slim + K1/B2/B3 on 57/58 suits (all except vco_sk_c c0 before Task 6 S2F) ----
+// ---- X041 Tasks 3-6: slim + K1/B2/B3 + S2F on ALL 58/58 suits at Level::kX041 ----
 static constexpr const char* kOracle041Sums =
     "99ef45086c6f4670dc7805a7bcd3615d1f5ab725";  // oracle_041/SHA1SUMS.txt (117 lines: 116 suit files + manifest.txt)
 
@@ -3810,8 +3810,8 @@ static std::map<std::string, std::string> LoadOracle041Sums(const char* dir) {
   return LoadSums(dir, kOracle041Sums, 117);
 }
 
-static void TestOracle041Slim() {
-  const char* group = "oracle041_slim";
+static void TestOracle041All() {
+  const char* group = "oracle041_all";
   OracleEnv env;
   if (!DiscGameEnvOrSkip(group, &env)) return;
   const char* o41 = Env("DOA4_SUITCONV_ORACLE041_DIR");
@@ -3822,11 +3822,10 @@ static void TestOracle041Slim() {
   InputSet* set = OpenSet(env);
   if (!set) return;
   int n = 0, eq = 0, budget_ok = 0;
-  bool checked_vks_sp_d = false;
+  bool checked_vks_sp_d = false, checked_vco_sk_c = false;
   for (const SuitRecipe& s : Suits()) {
     if (!OnlyAllows(s)) continue;
     const std::string stem = Stem(s);
-    if (stem == "vco_sk_c_0") continue;
     const GirlRecipe* girl = FindGirl(s.girl);
     CKF(girl != nullptr, "%s: no girl", stem.c_str());
     if (!girl) continue;
@@ -3848,7 +3847,7 @@ static void TestOracle041Slim() {
       const auto r = s41.find(name);
       const bool ok = r != s41.end() && r->second == sha;
       const std::string note = ok ? "" : MismatchNote(o41, s41, name, *b);
-      CKF(ok, "oracle041_slim: %s equals oracle_041 (%s)", name.c_str(), note.c_str());
+      CKF(ok, "oracle041_all: %s equals oracle_041 (%s)", name.c_str(), note.c_str());
       std::printf("  oracle_041 %s: %s\n", name.c_str(), ok ? "equal" : note.c_str());
       all = all && ok;
     }
@@ -3862,12 +3861,26 @@ static void TestOracle041Slim() {
       std::printf("  vks_sp_d_0 budget check: .tpr %zu B <= 0x%x (%u B)\n", x->tpr.size(), girl->budget_tpr,
                   girl->budget_tpr);
     }
+    if (stem == "vco_sk_c_0") {
+      checked_vco_sk_c = true;
+      static constexpr size_t kWantTprSize = 8790016u;
+      static constexpr size_t kWantCatSize = 1248800u;
+      static constexpr const char* kWantTprSha1 = "a80cc72a3fec90165072c0a5272677caf2f1fb19";
+      static constexpr const char* kWantCatSha1 = "cc6b602eb32657a69af72e4f4095a7595d9ab00b";
+      const std::string tpr_sha = Sha1Of(x->tpr), cat_sha = Sha1Of(x->cat);
+      CKF(x->tpr.size() == kWantTprSize && tpr_sha == kWantTprSha1,
+          "vco_sk_c_0.tpr: got %zu B (%s), want %zu B (%s)", x->tpr.size(), tpr_sha.c_str(), kWantTprSize, kWantTprSha1);
+      CKF(x->cat.size() == kWantCatSize && cat_sha == kWantCatSha1,
+          "vco_sk_c_0.cat: got %zu B (%s), want %zu B (%s)", x->cat.size(), cat_sha.c_str(), kWantCatSize, kWantCatSha1);
+      std::printf("  vco_sk_c_0 approved pin: .tpr %zu B (%s), .cat %zu B (%s)\n", x->tpr.size(), tpr_sha.c_str(),
+                  x->cat.size(), cat_sha.c_str());
+    }
     eq += all;
     budget_ok += fits;
   }
   std::printf("%s: %d/%d suits equal oracle_041 (both files each); %d/%d within GirlRecipe budgets\n", group, eq, n,
               budget_ok, n);
-  if (!Env("DOA4_SUITCONV_ONLY")) CK(n == 57 && eq == 57 && budget_ok == 57 && checked_vks_sp_d);
+  if (!Env("DOA4_SUITCONV_ONLY")) CK(n == 58 && eq == 58 && budget_ok == 58 && checked_vks_sp_d && checked_vco_sk_c);
 }
 
 // X041 Task 3: a slim refusal fails a kX041 suit at stage "slim" with a non-empty reason (prefixed with <design>_<colour>),
@@ -4061,7 +4074,7 @@ int main() {
   RunGroup(TestT1RefusalConvert, "t1_refusal_convert");
   RunGroup(TestHairRefusalConvert, "hair_refusal_convert");
   RunGroup(TestE1GateByTable, "e1_gate_by_table");
-  RunGroup(TestOracle041Slim, "oracle041_slim");
+  RunGroup(TestOracle041All, "oracle041_all");
   RunGroup(TestOracle041Kasumi, "oracle041_kasumi");
   RunGroup(TestSlimRefusalConvert, "slim_refusal_convert");
   RunGroup(TestArgsortIsWhatMatters, "argsort_is_what_matters");

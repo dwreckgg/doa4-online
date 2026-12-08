@@ -1,4 +1,4 @@
-// Suit converter (X041 Stage 1): S2F sarong port (sarong_r5.py port, Task 6). Stub until Task 6. Pure C++.
+// Suit converter (X041 Stage 1): S2F Kokoro sarong port (sarong_r5.py active S2F paths, Task 6). Pure C++.
 
 #pragma once
 
@@ -17,6 +17,12 @@ struct Frame8 {
 };
 
 Frame8 ReadFrame8(std::span<const uint8_t> blob, int64_t at);
+std::vector<bool> InsideType8(std::span<const uint8_t> blob, int64_t at, const core::Vec3& center,
+                              std::span<const core::Vec3> pts);
+std::vector<core::Vec3> PushOutType8(std::span<const uint8_t> blob, int64_t at, const core::Vec3& center,
+                                     std::span<const core::Vec3> pts, double margin);
+void BendNative(std::vector<uint8_t>& blob, int64_t cloth_off);
+void PropsNative(std::vector<uint8_t>& blob, int64_t cloth_off);
 std::vector<uint8_t> ApplyChunk(const std::vector<uint8_t>& chunk,
                                 const std::vector<std::optional<core::Object>>& objects,
                                 const core::Model& suit,

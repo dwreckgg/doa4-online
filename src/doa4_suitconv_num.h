@@ -178,7 +178,7 @@ size_t NpArgmax(std::span<const double> v);           // np.argmax of a 1-D arra
 double NpRoundDecimals(double x, int decimals);       // np.round(x, decimals) (NpRound3 = decimals 3)
 
 // X041 Stage 1 (Task 1 census, X041-E3): new numeric/order primitives (Task 4 NpDegrees; Task 5 PyTuple3Hash,
-// PySetOrderTuple3; Task 6 stub Pcg64Uniform2Pi).
+// PySetOrderTuple3; Task 6 Pcg64Uniform2Pi).
 double NpDegrees(double x);
 int64_t PyTuple3Hash(int64_t a, int64_t b, int64_t c);
 std::vector<std::array<int64_t, 3>> PySetOrderTuple3(std::span<const std::array<int64_t, 3>> keys);

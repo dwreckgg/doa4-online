@@ -1393,7 +1393,112 @@ std::vector<std::array<int64_t, 3>> PySetOrderTuple3(std::span<const std::array<
   return order;
 }
 
-// X041 Stage 1 stub (replaced in Task 6).
-std::vector<double> Pcg64Uniform2Pi(uint64_t /*seed*/, size_t /*count*/) { throw ConvertError("not yet implemented"); }
+// X041 Task 6: numpy v1.26.3 SeedSequence(seed) + PCG64 (pcg_setseq_128_xsl_rr_64_random_r) +
+// random_standard_uniform * (2 * NPY_PI). Portable hi/lo uint64_t 128-bit arithmetic (no __uint128_t).
+// Sources: numpy/random/bit_generator.pyx (SeedSequence), numpy/random/_pcg64.pyx,
+// numpy/random/src/pcg64/pcg64.h, numpy/random/include/numpy/random/distributions.h.
+namespace {
+
+struct U128 {
+  uint64_t hi = 0;
+  uint64_t lo = 0;
+};
+
+U128 Add128(U128 a, U128 b) {
+  const uint64_t lo = a.lo + b.lo;
+  const uint64_t hi = a.hi + b.hi + (lo < a.lo ? 1ull : 0ull);
+  return U128{hi, lo};
+}
+
+U128 Mul64(uint64_t a, uint64_t b) {
+  const uint64_t a0 = a & 0xFFFFFFFFull, a1 = a >> 32;
+  const uint64_t b0 = b & 0xFFFFFFFFull, b1 = b >> 32;
+  const uint64_t p00 = a0 * b0;
+  const uint64_t p01 = a0 * b1;
+  const uint64_t p10 = a1 * b0;
+  const uint64_t p11 = a1 * b1;
+  const uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFull) + (p10 & 0xFFFFFFFFull);
+  const uint64_t lo = (p00 & 0xFFFFFFFFull) | (mid << 32);
+  const uint64_t hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+  return U128{hi, lo};
+}
+
+U128 Mul128(U128 a, U128 b) {
+  U128 r = Mul64(a.lo, b.lo);
+  r.hi += a.hi * b.lo + a.lo * b.hi;
+  return r;
+}
+
+}  // namespace
+
+std::vector<double> Pcg64Uniform2Pi(uint64_t seed, size_t count) {
+  // SeedSequence(seed) with DEFAULT_POOL_SIZE = 4.
+  uint32_t entropy[2] = {0, 0};
+  size_t n_ent = 0;
+  if (seed == 0) {
+    entropy[n_ent++] = 0u;
+  } else {
+    entropy[n_ent++] = static_cast<uint32_t>(seed & 0xFFFFFFFFull);
+    if ((seed >> 32) != 0) entropy[n_ent++] = static_cast<uint32_t>(seed >> 32);
+  }
+  uint32_t hash_const = 0x43b0d7e5u;  // INIT_A
+  auto hashmix = [&](uint32_t value) -> uint32_t {
+    value ^= hash_const;
+    hash_const *= 0x931e8875u;  // MULT_A
+    value *= hash_const;
+    value ^= value >> 16;
+    return value;
+  };
+  auto mix = [](uint32_t x, uint32_t y) -> uint32_t {
+    uint32_t result = 0xca01f9ddu * x - 0x4973f715u * y;  // MIX_MULT_L, MIX_MULT_R
+    result ^= result >> 16;
+    return result;
+  };
+  uint32_t pool[4] = {0, 0, 0, 0};
+  for (size_t i = 0; i < 4; ++i) pool[i] = hashmix(i < n_ent ? entropy[i] : 0u);
+  for (size_t i_src = 0; i_src < 4; ++i_src)
+    for (size_t i_dst = 0; i_dst < 4; ++i_dst)
+      if (i_src != i_dst) pool[i_dst] = mix(pool[i_dst], hashmix(pool[i_src]));
+
+  // generate_state(4, dtype=uint64) -> 8 little-endian uint32 words viewed as 4 uint64s.
+  uint32_t hc_b = 0x8b51f9ddu;  // INIT_B
+  uint32_t w[8];
+  for (size_t i = 0; i < 8; ++i) {
+    uint32_t v = pool[i % 4];
+    v ^= hc_b;
+    hc_b *= 0x58f38dedu;  // MULT_B
+    v *= hc_b;
+    v ^= v >> 16;
+    w[i] = v;
+  }
+  uint64_t val[4];
+  for (size_t k = 0; k < 4; ++k) val[k] = static_cast<uint64_t>(w[2 * k]) | (static_cast<uint64_t>(w[2 * k + 1]) << 32);
+
+  // PCG64 srandom_r: initstate = (val[0] << 64) | val[1], initseq = (val[2] << 64) | val[3].
+  constexpr U128 kMult{2549297995355413924ull, 4865540595714422341ull};
+  const U128 initstate{val[0], val[1]};
+  const U128 initseq{val[2], val[3]};
+  U128 state{0, 0};
+  const U128 inc{(initseq.hi << 1) | (initseq.lo >> 63), (initseq.lo << 1) | 1ull};
+  auto step = [&]() { state = Add128(Mul128(state, kMult), inc); };
+  step();
+  state = Add128(state, initstate);
+  step();
+
+  constexpr double kNpyPi = 3.141592653589793238462643383279502884;
+  constexpr double kTwoPi = 2.0 * kNpyPi;
+  constexpr double kInv2Pow53 = 1.0 / 9007199254740992.0;
+
+  std::vector<double> out(count);
+  for (size_t i = 0; i < count; ++i) {
+    step();
+    const uint64_t x = state.hi ^ state.lo;
+    const uint32_t rot = static_cast<uint32_t>(state.hi >> 58);
+    const uint64_t u64 = (rot == 0u) ? x : ((x >> rot) | (x << (64u - rot)));
+    const double u01 = static_cast<double>(u64 >> 11) * kInv2Pow53;
+    out[i] = 0.0 + kTwoPi * u01;
+  }
+  return out;
+}
 
 }  // namespace doa4::suitconv::num

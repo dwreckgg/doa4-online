@@ -25,6 +25,7 @@
 #include "doa4_suitconv_inputs.h"
 #include "doa4_suitconv_neck.h"
 #include "doa4_suitconv_num.h"
+#include "doa4_suitconv_sarong.h"
 #include "doa4_suitconv_skirt.h"
 #include "doa4_suitconv_slim.h"
 #include "doa4_suitconv_waist.h"
@@ -620,13 +621,26 @@ void RunConvert(Job& job) {
     cloth = skirt::FitChunk(*cloth, fi.bones, fi.own, fi.legs, fi.hips);
     tr.B("skirt_k1", *cloth);
   }
-  const bool unstick_cloth = sr.unstick_cloth || skirt_k1;
-  if (m1 && (sr.fit_leg_colliders || unstick_cloth) && cloth && !cloth->empty()) {  // lines 1522-1528
+  const bool sarong_s2f = job.level >= Level::kX041 && FixFor(sr).sarong_s2f;
+  const bool fit_leg_colliders = sr.fit_leg_colliders && !sarong_s2f;
+  const bool unstick_cloth = sr.unstick_cloth || skirt_k1 || sarong_s2f;
+  if (sarong_s2f && cloth && !cloth->empty()) {  // X041 Task 6, S2F (convert.py:1865-1868; untraced at kM1/kX040)
+    const int64_t cloth_owner = !cloth_specs.empty() ? cloth_specs.at(0).owner : gen_spec->oid;
+    step("sarong_s2f");
+    cloth = sarong::ApplyChunk(*cloth, bo.objects, suit, bo.bind4, chan2id, cloth_owner, unstick_cloth);
+    tr.B("sarong_s2f", *cloth);
+  }
+  if (m1 && (fit_leg_colliders || unstick_cloth) && cloth && !cloth->empty()) {  // lines 1522-1528
     const ClothFitInputs& fi = ensure_fit_inputs();
     stage("fit");
-    cloth = cloth::FitClothChunk(*cloth, fi.bones, fi.own, fi.legs, fi.hips, unstick_cloth, sr.fit_leg_colliders,
+    cloth = cloth::FitClothChunk(*cloth, fi.bones, fi.own, fi.legs, fi.hips, unstick_cloth, fit_leg_colliders,
                                  sr.back_margin);
     tr.B("fit", *cloth);
+  }
+  if (sarong_s2f && cloth && !cloth->empty()) {  // X041 Task 6, S2F relax free (convert.py:1887-1890)
+    step("sarong_relax");
+    cloth = sarong::RelaxFree(*cloth);
+    tr.B("sarong_relax", *cloth);
   }
   std::vector<bust::PinRow> pin_table;  // line 1529: pin_rows(...) when the cloth is on the chest object
   if (!cloth_specs.empty() && bust_on && cloth_specs[0].owner == chest) {

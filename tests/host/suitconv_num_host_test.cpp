@@ -876,6 +876,136 @@ static void PySetOrderTuple3Pins() {
   std::printf("py_set_order_tuple3: %zu hash pins + %zu set-order cases\n", std::size(kHashRows), std::size(kSetCases));
 }
 
+// X041 Task 6: num::Pcg64Uniform2Pi pinned to all 400 seed-5 bit patterns plus first 8 of seeds 0 and 42 from
+// Interpreter E (numpy 1.26.3, oracle_041/census/pins.json pcg64).
+static void Pcg64Seed5Pins() {
+  static constexpr uint64_t kSeed5[400] = {
+      0x40143b5fc692c668ull, 0x40144e46bb977c88ull, 0x4009e730c593edebull, 0x3ffcbb5d0bb11442ull,
+      0x3fd5afd3945561c0ull, 0x4003452d40b2ded7ull, 0x40048837e2a04dddull, 0x3fd234cbdd33ded7ull,
+      0x3fd39b4cae9d2a65ull, 0x40191cae4f103f29ull, 0x40106554b9df60c5ull, 0x3ff7935662273b5eull,
+      0x4005dce3a49a9d4bull, 0x40187be56ce6f9aaull, 0x40168fa42fa5b5d7ull, 0x401537c4602e4289ull,
+      0x4003b972eb34ca9full, 0x4008c833c44f1d5cull, 0x401101ce93d40a87ull, 0x3fd87341b93d79d0ull,
+      0x400bed63fba18eb9ull, 0x3ffb4a0f05dc15caull, 0x40161ba8db8514c3ull, 0x3fd9d278e7e9fdd5ull,
+      0x401111d7728a2dc3ull, 0x4015de22304168a5ull, 0x3ff6da40c2ddd6ccull, 0x4016814c31c6e6bbull,
+      0x4015ebb091fe1fe9ull, 0x3fbdc8ec9869fb40ull, 0x4011c803796ee6dfull, 0x3f7edffdfbdbc073ull,
+      0x40094d44e6650359ull, 0x4005f304047541ceull, 0x3ff46ee670a7d5dfull, 0x400055599fb10d50ull,
+      0x4014432cbb1c17c1ull, 0x3fffd0301560c05full, 0x3fedf74acec2ff26ull, 0x40118e36a17367ceull,
+      0x40068bd95ffb35fcull, 0x4014145cb31993dbull, 0x3ff7ad3bfecef6c1ull, 0x400012fa2de0b4f3ull,
+      0x40141a6907e113d7ull, 0x40097cef2ed41501ull, 0x40097424cad2f899ull, 0x3ff7beacc30106f9ull,
+      0x3fb761aca6109b63ull, 0x4017745875c405e1ull, 0x3fe1419cd2c9ebf5ull, 0x40153c3e5e2ec1c3ull,
+      0x40027de03c8e6883ull, 0x4017e6dd50792285ull, 0x400413ca2929f146ull, 0x4017890d178446a1ull,
+      0x400bf4a4c950472bull, 0x3ff8241af3df44a2ull, 0x4012a24b22a51466ull, 0x4010f302d8d41251ull,
+      0x40113229f242afe2ull, 0x4007507995ae173bull, 0x3ff64e81fce041f6ull, 0x40101bcc13bacac3ull,
+      0x3fe588184c48dffeull, 0x401165bed81d8a9full, 0x400ff02257fe185cull, 0x4002ecf30e7fac35ull,
+      0x401411af4467390cull, 0x3ff3816cececd40cull, 0x4003a0693adf07a9ull, 0x40140de45e569543ull,
+      0x40031ff1749bb7baull, 0x4011ed168cad6cb3ull, 0x400ec9db5424b288ull, 0x4017a662133785f9ull,
+      0x4018ec6e0e285cd6ull, 0x4012301eac6ef6baull, 0x401454161862fdf8ull, 0x3feebc3f044075e1ull,
+      0x4011eab912bffa7dull, 0x40154d998c505f4eull, 0x40042af5521b08b5ull, 0x400bcf3389ef66a0ull,
+      0x40081a07e895da58ull, 0x4018171e97078e47ull, 0x3fffe57078b5379eull, 0x400436024f2604cfull,
+      0x3f77abefa4e65d13ull, 0x40051eeb54978b0eull, 0x400fbd4bf940a206ull, 0x40177f85ca80f91cull,
+      0x401736eb15475ca7ull, 0x4000745350dc0137ull, 0x4018da5054f9ad8cull, 0x3ff2ddfd1298e7a9ull,
+      0x4014b0c9d8bd78ddull, 0x3fef9e6ff7279a88ull, 0x40045ccb7051b50dull, 0x3fdd8b9d7b3eeffeull,
+      0x4015909b5914d22bull, 0x4014d478bf28f87dull, 0x3fec1b36e0fb3c4dull, 0x400a7ec972a7b82eull,
+      0x3ff9f382bedfca8full, 0x4008b826d9e85990ull, 0x400bcea27b8a428cull, 0x3fe55d8139d89e99ull,
+      0x4015b96068fe5409ull, 0x3ffc0482149aed52ull, 0x400679910bc92fb0ull, 0x3fd706698a326215ull,
+      0x3f91a9a0ac959a79ull, 0x3ff39e9c77e9bf67ull, 0x40012ca9eee021e3ull, 0x40175376fe3e949bull,
+      0x40165c7eddfd1d04ull, 0x40082711cdeaae8eull, 0x4006dbd52f2a2e8aull, 0x4010c36bcb8afe9cull,
+      0x401595369faeabe8ull, 0x4000f454fdab55b8ull, 0x4013f25bd71b4c1cull, 0x40040e274618a67bull,
+      0x400ddc438099334dull, 0x401288d95f65076bull, 0x400933723aea2503ull, 0x40115c704f321921ull,
+      0x4011868091aab5f8ull, 0x3fa260af125dd7b5ull, 0x3fcf6b1a092aff9aull, 0x3fedf74736d028a8ull,
+      0x3ff57a1925591d42ull, 0x3ff46dea92745b4full, 0x3fd3b0b2d4687ff3ull, 0x3ff5d623050d1170ull,
+      0x400e34f8049c0642ull, 0x401644fdcdd1c2f2ull, 0x40019166f96cdb3bull, 0x40026ae2326c2f9cull,
+      0x4004f29e0ee5ec6eull, 0x4011194e7e94d350ull, 0x4013bc70332c4299ull, 0x4017a61b6d17d320ull,
+      0x4002e27e92946b75ull, 0x4011c35f516c66ceull, 0x40012c224c1ba80bull, 0x4014b59ccf4d7468ull,
+      0x3ff72ff69e54f43eull, 0x4015e41619b83bcfull, 0x400963ad0c0d5e0aull, 0x40123ad9ab0074f0ull,
+      0x400ae445457a5901ull, 0x3fffc7ad0ca3b009ull, 0x4008d8a8a73d75f0ull, 0x3fd4498d7ad923f0ull,
+      0x3fd149d065a2d2f0ull, 0x400aa38c7a92a7b0ull, 0x4007fc4384afe026ull, 0x4014f063ee59ddfaull,
+      0x3fc02efe6a35373aull, 0x400bfdf5e6eca618ull, 0x4008a9801743629full, 0x400e0f015e42ad1bull,
+      0x40125618765e2645ull, 0x400a6057cf3ad3d5ull, 0x400c4d27c005b021ull, 0x4008b841cbe087d1ull,
+      0x400eec7612062a24ull, 0x3ff8f1c8ad873d83ull, 0x400bc7026ab06eedull, 0x4010e61fe0a6c6a0ull,
+      0x3ff33676eed12ca0ull, 0x4018e400f43aeec3ull, 0x4012c2b4e85beec5ull, 0x401802957d1a21e2ull,
+      0x3ffd8cfb7bb19e06ull, 0x40064ad9a3994b69ull, 0x3ffa485d121f9a57ull, 0x3fd2c69ba75965dcull,
+      0x3fbad31a2f27707bull, 0x3ff8ce48d088e47aull, 0x4015a558f069291dull, 0x3ff074d22b1fa83eull,
+      0x40115504ec11eec2ull, 0x3ff91212fa3c348bull, 0x3fda5f59c68b9d78ull, 0x3ff359d1f388d554ull,
+      0x401109c4065f8192ull, 0x4009374b325d9fe4ull, 0x400b98e951aa8423ull, 0x4006c74d285f71a7ull,
+      0x3ffb949924f8bae1ull, 0x40088c0ac513b3c0ull, 0x40172f0065bf35d3ull, 0x3ff441a8a4bbf2c6ull,
+      0x40126a65da786a7dull, 0x3ff93f0e1adb6c88ull, 0x3ff371bdc5732c4eull, 0x4000473b05915489ull,
+      0x3fe2a7840d16b475ull, 0x4017822e5eb6ef67ull, 0x40025a87ed3741deull, 0x3ff1ad5874335e30ull,
+      0x3ee1ec0e96381ef3ull, 0x3fd84ca1bcf1b530ull, 0x3ff59441175bb5fbull, 0x4004fe5a1a12c78full,
+      0x400e3cfbd9408c09ull, 0x4018a7eedf2dfba7ull, 0x401661506a2bc2cfull, 0x3ff85aa224e8613aull,
+      0x400ebd5780125e1bull, 0x4017292eee488a4cull, 0x3fe46da945d12e71ull, 0x401576def5226777ull,
+      0x4003e89f8cb31168ull, 0x4013a55cd9f45466ull, 0x4000372b2b909087ull, 0x400f73c75b1c0d51ull,
+      0x40097c42dd538de6ull, 0x3fe4fec0c882f0dbull, 0x4013188d85a54243ull, 0x4014aeceea0b2fd7ull,
+      0x400847080cc403acull, 0x400380e71a7d1e5bull, 0x4017d024e4e843d1ull, 0x4002d09a4cc0c630ull,
+      0x40161b738f295656ull, 0x40050a321512f273ull, 0x4002c66489cbaa91ull, 0x40022ad66e67fac1ull,
+      0x3fd8205d1cd11387ull, 0x3ffbe10d2e71a529ull, 0x3ff711e23fbf2131ull, 0x3fd911f5ab62a578ull,
+      0x400b38e2b0c2cc4cull, 0x40063a3a528e6eefull, 0x3fc4317db92ee20aull, 0x3fef59720dd0d545ull,
+      0x401716f254c8a84full, 0x3feadce695c1cba6ull, 0x4002c3f951b92c7cull, 0x4017e5477b07203dull,
+      0x3fe6caa3524e1e2cull, 0x400499a87649c2bbull, 0x4014225a0e9135f1ull, 0x3fbeb216cbaa8cb8ull,
+      0x3fdb460f0301a8abull, 0x40175f2495add351ull, 0x4011325567b5a45cull, 0x3ffa3e0d96e77ff1ull,
+      0x400823b35deaef82ull, 0x3ff906e79996719full, 0x40166def00a49df5ull, 0x4017df0beee0a51full,
+      0x3fdc8fc599aae4f9ull, 0x400a57e5509422d6ull, 0x3ff28064d5339f24ull, 0x40045393704930d8ull,
+      0x4012a0d51021dca6ull, 0x4011ed89ef608b04ull, 0x3ff3150f9dd17902ull, 0x4000b3bc6c0ea637ull,
+      0x400560539994978cull, 0x40036ab45d8aa2aaull, 0x401124e365dbc8d3ull, 0x4013d04068321e2aull,
+      0x4000dc4dce5dbe1full, 0x40062d8ef0a88902ull, 0x3fdb10854e267256ull, 0x4002700fa9f788b6ull,
+      0x4017ccb5b5f4c842ull, 0x40093e022d6ff343ull, 0x400c01e80b40c18eull, 0x400e777c1d6e0360ull,
+      0x400c8270a69f6435ull, 0x401437dbf7c61e97ull, 0x3ffa1870b7defb01ull, 0x3fffd3842c45ecb5ull,
+      0x401649cdbbbeec42ull, 0x4009211839bd2d5full, 0x40181f93d02eddefull, 0x3febef9e27b68517ull,
+      0x4013aed3fafaf7a8ull, 0x4007c6c0a5509c51ull, 0x4007d17c752e3532ull, 0x401624d2a4af44c5ull,
+      0x3fea448b346ff32full, 0x4009dbe32b374400ull, 0x3ff917142168f6f4ull, 0x40013b829a9fa3deull,
+      0x40148aa4143f89b5ull, 0x40040384d2f488a8ull, 0x4013b6e53344b2d3ull, 0x3fb5b28fc59c1327ull,
+      0x40191db90a1393e2ull, 0x4018022aa2a28052ull, 0x40110d7611a8ff8dull, 0x3ff3c93632be05c3ull,
+      0x4010820947621a9bull, 0x3ff31fa2138ddebfull, 0x4002c5133c61e031ull, 0x3fcc216e8ba442eeull,
+      0x3fdc3dd72914c4d8ull, 0x3fefb701dd8b86d1ull, 0x3ff248369f17343eull, 0x401512904529dfa4ull,
+      0x3ff888e72780e0acull, 0x4014bec5390226bbull, 0x3fa3eb56b2cae821ull, 0x3fd745eba3cfdfa3ull,
+      0x3fd87c7150e2ee7dull, 0x40176a2adbd8103dull, 0x40148a48f76998f8ull, 0x3fb90f4b60c5a756ull,
+      0x40176988818c869eull, 0x3ff6c6575ea4904eull, 0x3ffa9802cdf8b10cull, 0x400d5fde0a188d4full,
+      0x3ff4956b7b4ceab1ull, 0x401880ace06266b1ull, 0x400268fcfde5b3a1ull, 0x400cb460bbbb08eaull,
+      0x400cc6da1bf27702ull, 0x3ffc50bd63f8edb4ull, 0x4012765268043b7full, 0x4018f04a9d8fe8e7ull,
+      0x400df10a994a23c9ull, 0x3fe0d6dc9b032afdull, 0x40144f046804c84bull, 0x4010c22164d42590ull,
+      0x40089ef008cb087cull, 0x401071c79bd2f135ull, 0x3ffa4625bff37349ull, 0x3ffe8b1423115c1dull,
+      0x4009e71b53617828ull, 0x3fdb83252b25e5c7ull, 0x400d8e2c9d477c19ull, 0x3ff255ea16da6e90ull,
+      0x3ff985a407ba063aull, 0x40169e2ebe1371f3ull, 0x400d8cf7f9a50b77ull, 0x3ff88492e9f87a88ull,
+      0x40119181e2684500ull, 0x40190c3d4ca07d62ull, 0x40168f12c283e51cull, 0x40141390e6be9d02ull,
+      0x4000b767cc3003a2ull, 0x400d4f6e449e0226ull, 0x400d67990f33b426ull, 0x3fe1c9ef5f714548ull,
+      0x401168c08dd718afull, 0x400a31a892ad4ba4ull, 0x400a3c55203d309dull, 0x4012879678475adbull,
+      0x3fdf20f8e72c09a2ull, 0x3ff55f265a84da3full, 0x4018d357c8adc9cfull, 0x3ffe224bf4526fe5ull,
+      0x3ff9a9778e6f8987ull, 0x3fdce1289d313c7eull, 0x3fff69130c2d9ffaull, 0x400c2c84d50b3c59ull,
+      0x3fcf74845233907cull, 0x3ffd0e630a8e95e7ull, 0x3ff9c5cd4103a901ull, 0x3feef5fd6fdc1de0ull,
+      0x4013e70a299d8d19ull, 0x40182f21652f6029ull, 0x4017028b8b2d4973ull, 0x40062851716f1ba6ull,
+      0x3fdaacacea2a88aaull, 0x40018abb4efd394cull, 0x400a5de534b79a47ull, 0x40031d0f1338992cull,
+      0x4012603ddc06b91cull, 0x4012ad48767c82caull, 0x401689227fd8288eull, 0x40079513ee7bf334ull,
+      0x3ff7f8a32d712a61ull, 0x4016e6541d53dabeull, 0x4016399af8df76c5ull, 0x3fe97e50c7adca10ull,
+      0x3ff540fca96782c2ull, 0x401096e11ed4f725ull, 0x4014a0e2d0117deeull, 0x401821c7a46215aaull,
+      0x3fc0ff9c85c7b2e5ull, 0x3ff304d85b6a0bc9ull, 0x4005433f0032b803ull, 0x400bb0551ba8150full,
+      0x40139065bd259acdull, 0x400bfbc7b92b8f00ull, 0x400a11c194588807ull, 0x3ff80dabf9e5beb9ull,
+      0x401056f1c1b20a27ull, 0x400d45e0ce9dea18ull, 0x4017c4592657ce43ull, 0x3ff31383300a7bfbull,
+  };
+  static constexpr uint64_t kSeed0[8] = {
+      0x401002332afaea2full, 0x3ffb1f360f9fd6f8ull, 0x3fd079f76badd9d6ull, 0x3fba95aa12b4c1c2ull,
+      0x40147090dd8bf597ull, 0x4016f0a71959c4bbull, 0x400e7e2ac2356a97ull, 0x401255914bd568efull,
+  };
+  static constexpr uint64_t kSeed42[8] = {
+      0x4013739e7d0677c8ull, 0x40060f78c4746b77ull, 0x401594340ed31b91ull, 0x401186da69b035aaull,
+      0x3fe2ef7b927d6fb1ull, 0x40188522ebc012d0ull, 0x40132128b14aea77ull, 0x4013c185fd6a3f2bull,
+  };
+  auto check_seed = [](uint64_t seed, const uint64_t* want, size_t n) {
+    Pin("Pcg64Uniform2Pi", static_cast<size_t>(seed), [&] {
+      const std::vector<double> got = Pcg64Uniform2Pi(seed, n);
+      Check(got.size() == n, "Pcg64Uniform2Pi(%llu, %zu): size %zu, want %zu", U(seed), n, got.size(), n);
+      for (size_t i = 0; i < got.size() && i < n; ++i) {
+        const uint64_t g = B(got[i]);
+        Check(g == want[i], "Pcg64Uniform2Pi(%llu)[%zu]: got 0x%016llx, want 0x%016llx", U(seed), i, U(g), U(want[i]));
+      }
+    });
+  };
+  check_seed(5, kSeed5, std::size(kSeed5));
+  check_seed(0, kSeed0, std::size(kSeed0));
+  check_seed(42, kSeed42, std::size(kSeed42));
+  Pin("Pcg64Uniform2Pi empty", 999, [&] { Check(Pcg64Uniform2Pi(5, 0).empty(), "Pcg64Uniform2Pi(5, 0) is empty"); });
+  std::printf("pcg64_seed5_400: 400 seed-5 + 8 seed-0 + 8 seed-42 bit-exact pins\n");
+}
+
 template <typename F>
 static void Group(const char* name, F&& f) {
   const int c0 = g_checks, f0 = g_failures;
@@ -910,6 +1040,7 @@ int main() {
     FpEnvGuard guard;
     Group("np_degrees", NpDegreesPins);
     Group("py_set_order_tuple3", PySetOrderTuple3Pins);
+    Group("pcg64_seed5_400", Pcg64Seed5Pins);
   }
   std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
   return g_failures ? 1 : 0;
