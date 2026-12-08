@@ -44,8 +44,8 @@ You do not need to build anything. Each player does steps 1-3 once.
      (it shows the space needed and free, and a progress bar). No game data comes with the download.
    - **Optional: the DOAX2 swimsuits.** The setup then offers the swimsuits: pick your **USA** DOAX2 disc
      image (`.iso`) or its extracted folder. Nothing from DOAX2 is installed or downloaded: the game
-     builds the swimsuits on your PC, which takes a few seconds on a recent PC, and writes about 535 MB
-     into your saves folder (it needs about 600 MB free there). Press **Start without swimsuits** to
+     builds the swimsuits on your PC, which takes a few seconds on a recent PC, and writes about 560 MB
+     into your saves folder (it needs about 625 MB free there). Press **Start without swimsuits** to
      skip it; you can import later from the Esc menu ([DOAX2 swimsuits](#doax2-swimsuits-and-doa2u-costumes)).
    - **Optional: the DOA2U costumes.** Below the swimsuits, pick your *Dead or Alive 2 Ultimate* (NTSC) disc image
      or folder. The import runs while you play and takes about 10 minutes on a fast PC (longer on a slower one);
@@ -205,8 +205,8 @@ straight away on any save.
   tab, **Import DOAX2 swimsuits...** (it reads **Import again...** once you have them). It shows its
   progress and has **Cancel**.
 - **How long, how much:** under a minute on a recent PC (all 58 suits took about 6 seconds on the test PC
-  with its default threads, about 17 seconds on one thread). It writes about 535 MB into a
-  `doax2_suits` folder in your saves folder and needs about 600 MB free there while it works. Nothing
+  with its default threads, about 17 seconds on one thread). It writes about 560 MB into a
+  `doax2_suits` folder in your saves folder and needs about 625 MB free there while it works. Nothing
   else is written, and DOAX2 itself is only read.
 - **Restart to use them.** When an import changes the suits, the result screen offers **Restart now**.
   Host and Join stay off until you restart.
@@ -521,7 +521,7 @@ Extract the archive into a folder and run `./dead_or_alive_4` (keep the `.so` fi
 | The game does not start after Check for Updates | Rename `dead_or_alive_4.exe.old` back to `dead_or_alive_4.exe` (and the same for a `.dll.old`), or unzip the newest release over the folder. |
 | The setup screen keeps coming back | The saved location could not be written to `dead_or_alive_4.toml` (the log says why), or the folder has moved. |
 | "This folder holds an unfinished extraction" | An earlier extraction was interrupted. Delete that folder and extract again. |
-| DOAX2 import refused (wrong disc, non-Rev 1 DOA4, space, or permissions) | Use the **USA** pressing of DOAX2 with **USA/Europe Rev 1** DOA4 files, and ensure at least ~600 MB free and write access in your saves folder (or move it via `doa4_user_data`). |
+| DOAX2 import refused (wrong disc, non-Rev 1 DOA4, space, or permissions) | Use the **USA** pressing of DOAX2 with **USA/Europe Rev 1** DOA4 files, and ensure at least ~625 MB free and write access in your saves folder (or move it via `doa4_user_data`). |
 | DOAX2 import failed, skipped suits, or differs from reference | Check `logs\` for the exact reason. If suits were built by an older importer, run **Extras > Import again...** so they match other players online. |
 | DOAX2 import says to restart ("The swimsuits are ready..." / "Restart the game to use them.") | Press **Restart now** (or restart the game) so the new files take effect. |
 

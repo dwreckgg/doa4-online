@@ -8,7 +8,7 @@ rem DOA4_SUITCONV_OUT, if set, replaces that output folder (the mutation probes 
 rem DOA4_SUITCONV_REUSE=1 (the probes): a converter object that already exists in the output folder is not rebuilt, except
 rem the job's own.
 rem Environment variables read by the test (all optional, all read-only): DOA4_SUITCONV_DISC (the DOAX2 ISO or an extracted
-rem folder), DOA4_SUITCONV_GAME_DIR (the DOA4 game folder) and DOA4_SUITCONV_ORACLE040_DIR (the 0.4.0 oracle, oracle_058: the 116 suit files,
+rem folder), DOA4_SUITCONV_GAME_DIR (the DOA4 game folder) and DOA4_SUITCONV_ORACLE041_DIR (the 0.4.1 oracle, oracle_041: the 116 suit files,
 rem manifest.txt and SHA1SUMS.txt): with all three set the test also runs the real sections (real imports into
 rem %TEMP%\doa4_suitconv_real\<case>\ud, compared with the reference file by file; determinism across worker counts, order, FMA3
 rem and control-word state; timing and memory). With DOA4_SUITCONV_ONLY=real only those sections run (a run of its own, so the

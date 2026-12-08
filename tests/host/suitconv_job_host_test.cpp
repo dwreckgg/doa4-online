@@ -13,7 +13,7 @@
 // swap_second_rename_fails_undone, each_swap_state, new_without_marker_refused, python_import_kept,
 // second_import_over_kept_python_old, writes_only_under_user_data, manifest_order_independent_of_finish, workers,
 // verify_import_folder; and the real sections, gated by DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR and
-// DOA4_SUITCONV_ORACLE040_DIR ("<group>: SKIPPED (...)" when unset), which use the player's disc and game files and the 0.4.0
+// DOA4_SUITCONV_ORACLE041_DIR ("<group>: SKIPPED (...)" when unset), which use the player's disc and game files and the 0.4.1
 // oracle (see LoadOracle): real_import_equals_oracle (one production import, the 116 suit files equal the oracle's by size and
 // SHA-1, manifest.txt equals the oracle's with the importer's word on line 2, no suit listed or logged as differing from the
 // recipe's hashes), real_import_worker_counts (1, 4 and 8 workers, equal folders), real_reverse_order_one_process
@@ -564,13 +564,13 @@ static void TestBytesNeeded() {
   uint64_t refs = 0;
   for (const SuitRecipe& s : Suits()) refs += s.out_tpr_size + s.out_cat_size;
   const std::string manifest = ReferenceManifestText(Suits());
-  // The two pins: the reference manifest is 9,851 bytes (oracle_058's 9,854, its converter word 3 characters longer), and the
-  // space an import needs is 628,101,067 (the 116 reference sizes, 560,982,352, that manifest once, and 64 MiB). Counting the
-  // manifest twice gives 628,110,918. (From the oracle's files by np_runs/x040/task10c/gen_rows.py.)
-  CKF(manifest.size() == 9851, "manifest %zu", manifest.size());
-  CKF(BytesNeeded() == 628101067ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
+  // The two pins: the reference manifest is 9,857 bytes (oracle_041's 9,860, its converter word 3 characters longer), and the
+  // space an import needs is 654,512,145 (the 116 reference sizes, 587,393,424, that manifest once, and 64 MiB). Counting the
+  // manifest twice gives 654,522,002. (From the oracle's files by oracle_041/tools/print_repins.py.)
+  CKF(manifest.size() == 9857, "manifest %zu", manifest.size());
+  CKF(BytesNeeded() == 654512145ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
   CK(BytesNeeded() == refs + manifest.size() + (uint64_t(64) << 20));
-  CK(BytesNeeded() != 628110918ull);
+  CK(BytesNeeded() != 654522002ull);
   // The table overload follows the table it is given (a fake table has other sizes, hence another manifest length).
   World w("bytes_needed");
   uint64_t fake_refs = 0;
@@ -585,7 +585,7 @@ static void TestBytesNeeded() {
 static void TestDefaultsAreProduction() {
   Group("defaults_are_production");
   {
-    // X040 Task 2: the import checks the recipe entries plus the 0.4.0 fixes' six, and converts at kX040.
+    // X041: the import checks the recipe entries plus the 0.4.0 fixes' six, and converts at kX041.
     const Hooks d;
     CKF(d.disc.size() == 137 && d.game.size() == 24, "default tables %zu / %zu", d.disc.size(), d.game.size());
     CK(d.disc.data() == CheckedDiscEntries().data() && d.game.data() == CheckedGameEntries().data());
@@ -610,7 +610,7 @@ static void TestDefaultsAreProduction() {
   const ImportResult r = job->result();
   CKF(Is(r, Outcome::kWrongDisc), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
   CK(!r.detail.empty());
-  CKF(r.bytes_needed == 628101067ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
+  CKF(r.bytes_needed == 654512145ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
   CK(r.bytes_free > 0);  // the production free_bytes ran
   CK_SAME(before, SnapTree(w.root), "the root after a refused default import");
   // 2. The fake tables with the production read and convert hooks: the real ReadSuitInputs cannot read the real entries out of
@@ -2392,7 +2392,7 @@ static void TestVerifyImportFolder() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The real sections (gated by DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR and DOA4_SUITCONV_ORACLE040_DIR)
+// The real sections (gated by DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR and DOA4_SUITCONV_ORACLE041_DIR)
 // ---------------------------------------------------------------------------------------------------------------
 // They run the production job and the converter on the player's own disc and DOA4 game files and compare the files with the
 // 0.4.0 oracle (ORACLE040_DIR: the 116 suit files and manifest.txt), by size and SHA-1. Every import goes to
@@ -2409,7 +2409,7 @@ struct FileInfo {
 using Files = std::map<std::string, FileInfo>;
 
 struct RealEnv {
-  std::string disc, game, oracle040;
+  std::string disc, game, oracle041;
 };
 
 // DOA4_SUITCONV_ONLY: unset runs everything; otherwise a comma separated list of "real" (every real section), "fake" (every
@@ -2425,17 +2425,17 @@ static bool GetRealEnv(const char* group, RealEnv* e) {
   if (!OnlyHas("real") && !OnlyHas(group)) return false;
   const char* d = std::getenv("DOA4_SUITCONV_DISC");
   const char* g = std::getenv("DOA4_SUITCONV_GAME_DIR");
-  const char* o = std::getenv("DOA4_SUITCONV_ORACLE040_DIR");
+  const char* o = std::getenv("DOA4_SUITCONV_ORACLE041_DIR");
   // X040 Tasks 7a / 7b / 8 (audit item 6 of 7a and 7b, item 8 of Task 8): R34E, R34N and R34 have no member left (every
-  // suit is on oracle_040), so DOA4_SUITCONV_EREF_DIR, DOA4_SUITCONV_NREF_DIR and DOA4_SUITCONV_T1REF_DIR are read nowhere.
+  // suit is on oracle_041), so DOA4_SUITCONV_EREF_DIR, DOA4_SUITCONV_NREF_DIR and DOA4_SUITCONV_T1REF_DIR are read nowhere.
   if (!d || !*d || !g || !*g || !o || !*o) {
-    std::printf("%s: SKIPPED (DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR or DOA4_SUITCONV_ORACLE040_DIR unset)\n", group);
+    std::printf("%s: SKIPPED (DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR or DOA4_SUITCONV_ORACLE041_DIR unset)\n", group);
     ++g_skipped;
     return false;
   }
   e->disc = d;
   e->game = g;
-  e->oracle040 = o;
+  e->oracle041 = o;
   Group(group);
   std::printf("%s: disc %s\n", group, e->disc.c_str());
   return true;
@@ -2495,12 +2495,12 @@ static void TestOracleWordException() {
     CKF(WithImporterWord(bad).empty(), "accepted '%s'", bad);
 }
 
-// The reference of the real sections is the 0.4.0 oracle (DOA4_SUITCONV_ORACLE040_DIR, doax2_work/oracle_058): the job
-// converts at kImportLevel (kX040), and all 58 suits equal it (X040 Tasks 3-8 and 10c moved them there; the references that stood in
+// The reference of the real sections is the 0.4.1 oracle (DOA4_SUITCONV_ORACLE041_DIR, doax2_work/oracle_041): the job
+// converts at kImportLevel (kX041), and all 58 suits equal it (X041 Stage 1 moved them there; the references that stood in
 // for it on the way are read nowhere). Its SHA1SUMS.txt is pinned by its own SHA-1 and checked before any other file of the
 // folder is read; every file is then checked against its line.
-static constexpr const char* kOracle040Sums =
-    "07b838c2ddfdc694be405b228185a3bc776c6874";  // oracle_058: the 34 of oracle_040 and the 24 extra suits (X040 Task 10c)
+static constexpr const char* kOracle041Sums =
+    "99ef45086c6f4670dc7805a7bcd3615d1f5ab725";  // oracle_041: 58 suits at kX041 (Stage 1)
 
 // name -> SHA-1 of <dir>/SHA1SUMS.txt, after its own SHA-1 is checked against `pinned`.
 static std::map<std::string, std::string> ReadSums(const std::string& dir, const char* pinned) {
@@ -2534,26 +2534,26 @@ struct Oracle {
 // exception (WithImporterWord); every other byte of it is compared. Loaded once.
 static const Oracle& LoadOracle(const RealEnv& env) {
   static std::map<std::string, Oracle> cache;
-  if (const auto it = cache.find(env.oracle040); it != cache.end()) return it->second;
+  if (const auto it = cache.find(env.oracle041); it != cache.end()) return it->second;
   Oracle o;
-  const auto s40 = ReadSums(env.oracle040, kOracle040Sums);
-  CKF(s40.size() == 117 && s40.count("manifest.txt") == 1, "SHA1SUMS lines: oracle_058 %zu (117: 116 suit files + manifest.txt)",
-      s40.size());
+  const auto s41 = ReadSums(env.oracle041, kOracle041Sums);
+  CKF(s41.size() == 117 && s41.count("manifest.txt") == 1, "SHA1SUMS lines: oracle_041 %zu (117: 116 suit files + manifest.txt)",
+      s41.size());
   std::set<std::string> names;
   for (const dsuits::Suit& s : dsuits::PickSuits()) {
     names.insert(s.tpr.name);
     names.insert(s.cat.name);
   }
   int n[2] = {0, 0};
-  for (const auto& [name, sha] : s40) {
+  for (const auto& [name, sha] : s41) {
     std::vector<uint8_t> b;
-    const bool read = ReadAll(fs::path(env.oracle040) / name, &b);
+    const bool read = ReadAll(fs::path(env.oracle041) / name, &b);
     const std::string got = doa4::gamefiles::Sha1Hex(b.data(), b.size());
-    CKF(read && got == sha, "reference %s/%s: %s, SHA1SUMS says %s", env.oracle040.c_str(), name.c_str(), got.c_str(),
+    CKF(read && got == sha, "reference %s/%s: %s, SHA1SUMS says %s", env.oracle041.c_str(), name.c_str(), got.c_str(),
         sha.c_str());
     if (name == "manifest.txt") {
       const std::string want = WithImporterWord(std::string(b.begin(), b.end()));
-      CKF(!want.empty(), "%s/manifest.txt: line 2 is not one \"converter <word>\" line", env.oracle040.c_str());
+      CKF(!want.empty(), "%s/manifest.txt: line 2 is not one \"converter <word>\" line", env.oracle041.c_str());
       o.manifest = FileInfo{uint64_t(want.size()), doa4::gamefiles::Sha1Hex(want.data(), want.size())};
       continue;
     }
@@ -2563,7 +2563,7 @@ static const Oracle& LoadOracle(const RealEnv& env) {
   // n[1] (files of no pick) is printed, not tested: with the 117-line check above and n[0] == 116 it can only be 0
   // (ledger 146: the old `&& n[1] == 0` conjunct could never fail on its own).
   CKF(n[0] == 116, "reference files: %d of the 58 picks (116), %d of no pick (0)", n[0], n[1]);
-  return cache[env.oracle040] = o;
+  return cache[env.oracle041] = o;
 }
 
 // `got` equals `want` file by file (size and SHA-1), plus `extra` names in got only, and nothing else: the first differences
@@ -2750,6 +2750,8 @@ static void TestRealImportEqualsOracle() {
     std::string why;
     if (const std::optional<doa4_test::CostumeImage> image = doa4_test::LoadCostumeImage(&why)) {
       FixtureGuest guest(*image);
+      // Matches dead_or_alive_4_app.h startup before LoadImport: raises Kasumi's body tpr budget to 0xB00000 for slimmed kX041 suits.
+      doa4::costumes::WriteKasumiSplit(guest.guest);
       const dsuits::ImportStatus st = dsuits::LoadImport(run.ud / "doax2_suits", fs::path(env.game), guest.guest);
       CKF(st.problem.empty(), "LoadImport: %s", st.problem.c_str());
       CKF(st.suits.size() == 58 && st.skipped.empty(), "LoadImport accepted %zu suits, skipped %zu (%s)", st.suits.size(),
