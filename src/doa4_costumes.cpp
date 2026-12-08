@@ -2,6 +2,7 @@
 
 #include "doa4_costumes.h"
 
+#include <algorithm>
 #include <cstdio>
 
 #include "doa4_file_rows.h"
@@ -101,7 +102,7 @@ bool CharacterFile(const GuestBytes& g, uint32_t file) {
 }
 }  // namespace
 
-std::string CheckSuit(const GuestBytes& g, const suits::Suit& s) {
+std::string CheckSuit(const GuestBytes& g, const suits::Suit& s, bool kasumi_split_override) {
   const uint32_t c = s.character;
   if (c >= kCharCount) return "no such character";
   if (!IsCostumeTable(g.ReadBe32(kListTable + 4 * c)) || !IsCostumeTable(g.ReadBe32(kVarTable + 4 * c))) {
@@ -120,7 +121,10 @@ std::string CheckSuit(const GuestBytes& g, const suits::Suit& s) {
   const bool has_part = s.part_tpr != suits::kNoPart;
   if (whole && has_part) return "she has no head part, but the suit names one";
   if (!whole && !has_part) return "a head part is needed (her budget is split with one)";
-  const uint64_t max_tpr = whole ? kWholeTpr : split_tpr;
+  const uint64_t max_tpr =
+      whole ? kWholeTpr
+            : ((kasumi_split_override && c == kKasumiCharacter) ? std::max<uint64_t>(split_tpr, kKasumiSplit.tpr)
+                                                                : uint64_t(split_tpr));
   const uint64_t max_cat = whole ? kWholeCat : split_cat;
   if (s.tpr.size > max_tpr) {
     return "the model file is " + Hex(s.tpr.size) + " bytes, over her budget of " + Hex(max_tpr);

@@ -2677,6 +2677,43 @@ static void TestSessionFilesAndGuard() {
   CHECK(doa4::costumes::DecideLoad(&gb, no_files.guest, 13, ayane_model).rule == doa4::costumes::GuardRule::kEmptySlot);
 }
 
+// Vanilla lobby LoadImport invariance (X041 final review fix): LoadImport(..., /*kasumi_split_override=*/true) on an
+// untouched retail FakeGuest (kSplitTable[5] == 0xA00000) accepts a 0xA31000 Kasumi suit (vks_sp_d c0) without modifying
+// kSplitTable[5] and produces the exact same ImportChecksum as when WriteKasumiSplit was called.
+static void TestLoadImportKasumiSplitOverride() {
+  World w;
+  WriteText(w.import / "manifest.txt",
+            "doax2-suits 1\nconverter test\n" +
+                w.Line("suit 5 own:7 269 270 509 510 vks_ch_d 0", "vks_ch_d_0", 1) +
+                w.LineSized("suit 5 append 1640 1641 509 510 vks_sp_d 0", "vks_sp_d_0", 7, 0xA31000, 0x10000));
+  FakeGuest retail_no_override;
+  const auto bytes_before = retail_no_override.bytes;
+  const ImportStatus s_default = LoadImport(w.import, w.game, retail_no_override.guest);
+  CHECK(s_default.suits.size() == 1 && s_default.skipped.size() == 1);
+  CHECK(SkippedAt(s_default, 0) == "vks_sp_d c0: the model file is 0xA31000 bytes, over her budget of 0xA00000");
+
+  FakeGuest retail_override;
+  const auto override_before = retail_override.bytes;
+  const ImportStatus s_override = LoadImport(w.import, w.game, retail_override.guest, /*kasumi_split_override=*/true);
+  CHECK(s_override.suits.size() == 2 && s_override.skipped.empty());
+  CHECK(retail_override.bytes == override_before);
+  CHECK(retail_override.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kKasumiCharacter) == 0xA00000u);
+
+  FakeGuest patched_split;
+  doa4::costumes::WriteKasumiSplit(patched_split.guest);
+  CHECK(patched_split.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kKasumiCharacter) == 0xB00000u);
+  const ImportStatus s_patched = LoadImport(w.import, w.game, patched_split.guest);
+  CHECK(s_patched.suits.size() == 2 && s_patched.skipped.empty());
+
+  const std::string cksum_default = ImportChecksum(s_default);
+  const std::string cksum_override = ImportChecksum(s_override);
+  const std::string cksum_patched = ImportChecksum(s_patched);
+  CHECK(!cksum_override.empty());
+  CHECK(cksum_override == cksum_patched);
+  CHECK(cksum_override != cksum_default);
+  CHECK(retail_no_override.bytes == bytes_before);
+}
+
 int main() {
   // Unbuffered: a run that dies mid-way still shows the FAIL lines printed before it.
   std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -2748,6 +2785,7 @@ int main() {
     TestMarkEmptyExtra();
     TestRealGameFolder();
     TestSessionFilesAndGuard();
+    TestLoadImportKasumiSplitOverride();
   } else if (doa4_test::ReportNoImage("suits: the sections on the image's costume tables", why)) {
     ++g_checks;
     ++g_failures;

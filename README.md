@@ -204,8 +204,8 @@ straight away on any save.
 - **Where:** on the first start (the setup screen's optional step), or any time in the Esc menu: **Extras**
   tab, **Import DOAX2 swimsuits...** (it reads **Import again...** once you have them). It shows its
   progress and has **Cancel**.
-- **How long, how much:** under a minute on a recent PC (all 58 suits took about 6 seconds on the test PC
-  with its default threads, about 17 seconds on one thread). It writes about 560 MB into a
+- **How long, how much:** under a minute on a recent PC (all 58 suits took about 8.5 seconds on the test PC
+  with its default threads, about 21 seconds on one thread). It writes about 560 MB into a
   `doax2_suits` folder in your saves folder and needs about 625 MB free there while it works. Nothing
   else is written, and DOAX2 itself is only read.
 - **Restart to use them.** When an import changes the suits, the result screen offers **Restart now**.

@@ -220,6 +220,7 @@ void Fit(Blob& out, int64_t C, const core::PyDict<int64_t, Vec3>& bones,
   // Hip-joint spheres (type 2 on bone 2): shrink to a point inside the joint.
   for (const Shape& r : rows) {
     if (r.bound || r.type != 2 || r.bone != 2) continue;
+    // Preserves Python's bounds-checked `r_old = struct.unpack_from('>f', out, r_at)[0]` before writing 0.005.
     (void)Rd(out).F32(r.r_at);
     PutF(out, r.r_at, 0.005);
   }
@@ -239,13 +240,12 @@ std::vector<uint8_t> FitChunk(const std::vector<uint8_t>& chunk, const core::PyD
     const int64_t fg = C + u(C + 0x2C);
     const int64_t pin_base = fg + u(fg + 0x18);
     const int64_t npins = u(fg + 0x1C);
-    std::vector<Vec3> pins;
-    pins.reserve(static_cast<size_t>(npins));
-    for (int64_t k = 0; k < npins; ++k) pins.push_back(F3(out, pin_base + 32 * k));
-    Assert(!pins.empty(), "a cloth with no pins");
-    double max_y = pins[0][1];
-    for (size_t k = 1; k < pins.size(); ++k)
-      if (pins[k][1] > max_y) max_y = pins[k][1];
+    Assert(npins > 0, "a cloth with no pins");
+    double max_y = F3(out, pin_base)[1];
+    for (int64_t k = 1; k < npins; ++k) {
+      const double y = F3(out, pin_base + 32 * k)[1];
+      if (y > max_y) max_y = y;
+    }
     const double top_y = max_y + bind_own[1];  // K1-15
     Fit(out, C, bones, legs, hips, top_y);
   }

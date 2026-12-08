@@ -2395,7 +2395,7 @@ static void TestVerifyImportFolder() {
 // The real sections (gated by DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR and DOA4_SUITCONV_ORACLE041_DIR)
 // ---------------------------------------------------------------------------------------------------------------
 // They run the production job and the converter on the player's own disc and DOA4 game files and compare the files with the
-// 0.4.0 oracle (ORACLE040_DIR: the 116 suit files and manifest.txt), by size and SHA-1. Every import goes to
+// Stage 1 oracle (ORACLE041_DIR: the 116 suit files and manifest.txt), by size and SHA-1. Every import goes to
 // %TEMP%\doa4_suitconv_real\<case>\ud, deleted when its case starts. Nothing under the disc, the game folder or the oracle
 // folder is written. A section whose variables are unset prints "<group>: SKIPPED (...)" and counts as skipped.
 // DOA4_SUITCONV_ONLY=real runs only these sections (a measurement that must not share the process with the fake-world groups),

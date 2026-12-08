@@ -748,7 +748,8 @@ void RunConvert(Job& job) {
     const SuitFix& fix = FixFor(sr);  // W sleeve, tuck and fade at w2 / hands_prep / hands_build, Task 4; the neck cover at
     // neck_copy / neck_cover, Task 6; the chains at chains, Tasks 7a / 7b; rule H2 at head_fit, Task 7b; rule H3 (hair
     // shapes) inside stage "spares", Task 8)
-    // T1 wrist twist, every suit, LAST: the oracle applies fixes_w/wrist_twist_w.patch after every other flag
+    // T1 wrist twist, every suit, after all 0.4.0/Stage-1 pre-attach passes (at >= Level::kX041, slim::AddCopies
+    // follows T1 below): the oracle applies fixes_w/wrist_twist_w.patch after every other pre-slim flag
     // (oracle_040/REPORT.md:9, "<flags> + T1"). An untraced step: a refusal fails the suit at stage "t1" (the job skips
     // it). The two B lines after the passes let a trace see them (m1's lines are a prefix of kX040's).
     step("t1");

@@ -1,7 +1,7 @@
 // Suit converter (Plan 2): the recipe tables. What to convert (the 58 swimsuits, in picks order), from which archive
 // entries (DOAX2 disc, DOA4 game files), with which checksums, budgets and options. Data only: every number here is
 // copied from the per-suit and per-girl tables and the options, and from the Python converter's
-// outputs (the 0.4.0 oracle's manifest for the output sizes and SHA-1s, its bust strengths file for
+// outputs (the Stage 1 (0.4.1 / oracle_041) oracle's manifest for the output sizes and SHA-1s, its bust strengths file for
 // the bust strengths, written as the shortest decimal that round-trips, Python's repr). No game bytes. Pure C++.
 //
 // "Entry" means the AFS entry index; a .cat is the entry after its .tpr. The Python file names are in comments in
@@ -88,7 +88,7 @@ struct GirlRecipe {
 
 // One suit: DOAX2 design and colour, the girl who wears it (the picks table's character, which is not always the
 // design's prefix: vks_wi_b is Hitomi's), the DOAX2 archive and .tpr entry, the per-design options, and the checksums
-// of the two files the 0.4.0 oracle holds for it.
+// of the two files the Stage 1 (0.4.1 / oracle_041) oracle holds for it.
 struct SuitRecipe {
   const char* design;
   int colour;

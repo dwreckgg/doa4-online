@@ -3503,13 +3503,15 @@ void TestK1SoftHemFlag() {
             gensy::U32At(c_true, th_t + pool_at_t + 0x2C) == 2u,
         "pool block header intact");
     // Verify the 8 preserved sub_at pointer slots immediately preceding the aligned pool block point to pool_at_t.
-    const size_t entries_end_t = gensy::U32At(c_true, th_t + ta_t + 24 * (na_t - 1) + 8) +
-                                 12u * gensy::U32At(c_true, th_t + ta_t + 24 * (na_t - 1) + 12);
-    const size_t sub_table = (entries_end_t + 3u) & ~size_t(3u);
-    int ptr_ok = 0;
-    for (uint32_t i = 0; i < na_t; ++i)
-      if (gensy::U32At(c_true, th_t + sub_table + 4 * i) == pool_at_t) ++ptr_ok;
-    CKF(ptr_ok == 8, "preserved sub_at pointer table points to pool_at on %d/8 strands", ptr_ok);
+    if (na_t > 0u) {
+      const size_t entries_end_t = gensy::U32At(c_true, th_t + ta_t + 24 * (na_t - 1) + 8) +
+                                   12u * gensy::U32At(c_true, th_t + ta_t + 24 * (na_t - 1) + 12);
+      const size_t sub_table = (entries_end_t + 3u) & ~size_t(3u);
+      int ptr_ok = 0;
+      for (uint32_t i = 0; i < na_t; ++i)
+        if (gensy::U32At(c_true, th_t + sub_table + 4 * i) == pool_at_t) ++ptr_ok;
+      CKF(ptr_ok == 8, "preserved sub_at pointer table points to pool_at on %d/8 strands", ptr_ok);
+    }
   }
   const size_t prop_f = c + gensy::U32At(c_false, c + 0x20);
   const size_t prop_t = c + gensy::U32At(c_true, c + 0x20);
@@ -3623,13 +3625,14 @@ void TestB2OpenEdgeBlend() {
   other->verts = {{{0.02, 0.0, 0.0}, {}}, {{0.04, -0.02, 0.0}, {}}, {{0.0, -0.02, 0.0}, {}}};
   // Keep other's triangles empty so closest point for v1 lands on top's closed seam AB.
 
-  // Skin part with 6 test vertices:
+  // Skin part with 7 test vertices:
   // 0: interior under top (d=0.004) -> k=1.0, full top motion + 0.002 clearance push along -z (to z=-0.006)
   // 1: past closed seam AB (d=0.005 < 0.015, edge AB near other_pts) -> k=1.0, full top motion + 0.002 push along -y
   // 2: past open edge AC (d=0.005 < blend=0.01) -> a=0.5, k=step(0.5)=0.5, 50/50 blend, NO clearance push
   // 3: in p.border right under interior (d=0.004) -> untouched (skin motion + original pos)
   // 4: past open edge AC beyond blend (d=0.012 >= 0.01, < 0.015) -> k=0.0, untouched
   // 5: beyond reach (d=0.02 >= 0.015) -> untouched
+  // 6: past open edge AC off-midpoint (d=0.0025 < blend=0.01) -> a=0.75, k=a^2*(3-2a)=0.84375 (!= linear 0.75), NO clearance push
   core::Part* skin = arena.New();
   skin->model = nullptr;
   const std::vector<core::Vec3> skin_pos = {
@@ -3639,6 +3642,7 @@ void TestB2OpenEdgeBlend() {
       {0.01, 0.01, -0.004},
       {-0.012, 0.02, 0.0},
       {0.01, 0.01, -0.02},
+      {-0.0025, 0.02, 0.0},
   };
   for (const auto& p : skin_pos) skin->verts.push_back({p, {}});
   const core::Vec3 skin_dn{0.002, -0.006, 0.0}, skin_up{-0.002, 0.004, 0.002};
@@ -3691,7 +3695,18 @@ void TestB2OpenEdgeBlend() {
   CKF(vec_near(dn[5], skin_dn) && vec_near(up[5], skin_up) && vec_near(skin->verts[5].pos, skin_pos[5]),
       "v5 beyond reach untouched: dn=(%g,%g,%g)", dn[5][0], dn[5][1], dn[5][2]);
 
-  std::printf("b2_open_edge_blend: interior/closed-seam/open-edge/border/beyond-blend/beyond-reach verified\n");
+  // Vertex 6: open edge AC off-midpoint (d=0.0025 -> a=0.75, cubic smoothstep k=0.84375 != linear 0.75), no clearance push
+  const double k6 = 0.84375;
+  const core::Vec3 q_dn{k6 * top_dn[0] + (1.0 - k6) * skin_dn[0], k6 * top_dn[1] + (1.0 - k6) * skin_dn[1],
+                        k6 * top_dn[2] + (1.0 - k6) * skin_dn[2]};
+  const core::Vec3 q_up{k6 * top_up[0] + (1.0 - k6) * skin_up[0], k6 * top_up[1] + (1.0 - k6) * skin_up[1],
+                        k6 * top_up[2] + (1.0 - k6) * skin_up[2]};
+  CKF(vec_near(dn[6], q_dn) && vec_near(up[6], q_up), "v6 open-edge smoothstep k=0.84375: dn=(%g,%g,%g) want (%g,%g,%g)",
+      dn[6][0], dn[6][1], dn[6][2], q_dn[0], q_dn[1], q_dn[2]);
+  CKF(vec_near(skin->verts[6].pos, skin_pos[6]), "v6 no clearance push: pos=(%g,%g,%g)", skin->verts[6].pos[0],
+      skin->verts[6].pos[1], skin->verts[6].pos[2]);
+
+  std::printf("b2_open_edge_blend: interior/closed-seam/open-edge/smoothstep/border/beyond-blend/beyond-reach verified\n");
 }
 
 void TestB3UnflipPins() {

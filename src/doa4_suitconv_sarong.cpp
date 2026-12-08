@@ -339,6 +339,7 @@ void WriteCyl8(Blob& blob, int64_t at, int64_t template_at, const Vec3& centre_l
   Assert(size >= 0x90 && tmpl_size >= 0x90, "slot too small for a type-8 record");
   const size_t at_p = be::ResolveOffset(at, blob.size(), size);
   const size_t tmpl_p = be::ResolveOffset(template_at, blob.size(), 0x90);
+  Assert(at_p + size <= tmpl_p + 0x20 || tmpl_p + 0x90 <= at_p, "type-8 slot overlaps template");
   std::array<uint8_t, 0x1C> keep;
   std::memcpy(keep.data(), blob.data() + at_p + 4, 0x1C);
   std::fill(blob.begin() + at_p + 0x20, blob.begin() + at_p + size, uint8_t{0});
@@ -570,6 +571,10 @@ void Unstick(Blob& blob, int64_t C, const core::PyDict<int64_t, Vec3>& bones, co
   const int64_t gd = C + static_cast<int64_t>(rd.U32(C + 0x24));
   const int64_t no = static_cast<int64_t>(rd.U32(gd + 0x20));
   const int64_t nn = static_cast<int64_t>(rd.U32(gd + 0x24));
+  const int64_t node_base = gd + no;
+  Assert(node_base >= 0 && static_cast<uint64_t>(node_base) <= blob.size() &&
+             static_cast<uint64_t>(nn) <= (blob.size() - static_cast<uint64_t>(node_base)) / 48u,
+         "r5 unstick: node table exceeds chunk");
   std::vector<Vec3> N;
   N.reserve(static_cast<size_t>(nn));
   for (int64_t k = 0; k < nn; ++k) N.push_back(Add(F3(blob, gd + no + 48 * k), bind_own));
@@ -765,6 +770,10 @@ std::vector<uint8_t> RelaxFree(const std::vector<uint8_t>& chunk) {
     const int64_t gd = C + static_cast<int64_t>(Rd(out).U32(C + 0x24));
     const int64_t no = static_cast<int64_t>(Rd(out).U32(gd + 0x20));
     const int64_t nn = static_cast<int64_t>(Rd(out).U32(gd + 0x24));
+    const int64_t node_base = gd + no;
+    Assert(node_base >= 0 && static_cast<uint64_t>(node_base) <= out.size() &&
+               static_cast<uint64_t>(nn) <= (out.size() - static_cast<uint64_t>(node_base)) / 48u,
+           "r5 relax: node table exceeds chunk");
     std::vector<Vec3> N;
     N.reserve(static_cast<size_t>(nn));
     for (int64_t k = 0; k < nn; ++k) N.push_back(F3(out, gd + no + 48 * k));

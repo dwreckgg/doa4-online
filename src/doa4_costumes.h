@@ -111,8 +111,10 @@ std::optional<FileLoc> FileLocation(const GuestBytes& guest, uint32_t file);
 // to the heap; after Apply her records have moved too and a second check of her suits would see other records). Empty when it
 // fits, else why not. Its body files must be character archive files or an extra swimsuit's pair (doa4_suits_extra.h), which
 // needs no row in any file table and an appended record. A named head part must be a pair one of her own records already
-// uses, and both part files must be character archive files.
-std::string CheckSuit(const GuestBytes& guest, const suits::Suit& suit);
+// uses, and both part files must be character archive files. When `kasumi_split_override` is true and the suit is Kasumi's
+// with a split budget, her body .tpr budget is treated as at least kKasumiSplit.tpr without writing guest memory (used by
+// suits::LoadImport so vanilla mode computes the same suits_checksum_ as a normal lobby while leaving kSplitTable[5] retail).
+std::string CheckSuit(const GuestBytes& guest, const suits::Suit& suit, bool kasumi_split_override = false);
 
 // The suits of `suits` that pass CheckSuit, in order: what a session puts in the tables from the picks. It reads only the
 // tables, which are equal on both PCs of a session, so both keep the same ones. `refused` (may be null): "<label>: <why>".

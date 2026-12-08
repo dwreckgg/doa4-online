@@ -1,4 +1,5 @@
-// Suit converter (X041 Stage 1): K1 skirt fit (skirt_fit.py port, Task 4). Stub until Task 4. Pure C++.
+// Suit converter (X041 Stage 1): K1 skirt fit (skirt_fit.py port, Task 4) — widens skirt leg colliders and shrinks
+// hip-joint spheres on generated/authored skirt cloth chunks. Pure C++.
 
 #pragma once
 

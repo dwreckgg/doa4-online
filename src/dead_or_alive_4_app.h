@@ -3241,7 +3241,8 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       doa4::costumes::WriteKasumiSplit(guest_);
     }
     if (!session || suit_state != SuitSession::kNone) {
-      suits_status_ = doa4::suits::LoadImport(UserData() / "doax2_suits", game_root, guest_);
+      suits_status_ = doa4::suits::LoadImport(UserData() / "doax2_suits", game_root, guest_,
+                                              /*kasumi_split_override=*/true);
     }
     if (session) suits_status_.suits = doa4::suits::SessionFiles(suits_status_);
     // The costume library (costume limit plan Task 10): a LOBBY process takes it from here; a match process (an online

@@ -80,9 +80,10 @@ struct ImportStatus {
 };
 
 // An extra suit (its body pair passes extra::IsExtraPair) has no slot in the game's archives: for it no archive is opened and
-// no file table row is read, only its files' sizes and SHA-1s are checked.
+// no file table row is read, only its files' sizes and SHA-1s are checked. `kasumi_split_override` is forwarded to
+// costumes::CheckSuit so vanilla lobbies accept Kasumi suits up to kKasumiSplit.tpr without writing guest memory.
 ImportStatus LoadImport(const std::filesystem::path& folder, const std::filesystem::path& game_root,
-                        const GuestBytes& guest);
+                        const GuestBytes& guest, bool kasumi_split_override = false);
 
 // The combined archives the loaded suits need, by archive name, over the game folder's archives.
 // An empty map and *error when one cannot be built (nothing partial); `error` must not be null.

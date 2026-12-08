@@ -3920,10 +3920,10 @@ static void TestSlimRefusalConvert() {
     stripped.push_back(g);
   }
   const auto new_map = slim::MapBytes(stripped);
-  CKF(removed == 1 && old_end > *t2_off && new_map.size() <= old_end - *t2_off,
-      "stripped %d group-0x02 entry; new map %zu <= old %llu", removed, new_map.size(),
-      (unsigned long long)(old_end - *t2_off));
-  if (removed != 1 || new_map.size() > old_end - *t2_off) return;
+  const size_t old_len = old_end > *t2_off ? size_t(old_end - *t2_off) : 0u;
+  CKF(removed == 1 && old_end > *t2_off && new_map.size() <= old_len,
+      "stripped %d group-0x02 entry; new map %zu <= old %zu", removed, new_map.size(), old_len);
+  if (removed != 1 || old_end <= *t2_off || new_map.size() > old_len) return;
   std::copy(new_map.begin(), new_map.end(), bad_ref.begin() + *t2_off);
   std::fill(bad_ref.begin() + *t2_off + new_map.size(), bad_ref.begin() + old_end, uint8_t{0});
 

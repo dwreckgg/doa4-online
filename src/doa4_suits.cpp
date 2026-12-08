@@ -97,7 +97,7 @@ void ImportStatus::Fail(const std::string& why) {
 }
 
 ImportStatus LoadImport(const std::filesystem::path& folder, const std::filesystem::path& game_root,
-                        const GuestBytes& guest) {
+                        const GuestBytes& guest, bool kasumi_split_override) {
   ImportStatus status;
   status.path = folder;
   std::error_code ec;
@@ -136,7 +136,7 @@ ImportStatus LoadImport(const std::filesystem::path& folder, const std::filesyst
   };
 
   for (const Suit& s : parsed.manifest->suits) {
-    std::string why = costumes::CheckSuit(guest, s);
+    std::string why = costumes::CheckSuit(guest, s, kasumi_split_override);
     // An extra suit's files are no entries of the game's archives: no slot to check.
     const bool extra_suit = extra::IsExtraPair(s.body_tpr, s.body_cat);
     for (uint32_t file : {uint32_t(s.body_tpr), uint32_t(s.body_cat)}) {

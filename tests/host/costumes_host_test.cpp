@@ -2637,6 +2637,31 @@ static void TestWriteKasumiSplit() {
         refused.at("k/over") == "head part tpr kasDA.tpr is 0x900001 bytes, over the room left 0x900000");
 }
 
+// check_suit_kasumi_split_override (X041 final review fix): CheckSuit(..., /*kasumi_split_override=*/true) on an
+// untouched retail FakeGuest (kSplitTable[5] == 0xA00000) accepts 0xA31000 and 0xB00000, rejects 0xB00001, and leaves
+// guest memory untouched (g.written.empty()); kasumi_split_override == false still rejects 0xA31000, and other
+// characters' split budgets are unchanged.
+static void TestCheckSuitKasumiSplitOverride() {
+  std::printf("group: check_suit_kasumi_split_override\n");
+  FakeGuest g;
+  CHECK(g.Be32(kSplitTable + 8 * kKasumiCharacter) == 0xA00000u);  // precondition: retail Kasumi split
+  const Suit s_a31 = WithSizes(MakeSuit(5, -1, 1640, 1641, 509, 510, "vks_sp_d"), 0xA31000, 0x200000);
+  const Suit s_b0 = WithSizes(MakeSuit(5, -1, 1640, 1641, 509, 510, "ks_b0"), 0xB00000, 0x200000);
+  const Suit s_b1 = WithSizes(MakeSuit(5, -1, 1640, 1641, 509, 510, "ks_b1"), 0xB00001, 0x200000);
+  const Suit ay_over = WithSizes(MakeSuit(13, -1, 275, 276, 543, 544, "ay_over"), 0xA31000, 0x100000);
+  // Default / override=false: retail 0xA00000 rejects 0xA31000.
+  CHECK(CheckSuit(g.guest, s_a31) == "the model file is 0xA31000 bytes, over her budget of 0xA00000");
+  CHECK(CheckSuit(g.guest, s_a31, false) == "the model file is 0xA31000 bytes, over her budget of 0xA00000");
+  // override=true: accepts 0xA31000 and 0xB00000, rejects 0xB00001, leaves guest untouched.
+  CHECK(CheckSuit(g.guest, s_a31, true).empty());
+  CHECK(CheckSuit(g.guest, s_b0, true).empty());
+  CHECK(CheckSuit(g.guest, s_b1, true) == "the model file is 0xB00001 bytes, over her budget of 0xB00000");
+  // Non-Kasumi character keeps her own retail split (Ayane: 0x900000) even with override=true.
+  CHECK(CheckSuit(g.guest, ay_over, true) == "the model file is 0xA31000 bytes, over her budget of 0x900000");
+  CHECK(g.written.empty());
+  CHECK(g.Be32(kSplitTable + 8 * kKasumiCharacter) == 0xA00000u);
+}
+
 // retail_leon_unaffected: the table's bytes for every character but 8 are equal before and after the Leon write; 8's are
 // {0, 0} before (retail Leon has no part, so his records take the whole budget at :160-167 of the loader either way).
 static void TestRetailLeonUnaffected() {
@@ -2949,6 +2974,7 @@ int main() {
     TestLeonSplitNotWrittenWithoutLibrary();
     TestRetailLeonUnaffected();
     TestWriteKasumiSplit();
+    TestCheckSuitKasumiSplitOverride();
     TestApplyExcept();
     TestLimitDropsDoa2uFirst();
     TestYieldingNoneSameAsBefore();
