@@ -475,7 +475,7 @@ void Walk(std::span<const uint8_t> d, int64_t mc) {
 
 // ------------------------------------------------------------------ build (lines 147-417)
 std::vector<uint8_t> Build(const Spec& spec, const std::vector<tpr::ObjGeo>& geos, const core::PyDict<int64_t, Vec3>& bind4,
-                           std::span<const uint8_t> donor, std::span<const uint8_t> bend) {
+                           std::span<const uint8_t> donor, std::span<const uint8_t> bend, bool soft_hem) {
   core::Part* p = spec.part;
   const int64_t oid = spec.oid, k = spec.k;
   const Vec3& own = bind4.At(oid);
@@ -758,7 +758,7 @@ std::vector<uint8_t> Build(const Spec& spec, const std::vector<tpr::ObjGeo>& geo
       if (!any_pin) rings.push_back(std::move(s));
     }
   }
-  const bool soft = SoftHem(spec.design);
+  const bool soft = soft_hem || SoftHem(spec.design);
   if (soft) rings.clear();
 
   // ---------------- bytes (lines 275-417)

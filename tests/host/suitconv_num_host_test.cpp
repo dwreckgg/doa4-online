@@ -743,6 +743,52 @@ static void FusedDot() {
               m);
 }
 
+// X041 Task 4: num::NpDegrees pins from Interpreter E (CPython 3.12.1 + numpy 1.26.3, np.degrees(x) = x * (180.0 / NPY_PI)).
+// Rows: {input_bits, want_bits, alt_bits} where alt = (x * 180.0) / pi; five rows differ in the last bit.
+static void NpDegreesPins() {
+  static constexpr uint64_t kRows[][3] = {
+      {0x0000000000000000ull, 0x0000000000000000ull, 0x0000000000000000ull},  // +0.0
+      {0x8000000000000000ull, 0x8000000000000000ull, 0x8000000000000000ull},  // -0.0
+      {0x3ff0000000000000ull, 0x404ca5dc1a63c1f8ull, 0x404ca5dc1a63c1f8ull},  // 1.0
+      {0xbff0000000000000ull, 0xc04ca5dc1a63c1f8ull, 0xc04ca5dc1a63c1f8ull},  // -1.0
+      {0x400921fb54442d18ull, 0x4066800000000000ull, 0x4066800000000000ull},  // pi
+      {0xc00921fb54442d18ull, 0xc066800000000000ull, 0xc066800000000000ull},  // -pi
+      {0x3ff921fb54442d18ull, 0x4056800000000000ull, 0x4056800000000000ull},  // pi/2
+      {0xbff921fb54442d18ull, 0xc056800000000000ull, 0xc056800000000000ull},  // -pi/2
+      {0x3fb999999999999aull, 0x4016eb167b830194ull, 0x4016eb167b830193ull},  // 0.1 (differs from (x*180)/pi)
+      {0xbfb999999999999aull, 0xc016eb167b830194ull, 0xc016eb167b830193ull},  // -0.1 (differs)
+      {0x3fc999999999999aull, 0x4026eb167b830194ull, 0x4026eb167b830193ull},  // 0.2 (differs)
+      {0x3fd3333333333333ull, 0x40313050dca2412eull, 0x40313050dca2412eull},  // 0.3
+      {0x3fe0000000000000ull, 0x403ca5dc1a63c1f8ull, 0x403ca5dc1a63c1f8ull},  // 0.5
+      {0x3fe6666666666666ull, 0x40440db3ac12a160ull, 0x40440db3ac12a160ull},  // 0.7
+      {0x3ff3c0ca428c59fbull, 0x4051af12eadab474ull, 0x4051af12eadab474ull},  // 1.2345678901234567
+      {0xc002c3f34cbdc1e9ull, 0xc060ccb8544c215bull, 0xc060ccb8544c215bull},  // -2.345678901234568
+      {0x3ddb7cdfd9d7bdbbull, 0x3e389bbcd20626edull, 0x3e389bbcd20626ecull},  // 1e-10 (differs)
+      {0xbddb7cdfd9d7bdbbull, 0xbe389bbcd20626edull, 0xbe389bbcd20626ecull},  // -1e-10 (differs)
+      {0x4008000000000000ull, 0x40657c6513cad17aull, 0x40657c6513cad17aull},  // 3.0
+      {0x7ff0000000000000ull, 0x7ff0000000000000ull, 0x7ff0000000000000ull},  // +inf
+      {0xfff0000000000000ull, 0xfff0000000000000ull, 0xfff0000000000000ull},  // -inf
+  };
+  int diff_from_alt = 0;
+  for (size_t i = 0; i < std::size(kRows); ++i) {
+    const double x = D(kRows[i][0]);
+    const uint64_t want = kRows[i][1], alt = kRows[i][2];
+    Pin("NpDegrees", i, [&] {
+      const uint64_t got = B(NpDegrees(x));
+      Check(got == want, "NpDegrees pin %zu (0x%016llx): got 0x%016llx, want 0x%016llx", i, U(kRows[i][0]), U(got), U(want));
+      if (alt != want) {
+        ++diff_from_alt;
+        Check(got != alt, "NpDegrees pin %zu: matched (x*180)/pi 0x%016llx instead of x*(180/pi)", i, U(alt));
+      }
+    });
+  }
+  Pin("NpDegrees NaN", 99, [&] {
+    Check(std::isnan(NpDegrees(std::numeric_limits<double>::quiet_NaN())), "NpDegrees(NaN) is NaN");
+  });
+  Check(diff_from_alt >= 5, "NpDegrees: %d pins distinguish x*(180/pi) from (x*180)/pi", diff_from_alt);
+  std::printf("np_degrees: %zu finite/inf pins (%d differ from (x*180)/pi) + NaN\n", std::size(kRows), diff_from_alt);
+}
+
 template <typename F>
 static void Group(const char* name, F&& f) {
   const int c0 = g_checks, f0 = g_failures;
@@ -773,6 +819,10 @@ int main() {
   Group("x040_interp", X040Interp);
   Group("x040_arange", X040Arange);
   Group("x040_round_decimals", X040RoundDecimals);
+  {
+    FpEnvGuard guard;
+    Group("np_degrees", NpDegreesPins);
+  }
   std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
   return g_failures ? 1 : 0;
 }

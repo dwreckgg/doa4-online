@@ -24,6 +24,7 @@
 #include "doa4_suitconv_inputs.h"
 #include "doa4_suitconv_neck.h"
 #include "doa4_suitconv_num.h"
+#include "doa4_suitconv_skirt.h"
 #include "doa4_suitconv_slim.h"
 #include "doa4_suitconv_waist.h"
 #include "doa4_suitconv_wrist.h"
@@ -565,37 +566,60 @@ void RunConvert(Job& job) {
   }
   if (gen_spec) {  // line 1521: cloth_blob = cloth_gen.build(gen_spec, geos, bind4, strip_tris, report)
     stage("gen_cloth");
+    const bool soft_hem = job.level >= Level::kX041 && FixFor(sr).soft_hem;
     cloth = gencloth::Build(*gen_spec, enc.geos, bo.bind4, Need(in.gen_donor_cat, "generated cloth donor (DOAX2 werone 283)"),
-                            Need(in.gen_bend_cat, "bend limit donor (DOA4 chrthree 91)"));
+                            Need(in.gen_bend_cat, "bend limit donor (DOA4 chrthree 91)"), soft_hem);
     if (tr.on()) {
       tr.B("gen_cloth", *cloth);
       tr.Geos(enc.geos, nullptr);
     }
   }
-  if (m1 && (sr.fit_leg_colliders || sr.unstick_cloth) && cloth && !cloth->empty()) {  // lines 1522-1528
-    step("fit_inputs");
-    // cloth_owner = cloth_specs[0][3] if cloth_specs else gen_spec['oid']
-    const int64_t cloth_owner = !cloth_specs.empty() ? cloth_specs.at(0).owner : gen_spec->oid;
+  struct ClothFitInputs {
     c::PyDict<int64_t, c::Vec3> bones;
-    for (int64_t n = 0; n < 15; ++n)
-      if (const int64_t* id = chan2id.Find(0x9000 + n)) bones.Set(n, bo.bind4.At(*id));
-    auto limb = [&](int64_t oid) {
-      std::vector<c::Vec3> pts;
-      for (size_t i = 0; i < bo.objects.size(); ++i) {
-        const auto& ob = bo.objects[i];
-        if (!ob || !(static_cast<int64_t>(i) == oid || std::find(ob->pal.begin(), ob->pal.end(), oid) != ob->pal.end()))
-          continue;
-        for (const c::Part* p : ob->ps)
-          for (const c::Vert& v : p->verts) pts.push_back(v.pos);
-      }
-      return pts;
-    };
+    c::Vec3 own{};
     std::map<int64_t, std::vector<c::Vec3>> legs;
-    for (int64_t b : {6, 12}) legs[b] = limb(chan2id.At(0x9000 + b));
-    const std::vector<c::Vec3> hips = limb(chan2id.At(0x9002));
-    const c::Vec3 own = bo.bind4.At(cloth_owner);
+    std::vector<c::Vec3> hips;
+  };
+  std::optional<ClothFitInputs> fit_inputs;
+  auto ensure_fit_inputs = [&]() -> const ClothFitInputs& {
+    if (!fit_inputs) {
+      step("fit_inputs");
+      ClothFitInputs fi;
+      // cloth_owner = cloth_specs[0][3] if cloth_specs else gen_spec['oid']
+      const int64_t cloth_owner = !cloth_specs.empty() ? cloth_specs.at(0).owner : gen_spec->oid;
+      for (int64_t n = 0; n < 15; ++n)
+        if (const int64_t* id = chan2id.Find(0x9000 + n)) fi.bones.Set(n, bo.bind4.At(*id));
+      auto limb = [&](int64_t oid) {
+        std::vector<c::Vec3> pts;
+        for (size_t i = 0; i < bo.objects.size(); ++i) {
+          const auto& ob = bo.objects[i];
+          if (!ob || !(static_cast<int64_t>(i) == oid || std::find(ob->pal.begin(), ob->pal.end(), oid) != ob->pal.end()))
+            continue;
+          for (const c::Part* p : ob->ps)
+            for (const c::Vert& v : p->verts) pts.push_back(v.pos);
+        }
+        return pts;
+      };
+      for (int64_t b : {6, 12}) fi.legs[b] = limb(chan2id.At(0x9000 + b));
+      fi.hips = limb(chan2id.At(0x9002));
+      fi.own = bo.bind4.At(cloth_owner);
+      fit_inputs = std::move(fi);
+    }
+    return *fit_inputs;
+  };
+  const bool skirt_k1 = job.level >= Level::kX041 && FixFor(sr).skirt_k1;
+  if (skirt_k1 && cloth && !cloth->empty()) {  // X041 Task 4, rule K1 (before start-outside; untraced at kM1/kX040)
+    const ClothFitInputs& fi = ensure_fit_inputs();
+    step("skirt_k1");
+    cloth = skirt::FitChunk(*cloth, fi.bones, fi.own, fi.legs, fi.hips);
+    tr.B("skirt_k1", *cloth);
+  }
+  const bool unstick_cloth = sr.unstick_cloth || skirt_k1;
+  if (m1 && (sr.fit_leg_colliders || unstick_cloth) && cloth && !cloth->empty()) {  // lines 1522-1528
+    const ClothFitInputs& fi = ensure_fit_inputs();
     stage("fit");
-    cloth = cloth::FitClothChunk(*cloth, bones, own, legs, hips, sr.unstick_cloth, sr.fit_leg_colliders, sr.back_margin);
+    cloth = cloth::FitClothChunk(*cloth, fi.bones, fi.own, fi.legs, fi.hips, unstick_cloth, sr.fit_leg_colliders,
+                                 sr.back_margin);
     tr.B("fit", *cloth);
   }
   std::vector<bust::PinRow> pin_table;  // line 1529: pin_rows(...) when the cloth is on the chest object

@@ -3945,6 +3945,63 @@ static void TestSlimRefusalConvert() {
               fb.what.c_str());
 }
 
+// X041 Task 4: vks_on_o c0 at Level::kX041 with K1 + soft-hem 0.05 + unstick + T1 + slim (before Task 5 B2/B3)
+// matches DOA4_SUITCONV_ORACLE041_DIR/pre_b2/vks_on_o_0.{tpr,cat} byte for byte.
+static void TestOracle041K1PreB2() {
+  const char* group = "oracle041_k1_pre_b2";
+  OracleEnv env;
+  if (!DiscGameEnvOrSkip(group, &env)) return;
+  const char* o41 = Env("DOA4_SUITCONV_ORACLE041_DIR");
+  if (!o41) return SkipGroup(group, "DOA4_SUITCONV_ORACLE041_DIR");
+  const SuitRecipe* sr = OneSuitOrSkip(group, "vks_on_o");
+  if (!sr) return;
+  Group(group);
+  InputSet* set = OpenSet(env);
+  if (!set) return;
+  const GirlRecipe* girl = FindGirl(sr->girl);
+  CKF(girl != nullptr, "vks_on_o: no girl");
+  if (!girl) return;
+  const SuitInputs in = ReadSuitInputs(*set, *sr, *girl);
+  ConvertFailure f;
+  const auto x = ConvertSuit(*sr, *girl, in, Level::kX041, nullptr, nullptr, &f);
+  CKF(x.has_value(), "vks_on_o: kX041 converted (%s: %s)", f.stage.c_str(), f.what.c_str());
+  if (!x) return;
+  static constexpr size_t kWantTprSize = 9248768u;
+  static constexpr size_t kWantCatSize = 1049104u;
+  static constexpr const char* kWantTprSha1 = "6a77fd01acb06eaba07348458108f361eca0ebb1";
+  static constexpr const char* kWantCatSha1 = "2488bbf07d6c7c830254be909bef77810c78ed8c";
+  const fs::path pre_b2 = fs::path(o41) / "pre_b2";
+  const auto want_tpr = ReadFile(pre_b2 / "vks_on_o_0.tpr");
+  const auto want_cat = ReadFile(pre_b2 / "vks_on_o_0.cat");
+  CKF(want_tpr.has_value() && want_tpr->size() == kWantTprSize && Sha1Of(*want_tpr) == kWantTprSha1,
+      "pre_b2/vks_on_o_0.tpr on disk: present %d size %zu sha1 %s", int(want_tpr.has_value()),
+      want_tpr ? want_tpr->size() : size_t(0), want_tpr ? Sha1Of(*want_tpr).c_str() : "-");
+  CKF(want_cat.has_value() && want_cat->size() == kWantCatSize && Sha1Of(*want_cat) == kWantCatSha1,
+      "pre_b2/vks_on_o_0.cat on disk: present %d size %zu sha1 %s", int(want_cat.has_value()),
+      want_cat ? want_cat->size() : size_t(0), want_cat ? Sha1Of(*want_cat).c_str() : "-");
+  const std::string got_tpr_sha = Sha1Of(x->tpr), got_cat_sha = Sha1Of(x->cat);
+  const bool tpr_ok = x->tpr.size() == kWantTprSize && got_tpr_sha == kWantTprSha1 && want_tpr && x->tpr == *want_tpr;
+  const bool cat_ok = x->cat.size() == kWantCatSize && got_cat_sha == kWantCatSha1 && want_cat && x->cat == *want_cat;
+  CKF(tpr_ok, "vks_on_o_0.tpr: got %zu B (%s), want %zu B (%s)", x->tpr.size(), got_tpr_sha.c_str(), kWantTprSize,
+      kWantTprSha1);
+  CKF(cat_ok, "vks_on_o_0.cat: got %zu B (%s), want %zu B (%s)", x->cat.size(), got_cat_sha.c_str(), kWantCatSize,
+      kWantCatSha1);
+  if (!tpr_ok && want_tpr) {
+    size_t d = 0;
+    while (d < x->tpr.size() && d < want_tpr->size() && x->tpr[d] == (*want_tpr)[d]) ++d;
+    std::printf("  first .tpr diff at 0x%zx (%s)\n", d, WhereInTpr(x->tpr, d).c_str());
+  }
+  if (!cat_ok && want_cat) {
+    size_t d = 0;
+    while (d < x->cat.size() && d < want_cat->size() && x->cat[d] == (*want_cat)[d]) ++d;
+    std::printf("  first .cat diff at 0x%zx (%s)\n", d, WhereInCat(x->cat, d).c_str());
+  }
+  CKF(x->tpr.size() <= girl->budget_tpr && x->cat.size() <= girl->budget_cat,
+      "vks_on_o_0 budgets: (%zu, %zu) <= (0x%x, 0x%x)", x->tpr.size(), x->cat.size(), girl->budget_tpr, girl->budget_cat);
+  std::printf("oracle041_k1_pre_b2: .tpr %zu B (%s) %s, .cat %zu B (%s) %s\n", x->tpr.size(), got_tpr_sha.c_str(),
+              tpr_ok ? "equal" : "DIFF", x->cat.size(), got_cat_sha.c_str(), cat_ok ? "equal" : "DIFF");
+}
+
 // suitconv_fixes_host_test.cpp (linked into this exe): the 0.4.0 fixes' groups, counted into this summary line.
 void RunFixesGroups(int* checks, int* failures);
 
@@ -4005,6 +4062,7 @@ int main() {
   RunGroup(TestHairRefusalConvert, "hair_refusal_convert");
   RunGroup(TestE1GateByTable, "e1_gate_by_table");
   RunGroup(TestOracle041Slim, "oracle041_slim");
+  RunGroup(TestOracle041K1PreB2, "oracle041_k1_pre_b2");
   RunGroup(TestSlimRefusalConvert, "slim_refusal_convert");
   RunGroup(TestArgsortIsWhatMatters, "argsort_is_what_matters");
   RunGroup(TestTraceM1, "trace_m1");

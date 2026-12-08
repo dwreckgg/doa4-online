@@ -1291,8 +1291,15 @@ double NpRoundDecimals(double x, int decimals) {
   return decimals >= 0 ? rint(x * f) / f : rint(x / f) * f;
 }
 
-// X041 Stage 1 stubs (replaced in Tasks 4, 5, 6).
-double NpDegrees(double /*x*/) { throw ConvertError("not yet implemented"); }
+// X041 Task 4: numpy/core/src/npymath/npy_math_internal.h.src npy_rad2deg: RAD2DEG = 180.0 / NPY_PI, x * RAD2DEG.
+double NpDegrees(double x) {
+  constexpr double kNpyPi = 3.141592653589793238462643383279502884;  // NPY_PI
+  constexpr double kRad2Deg = 180.0 / kNpyPi;
+  static_assert(std::bit_cast<uint64_t>(kRad2Deg) == 0x404ca5dc1a63c1f8ull);
+  return x * kRad2Deg;
+}
+
+// X041 Stage 1 stubs (replaced in Tasks 5, 6).
 int64_t PyTuple3Hash(int64_t /*a*/, int64_t /*b*/, int64_t /*c*/) { throw ConvertError("not yet implemented"); }
 std::vector<std::array<int64_t, 3>> PySetOrderTuple3(std::span<const std::array<int64_t, 3>> /*keys*/) {
   throw ConvertError("not yet implemented");
