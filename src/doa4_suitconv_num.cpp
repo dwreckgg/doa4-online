@@ -1299,11 +1299,101 @@ double NpDegrees(double x) {
   return x * kRad2Deg;
 }
 
-// X041 Stage 1 stubs (replaced in Tasks 5, 6).
-int64_t PyTuple3Hash(int64_t /*a*/, int64_t /*b*/, int64_t /*c*/) { throw ConvertError("not yet implemented"); }
-std::vector<std::array<int64_t, 3>> PySetOrderTuple3(std::span<const std::array<int64_t, 3>> /*keys*/) {
-  throw ConvertError("not yet implemented");
+// X041 Task 5: CPython v3.12.1 Objects/tupleobject.c:tuplehash (64-bit xxHash64) for a 3-tuple of ints with
+// |v| < 2^61 - 1 (hash(v) = v except -1 -> -2).
+int64_t PyTuple3Hash(int64_t a, int64_t b, int64_t c) {
+  constexpr uint64_t kP1 = 11400714785074694791ull;
+  constexpr uint64_t kP2 = 14029467366897019727ull;
+  constexpr uint64_t kP5 = 2870177450012600261ull;
+  uint64_t acc = kP5;
+  const int64_t vals[3] = {a, b, c};
+  for (int64_t v : vals) {
+    const uint64_t lane = static_cast<uint64_t>(v == -1 ? -2 : v);
+    acc += lane * kP2;
+    acc = (acc << 31) | (acc >> 33);
+    acc *= kP1;
+  }
+  acc += 3ull ^ (kP5 ^ 3527539ull);
+  if (acc == static_cast<uint64_t>(-1)) return 1546275796ll;
+  return static_cast<int64_t>(acc);
 }
+
+// X041 Task 5: CPython v3.12.1 Objects/setobject.c insertion, resize, and slot-order iteration for a set of
+// 3-int tuples (LINEAR_PROBES 9, PERTURB_SHIFT 5, fill * 5 >= mask * 3 -> used > 50000 ? used * 2 : used * 4).
+std::vector<std::array<int64_t, 3>> PySetOrderTuple3(std::span<const std::array<int64_t, 3>> keys) {
+  using Key3 = std::array<int64_t, 3>;
+  struct Slot {
+    bool used = false;
+    Key3 key{};
+    int64_t hash = 0;
+  };
+  std::vector<Slot> table(8);
+  size_t mask = 7, fill = 0;
+  auto insert_clean = [](std::vector<Slot>& t, size_t m, const Key3& key, int64_t hash) {
+    uint64_t perturb = static_cast<uint64_t>(hash);
+    size_t i = static_cast<size_t>(static_cast<uint64_t>(hash) & m);
+    for (;;) {
+      if (!t[i].used) {
+        t[i] = Slot{true, key, hash};
+        return;
+      }
+      if (i + 9 <= m)
+        for (size_t j = 1; j <= 9; ++j)
+          if (!t[i + j].used) {
+            t[i + j] = Slot{true, key, hash};
+            return;
+          }
+      perturb >>= 5;
+      i = static_cast<size_t>((i * 5 + 1 + perturb) & m);
+    }
+  };
+  for (const Key3& key : keys) {
+    const int64_t hash = PyTuple3Hash(key[0], key[1], key[2]);
+    uint64_t perturb = static_cast<uint64_t>(hash);
+    size_t i = static_cast<size_t>(static_cast<uint64_t>(hash) & mask);
+    bool present = false;
+    size_t slot = 0;
+    for (bool done = false; !done;) {
+      const size_t probes = (i + 9 <= mask) ? 9 : 0;
+      for (size_t j = 0; j <= probes; ++j) {
+        const Slot& e = table[i + j];
+        if (!e.used) {
+          slot = i + j;
+          done = true;
+          break;
+        }
+        if (e.hash == hash && e.key == key) {
+          present = true;
+          done = true;
+          break;
+        }
+      }
+      if (done) break;
+      perturb >>= 5;
+      i = static_cast<size_t>((i * 5 + 1 + perturb) & mask);
+    }
+    if (present) continue;
+    table[slot] = Slot{true, key, hash};
+    ++fill;
+    if (fill * 5 < mask * 3) continue;
+    const size_t used = fill;  // no deletions: fill == used
+    const size_t minused = used > 50000 ? used * 2 : used * 4;
+    size_t newsize = 8;
+    while (newsize <= minused) newsize <<= 1;
+    std::vector<Slot> nt(newsize);
+    for (const Slot& e : table)
+      if (e.used) insert_clean(nt, newsize - 1, e.key, e.hash);
+    table = std::move(nt);
+    mask = newsize - 1;
+  }
+  std::vector<Key3> order;
+  order.reserve(fill);
+  for (const Slot& e : table)
+    if (e.used) order.push_back(e.key);
+  return order;
+}
+
+// X041 Stage 1 stub (replaced in Task 6).
 std::vector<double> Pcg64Uniform2Pi(uint64_t /*seed*/, size_t /*count*/) { throw ConvertError("not yet implemented"); }
 
 }  // namespace doa4::suitconv::num

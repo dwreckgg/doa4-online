@@ -22,6 +22,7 @@
 
 #include "../../src/doa4_gamefiles.h"
 #include "../../src/doa4_suits_picks.h"
+#include "../../src/doa4_suitconv_bustcover.h"
 #include "../../src/doa4_suitconv_catx.h"
 #include "../../src/doa4_suitconv_chains.h"
 #include "../../src/doa4_suitconv_core.h"
@@ -3521,6 +3522,285 @@ void TestK1SoftHemFlag() {
               c_false.size(), nb_f, double(fall_f), double(bend_f), c_true.size(), nb_t, double(fall_t), double(bend_t));
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// X041 Task 5: B2/B3 bust cover (bust_cover.py port): ClosestOnTri, FollowTop (open-edge blend, clearance, border guard,
+// closed seam near other_pts) and Unflip (synth_mesh pins from oracle_041/census/pins.json, Interpreter E).
+
+void PackTrisIntoPart(core::Part& part, const std::vector<std::array<uint16_t, 3>>& tris) {
+  std::vector<uint16_t> idx;
+  idx.reserve(tris.size() * 4);
+  for (const auto& t : tris) {
+    idx.push_back(t[0]);
+    idx.push_back(t[1]);
+    idx.push_back(t[2]);
+    idx.push_back(0xFFFFu);
+  }
+  part.icount = static_cast<uint32_t>(idx.size());
+  part.ib.clear();
+  part.ib.reserve(idx.size() * 2);
+  for (uint16_t v : idx) {
+    part.ib.push_back(static_cast<uint8_t>(v >> 8));
+    part.ib.push_back(static_cast<uint8_t>(v & 0xFFu));
+  }
+  core::Bytes mesh(0x18, 0);
+  // st = 0 at +0x10, cnt = icount at +0x14 (big-endian u32)
+  mesh[0x14] = static_cast<uint8_t>(part.icount >> 24);
+  mesh[0x15] = static_cast<uint8_t>(part.icount >> 16);
+  mesh[0x16] = static_cast<uint8_t>(part.icount >> 8);
+  mesh[0x17] = static_cast<uint8_t>(part.icount);
+  part.meshes = {std::move(mesh)};
+}
+
+void TestB2ClosestOnTri() {
+  Group("b2_closest_on_tri");
+  const num::FpEnvGuard fp;
+  struct Row {
+    const char* region;
+    core::Vec3 p, a, b, c, q, bc;
+    double dist;
+  };
+  static constexpr core::Vec3 kA{0x1.18d757a9dae66p-3, -0x1.ffa03ecf48a81p-3, 0x1.095b29c82a9a9p-1};
+  static constexpr core::Vec3 kB{0x1.ac4feb7069033p-2, -0x1.8cffcaf6bfd7ap-3, 0x1.913b3150d24cep-2};
+  static constexpr core::Vec3 kC{0x1.c14cc5a49123cp-3, 0x1.e472e7e1cda64p-4, 0x1.ee5262eb8b129p-2};
+  static constexpr Row kRows[] = {
+      {"vertex_A", {0x1.0dd3f8b723966p-5, -0x1.b273b7c36ac6ap-2, 0x1.48554bcda99a6p-1}, kA, kB, kC, kA,
+       {1.0, 0.0, 0.0}, 0x1.e6746bd9577f4p-3},
+      {"vertex_B", {0x1.13c1d517f223cp-1, -0x1.0ad58f8619967p-2, 0x1.21471b1ab7e85p-2}, kA, kB, kC, kB,
+       {0.0, 1.0, 0.0}, 0x1.67e65852f7a36p-3},
+      {"vertex_C", {0x1.b77473b7fa67fp-3, 0x1.4f8b5558e1280p-2, 0x1.2b419398b7cc0p-1}, kA, kB, kC, kC,
+       {0.0, 0.0, 1.0}, 0x1.dce92fb62c88ep-3},
+      {"edge_AB", {0x1.5e01c61b221d8p-2, -0x1.214e93936d5b5p-2, 0x1.e110667197ec6p-2}, kA, kB, kC,
+       {0x1.41cad3e78588cp-2, -0x1.b7693d81bf438p-3, 0x1.c123a1d3d7374p-2},
+       {0x1.7ae147ae147aep-2, 0x1.428f5c28f5c29p-1, 0.0}, 0x1.466d08112d770p-4},
+      {"edge_AC", {0x1.552901fc9b3dap-4, -0x1.3f5d67d4af1bdp-4, 0x1.e8e48b3f6d845p-2}, kA, kB, kC,
+       {0x1.5f9805dad5854p-3, -0x1.860481119ca0ep-4, 0x1.01b6d0d8c2b72p-1},
+       {0x1.28f5c28f5c28fp-1, 0.0, 0x1.ae147ae147ae2p-2}, 0x1.7fd344c0dbd07p-4},
+      {"edge_BC", {0x1.8fd164b9ad986p-2, 0x1.22c8aef1af88ap-5, 0x1.c0bce8dce3599p-2}, kA, kB, kC,
+       {0x1.3a42e69cfaaf4p-2, -0x1.38458fd1288c8p-6, 0x1.c55ca94110d01p-2},
+       {0.0, 0x1.c28f5c28f5c28p-2, 0x1.1eb851eb851ecp-1}, 0x1.9923c97fd56fap-4},
+      {"interior", {0x1.4baeaac2d30fep-2, -0x1.c07eea0bc3ceep-4, 0x1.1c56823725de9p-1}, kA, kB, kC,
+       {0x1.1d68d781e8c9fp-2, -0x1.becb315869233p-4, 0x1.d1fae69899bb8p-2},
+       {0x1.147ae147ae149p-2, 0x1.a3d70a3d70a3bp-2, 0x1.47ae147ae147bp-2}, 0x1.c28f5c28f5c27p-4},
+  };
+  for (const Row& r : kRows) {
+    try {
+      const auto [q, bc] = bustcover::ClosestOnTri(r.p, r.a, r.b, r.c);
+      for (int c = 0; c < 3; ++c) {
+        CKF(std::bit_cast<uint64_t>(q[c]) == std::bit_cast<uint64_t>(r.q[c]), "%s q[%d]: got %a, want %a", r.region, c,
+            q[c], r.q[c]);
+        CKF(std::bit_cast<uint64_t>(bc[c]) == std::bit_cast<uint64_t>(r.bc[c]), "%s bc[%d]: got %a, want %a", r.region,
+            c, bc[c], r.bc[c]);
+      }
+      const double diff[3] = {r.p[0] - q[0], r.p[1] - q[1], r.p[2] - q[2]};
+      const double d = std::sqrt(num::NpDotFused(diff, diff, 3));
+      CKF(std::bit_cast<uint64_t>(d) == std::bit_cast<uint64_t>(r.dist), "%s dist: got %a, want %a", r.region, d, r.dist);
+    } catch (const std::exception& e) {
+      CKF(false, "%s threw: %s", r.region, e.what());
+    }
+  }
+  std::printf("b2_closest_on_tri: 7 Voronoi regions checked bit-exact\n");
+}
+
+void TestB2OpenEdgeBlend() {
+  Group("b2_open_edge_blend");
+  const num::FpEnvGuard fp;
+  core::Model suit;
+  core::PartArena arena;
+
+  // Top triangle in z=0 plane: A=(0,0,0), B=(0.04,0,0), C=(0,0.04,0). Uniform down/up offsets.
+  core::Part* top = arena.New();
+  top->model = &suit;
+  top->verts = {{{0.0, 0.0, 0.0}, {}}, {{0.04, 0.0, 0.0}, {}}, {{0.0, 0.04, 0.0}, {}}};
+  PackTrisIntoPart(*top, {{0, 1, 2}});
+  const core::Vec3 top_dn{0.0, -0.02, 0.004}, top_up{0.0, 0.016, -0.002};
+  top->bust = std::make_pair(std::vector<core::Vec3>(3, top_dn), std::vector<core::Vec3>(3, top_up));
+
+  // Non-bouncing suit piece ("other") sitting along edge AB (y=0) so edge AB is closed (< 0.006),
+  // while edge AC (x=0) has no other_pts within 0.006 and stays an open edge.
+  core::Part* other = arena.New();
+  other->model = &suit;
+  other->verts = {{{0.02, 0.0, 0.0}, {}}, {{0.04, -0.02, 0.0}, {}}, {{0.0, -0.02, 0.0}, {}}};
+  // Keep other's triangles empty so closest point for v1 lands on top's closed seam AB.
+
+  // Skin part with 6 test vertices:
+  // 0: interior under top (d=0.004) -> k=1.0, full top motion + 0.002 clearance push along -z (to z=-0.006)
+  // 1: past closed seam AB (d=0.005 < 0.015, edge AB near other_pts) -> k=1.0, full top motion + 0.002 push along -y
+  // 2: past open edge AC (d=0.005 < blend=0.01) -> a=0.5, k=step(0.5)=0.5, 50/50 blend, NO clearance push
+  // 3: in p.border right under interior (d=0.004) -> untouched (skin motion + original pos)
+  // 4: past open edge AC beyond blend (d=0.012 >= 0.01, < 0.015) -> k=0.0, untouched
+  // 5: beyond reach (d=0.02 >= 0.015) -> untouched
+  core::Part* skin = arena.New();
+  skin->model = nullptr;
+  const std::vector<core::Vec3> skin_pos = {
+      {0.01, 0.01, -0.004},
+      {0.02, -0.005, 0.0},
+      {-0.005, 0.02, 0.0},
+      {0.01, 0.01, -0.004},
+      {-0.012, 0.02, 0.0},
+      {0.01, 0.01, -0.02},
+  };
+  for (const auto& p : skin_pos) skin->verts.push_back({p, {}});
+  const core::Vec3 skin_dn{0.002, -0.006, 0.0}, skin_up{-0.002, 0.004, 0.002};
+  skin->bust = std::make_pair(std::vector<core::Vec3>(skin_pos.size(), skin_dn),
+                              std::vector<core::Vec3>(skin_pos.size(), skin_up));
+  skin->border = std::set<int64_t>{3};
+
+  std::vector<std::optional<core::Object>> objects(2);
+  objects[0] = core::Object{{top, skin}, {}};
+  objects[1] = core::Object{{other}, {}};
+
+  bustcover::FollowTop(objects, 0, suit);
+
+  auto vec_near = [](const core::Vec3& a, const core::Vec3& b, double tol = 1e-12) {
+    return std::fabs(a[0] - b[0]) <= tol && std::fabs(a[1] - b[1]) <= tol && std::fabs(a[2] - b[2]) <= tol;
+  };
+  const auto& dn = skin->bust->first;
+  const auto& up = skin->bust->second;
+
+  // Vertex 0: interior k=1.0 + clearance push along -z
+  CKF(vec_near(dn[0], top_dn) && vec_near(up[0], top_up), "v0 interior motion: dn=(%g,%g,%g)", dn[0][0], dn[0][1], dn[0][2]);
+  CKF(vec_near(skin->verts[0].pos, {0.01, 0.01, -0.006}), "v0 clearance push: pos=(%g,%g,%g)", skin->verts[0].pos[0],
+      skin->verts[0].pos[1], skin->verts[0].pos[2]);
+
+  // Vertex 1: closed seam AB -> k=1.0 + clearance push along -y
+  CKF(vec_near(dn[1], top_dn) && vec_near(up[1], top_up), "v1 closed seam motion: dn=(%g,%g,%g)", dn[1][0], dn[1][1], dn[1][2]);
+  CKF(vec_near(skin->verts[1].pos, {0.02, -0.007, 0.0}), "v1 closed seam clearance: pos=(%g,%g,%g)", skin->verts[1].pos[0],
+      skin->verts[1].pos[1], skin->verts[1].pos[2]);
+
+  // Vertex 2: open edge AC, d=0.005 -> k = step(0.5) = 0.5, no clearance push
+  const core::Vec3 mid_dn{0.5 * top_dn[0] + 0.5 * skin_dn[0], 0.5 * top_dn[1] + 0.5 * skin_dn[1],
+                          0.5 * top_dn[2] + 0.5 * skin_dn[2]};
+  const core::Vec3 mid_up{0.5 * top_up[0] + 0.5 * skin_up[0], 0.5 * top_up[1] + 0.5 * skin_up[1],
+                          0.5 * top_up[2] + 0.5 * skin_up[2]};
+  CKF(vec_near(dn[2], mid_dn) && vec_near(up[2], mid_up), "v2 open-edge blend k=0.5: dn=(%g,%g,%g) want (%g,%g,%g)", dn[2][0],
+      dn[2][1], dn[2][2], mid_dn[0], mid_dn[1], mid_dn[2]);
+  CKF(vec_near(skin->verts[2].pos, skin_pos[2]), "v2 no clearance push: pos=(%g,%g,%g)", skin->verts[2].pos[0],
+      skin->verts[2].pos[1], skin->verts[2].pos[2]);
+
+  // Vertex 3: border guard -> untouched
+  CKF(vec_near(dn[3], skin_dn) && vec_near(up[3], skin_up) && vec_near(skin->verts[3].pos, skin_pos[3]),
+      "v3 border untouched: dn=(%g,%g,%g) pos=(%g,%g,%g)", dn[3][0], dn[3][1], dn[3][2], skin->verts[3].pos[0],
+      skin->verts[3].pos[1], skin->verts[3].pos[2]);
+
+  // Vertex 4: open edge beyond blend (k=0.0) -> untouched
+  CKF(vec_near(dn[4], skin_dn) && vec_near(up[4], skin_up) && vec_near(skin->verts[4].pos, skin_pos[4]),
+      "v4 beyond blend untouched: dn=(%g,%g,%g)", dn[4][0], dn[4][1], dn[4][2]);
+
+  // Vertex 5: beyond reach -> untouched
+  CKF(vec_near(dn[5], skin_dn) && vec_near(up[5], skin_up) && vec_near(skin->verts[5].pos, skin_pos[5]),
+      "v5 beyond reach untouched: dn=(%g,%g,%g)", dn[5][0], dn[5][1], dn[5][2]);
+
+  std::printf("b2_open_edge_blend: interior/closed-seam/open-edge/border/beyond-blend/beyond-reach verified\n");
+}
+
+void TestB3UnflipPins() {
+  Group("b3_unflip_pins");
+  const num::FpEnvGuard fp;
+  core::Model suit;
+  core::PartArena arena;
+
+  static constexpr core::Vec3 kP0[13] = {
+      {-0x1.47ae147ae147bp-7, -0x1.47ae147ae147bp-7, 0.0},
+      {0.0, -0x1.47ae147ae147bp-7, 0.0},
+      {0x1.47ae147ae147bp-7, -0x1.47ae147ae147bp-7, 0.0},
+      {0x1.47ae147ae147bp-6, -0x1.47ae147ae147bp-7, 0.0},
+      {-0x1.47ae147ae147bp-7, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0x1.47ae147ae147bp-7, 0.0, 0.0},
+      {0x1.47ae147ae147bp-6, 0.0, 0.0},
+      {-0x1.47ae147ae147bp-7, 0x1.47ae147ae147bp-7, 0.0},
+      {0.0, 0x1.47ae147ae147bp-7, 0.0},
+      {0x1.47ae147ae147bp-7, 0x1.47ae147ae147bp-7, 0.0},
+      {0x1.47ae147ae147bp-6, 0x1.47ae147ae147bp-7, 0.0},
+      {0x1.a36e2eb1c432dp-14, -0x1.a36e2eb1c432dp-14, 0x1.a36e2eb1c432dp-15},
+  };
+  const std::vector<std::array<uint16_t, 3>> kTris = {
+      {0, 1, 5},   {0, 5, 4},  {1, 2, 6},  {1, 6, 5},  {2, 3, 7},   {2, 7, 6},
+      {4, 5, 9},   {4, 9, 8},  {12, 6, 10}, {12, 10, 9}, {6, 7, 11}, {6, 11, 10},
+  };
+  static constexpr core::Vec3 kDownIn[13] = {
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0x1.0624dd2f1a9fcp-8, -0x1.0624dd2f1a9fcp-6, 0x1.0624dd2f1a9fcp-10},
+      {-0x1.89374bc6a7efap-9, -0x1.eb851eb851eb8p-7, -0x1.0624dd2f1a9fcp-10},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0x1.0624dd2f1a9fcp-8, -0x1.0624dd2f1a9fcp-6, 0x1.0624dd2f1a9fcp-10},
+  };
+  static constexpr core::Vec3 kUpIn[13] = {
+      {0.0, 0x1.0624dd2f1a9fcp-9, -0.0},
+      {0x1.0624dd2f1a9fcp-11, 0x1.0624dd2f1a9fcp-9, -0x1.3a92a30553261p-12},
+      {0x1.0624dd2f1a9fcp-10, 0x1.0624dd2f1a9fcp-9, -0.0},
+      {0.0, 0x1.0624dd2f1a9fcp-9, -0x1.3a92a30553261p-12},
+      {0x1.0624dd2f1a9fcp-11, 0x1.0624dd2f1a9fcp-9, -0.0},
+      {0x1.0624dd2f1a9fcp-10, 0x1.0624dd2f1a9fcp-9, -0x1.3a92a30553261p-12},
+      {0.0, 0x1.0624dd2f1a9fcp-9, -0.0},
+      {0x1.0624dd2f1a9fcp-11, 0x1.0624dd2f1a9fcp-9, -0x1.3a92a30553261p-12},
+      {0x1.0624dd2f1a9fcp-10, 0x1.0624dd2f1a9fcp-9, -0.0},
+      {0.0, 0x1.0624dd2f1a9fcp-9, -0x1.3a92a30553261p-12},
+      {0x1.0624dd2f1a9fcp-11, 0x1.0624dd2f1a9fcp-9, -0.0},
+      {0x1.0624dd2f1a9fcp-10, 0x1.0624dd2f1a9fcp-9, -0x1.3a92a30553261p-12},
+      {0.0, 0x1.0624dd2f1a9fcp-9, -0.0},
+  };
+  static constexpr core::Vec3 kDownWant[13] = {
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0x1.cac083126e979p-10, -0x1.2f1a9fbe76c8bp-7, 0x1.b4e81b4e81b4fp-12},
+      {-0x1.62fc962fc9630p-10, -0x1.0f04c756b2dbdp-7, -0x1.e7e10d6cffc5cp-12},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0},
+      {0x1.cac083126e979p-10, -0x1.2f1a9fbe76c8bp-7, 0x1.b4e81b4e81b4fp-12},
+  };
+
+  core::Part* top = arena.New();
+  top->model = &suit;
+  for (const auto& p : kP0) top->verts.push_back({p, {}});
+  PackTrisIntoPart(*top, kTris);
+  top->border = std::set<int64_t>{0, 1, 2, 3, 4, 7, 8, 9, 10, 11};
+  top->bust = std::make_pair(std::vector<core::Vec3>(std::begin(kDownIn), std::end(kDownIn)),
+                             std::vector<core::Vec3>(std::begin(kUpIn), std::end(kUpIn)));
+
+  // Dummy far-away skin part so FollowTop runs unflip on top without B2 modifying skin.
+  core::Part* skin = arena.New();
+  skin->model = nullptr;
+  skin->verts.push_back({{100.0, 100.0, 100.0}, {}});
+  skin->bust = std::make_pair(std::vector<core::Vec3>{{0.0, 0.0, 0.0}}, std::vector<core::Vec3>{{0.0, 0.0, 0.0}});
+
+  std::vector<std::optional<core::Object>> objects(1);
+  objects[0] = core::Object{{top, skin}, {}};
+
+  bustcover::FollowTop(objects, 0, suit);
+
+  const auto& dn_out = top->bust->first;
+  const auto& up_out = top->bust->second;
+  CK(dn_out.size() == 13 && up_out.size() == 13);
+  int changed = 0;
+  for (size_t i = 0; i < 13; ++i) {
+    if (dn_out[i] != kDownIn[i]) ++changed;
+    for (int c = 0; c < 3; ++c) {
+      CKF(std::bit_cast<uint64_t>(dn_out[i][c]) == std::bit_cast<uint64_t>(kDownWant[i][c]),
+          "b3 down[%zu][%d]: got %a, want %a", i, c, dn_out[i][c], kDownWant[i][c]);
+      CKF(std::bit_cast<uint64_t>(up_out[i][c]) == std::bit_cast<uint64_t>(kUpIn[i][c]),
+          "b3 up[%zu][%d]: got %a, want %a (up pose must be untouched)", i, c, up_out[i][c], kUpIn[i][c]);
+    }
+  }
+  CKF(changed == 3, "b3 unflip changed %d vertices (want 3: welded 5 & 12, plus 6)", changed);
+  CKF(dn_out[5] == dn_out[12], "welded pair 5 & 12 keep identical offset");
+  std::printf("b3_unflip_pins: 13 down + 13 up offsets bit-exact (%d vertices smoothed, up pose untouched)\n", changed);
+}
+
 }  // namespace
 
 // Runs this file's groups; adds their counts to *checks and *failures.
@@ -3571,6 +3851,9 @@ void RunFixesGroups(int* checks, int* failures) {
   TestHairWithSparesSeam();
   TestK1SynthPins();
   TestK1SoftHemFlag();
+  TestB2ClosestOnTri();
+  TestB2OpenEdgeBlend();
+  TestB3UnflipPins();
   std::printf("suitconv_fixes: %d checks, %d failures\n", g_checks, g_failures);
   *checks += g_checks;
   *failures += g_failures;

@@ -14,6 +14,7 @@
 #include <stdexcept>
 
 #include "doa4_suitconv_bust.h"
+#include "doa4_suitconv_bustcover.h"
 #include "doa4_suitconv_catx.h"
 #include "doa4_suitconv_chains.h"
 #include "doa4_suitconv_cloth.h"
@@ -417,6 +418,11 @@ void RunConvert(Job& job) {
       cloth::BandMotion(sp, bo.objects, chest);
       if (tr.on()) tr.State(bo.objects);
     }
+  }
+  if (bust_on && job.level >= Level::kX041 && FixFor(sr).bust_cover) {  // X041 Task 5, rules B2/B3 (convert.py:1725-1727)
+    step("bust_cover");
+    bustcover::FollowTop(bo.objects, chest, suit);
+    if (tr.on()) tr.State(bo.objects);
   }
   if (m1 && sr.sink_hamstrings != 0.0) {  // line 1491
     stage("sink");

@@ -3802,7 +3802,7 @@ static void TestE1GateByTable() {
   std::printf("e1_gate_by_table: own design '%.24s', as vht_cs_f '%.24s'\n", lo.c_str(), la.c_str());
 }
 
-// ---- X041 Task 3: slim reflection/shadow copies on all 58 suits (56/58 byte-equal to oracle_041 before K1/B2/B3/S2F) ----
+// ---- X041 Tasks 3-5: slim + K1/B2/B3 on 57/58 suits (all except vco_sk_c c0 before Task 6 S2F) ----
 static constexpr const char* kOracle041Sums =
     "99ef45086c6f4670dc7805a7bcd3615d1f5ab725";  // oracle_041/SHA1SUMS.txt (117 lines: 116 suit files + manifest.txt)
 
@@ -3826,7 +3826,7 @@ static void TestOracle041Slim() {
   for (const SuitRecipe& s : Suits()) {
     if (!OnlyAllows(s)) continue;
     const std::string stem = Stem(s);
-    if (stem == "vks_on_o_0" || stem == "vco_sk_c_0") continue;
+    if (stem == "vco_sk_c_0") continue;
     const GirlRecipe* girl = FindGirl(s.girl);
     CKF(girl != nullptr, "%s: no girl", stem.c_str());
     if (!girl) continue;
@@ -3867,7 +3867,7 @@ static void TestOracle041Slim() {
   }
   std::printf("%s: %d/%d suits equal oracle_041 (both files each); %d/%d within GirlRecipe budgets\n", group, eq, n,
               budget_ok, n);
-  if (!Env("DOA4_SUITCONV_ONLY")) CK(n == 56 && eq == 56 && budget_ok == 56 && checked_vks_sp_d);
+  if (!Env("DOA4_SUITCONV_ONLY")) CK(n == 57 && eq == 57 && budget_ok == 57 && checked_vks_sp_d);
 }
 
 // X041 Task 3: a slim refusal fails a kX041 suit at stage "slim" with a non-empty reason (prefixed with <design>_<colour>),
@@ -3945,10 +3945,10 @@ static void TestSlimRefusalConvert() {
               fb.what.c_str());
 }
 
-// X041 Task 4: vks_on_o c0 at Level::kX041 with K1 + soft-hem 0.05 + unstick + T1 + slim (before Task 5 B2/B3)
-// matches DOA4_SUITCONV_ORACLE041_DIR/pre_b2/vks_on_o_0.{tpr,cat} byte for byte.
-static void TestOracle041K1PreB2() {
-  const char* group = "oracle041_k1_pre_b2";
+// X041 Task 5: vks_on_o c0 at Level::kX041 with K1 + soft-hem 0.05 + unstick + B2/B3 bust cover + T1 + slim
+// matches DOA4_SUITCONV_ORACLE041_DIR/vks_on_o_0.{tpr,cat} (and approved Kasumi suit fixes test) byte for byte.
+static void TestOracle041Kasumi() {
+  const char* group = "oracle041_kasumi";
   OracleEnv env;
   if (!DiscGameEnvOrSkip(group, &env)) return;
   const char* o41 = Env("DOA4_SUITCONV_ORACLE041_DIR");
@@ -3967,17 +3967,17 @@ static void TestOracle041K1PreB2() {
   CKF(x.has_value(), "vks_on_o: kX041 converted (%s: %s)", f.stage.c_str(), f.what.c_str());
   if (!x) return;
   static constexpr size_t kWantTprSize = 9248768u;
-  static constexpr size_t kWantCatSize = 1049104u;
-  static constexpr const char* kWantTprSha1 = "6a77fd01acb06eaba07348458108f361eca0ebb1";
-  static constexpr const char* kWantCatSha1 = "2488bbf07d6c7c830254be909bef77810c78ed8c";
-  const fs::path pre_b2 = fs::path(o41) / "pre_b2";
-  const auto want_tpr = ReadFile(pre_b2 / "vks_on_o_0.tpr");
-  const auto want_cat = ReadFile(pre_b2 / "vks_on_o_0.cat");
+  static constexpr size_t kWantCatSize = 1041280u;
+  static constexpr const char* kWantTprSha1 = "cbb575d8fa215fc26ede4622f54880e1916ce1c3";
+  static constexpr const char* kWantCatSha1 = "32e8941b2a4d5076ca1c30050fdfcb8ae05fe05d";
+  const fs::path root(o41);
+  const auto want_tpr = ReadFile(root / "vks_on_o_0.tpr");
+  const auto want_cat = ReadFile(root / "vks_on_o_0.cat");
   CKF(want_tpr.has_value() && want_tpr->size() == kWantTprSize && Sha1Of(*want_tpr) == kWantTprSha1,
-      "pre_b2/vks_on_o_0.tpr on disk: present %d size %zu sha1 %s", int(want_tpr.has_value()),
+      "oracle_041/vks_on_o_0.tpr on disk: present %d size %zu sha1 %s", int(want_tpr.has_value()),
       want_tpr ? want_tpr->size() : size_t(0), want_tpr ? Sha1Of(*want_tpr).c_str() : "-");
   CKF(want_cat.has_value() && want_cat->size() == kWantCatSize && Sha1Of(*want_cat) == kWantCatSha1,
-      "pre_b2/vks_on_o_0.cat on disk: present %d size %zu sha1 %s", int(want_cat.has_value()),
+      "oracle_041/vks_on_o_0.cat on disk: present %d size %zu sha1 %s", int(want_cat.has_value()),
       want_cat ? want_cat->size() : size_t(0), want_cat ? Sha1Of(*want_cat).c_str() : "-");
   const std::string got_tpr_sha = Sha1Of(x->tpr), got_cat_sha = Sha1Of(x->cat);
   const bool tpr_ok = x->tpr.size() == kWantTprSize && got_tpr_sha == kWantTprSha1 && want_tpr && x->tpr == *want_tpr;
@@ -3998,7 +3998,7 @@ static void TestOracle041K1PreB2() {
   }
   CKF(x->tpr.size() <= girl->budget_tpr && x->cat.size() <= girl->budget_cat,
       "vks_on_o_0 budgets: (%zu, %zu) <= (0x%x, 0x%x)", x->tpr.size(), x->cat.size(), girl->budget_tpr, girl->budget_cat);
-  std::printf("oracle041_k1_pre_b2: .tpr %zu B (%s) %s, .cat %zu B (%s) %s\n", x->tpr.size(), got_tpr_sha.c_str(),
+  std::printf("oracle041_kasumi: .tpr %zu B (%s) %s, .cat %zu B (%s) %s\n", x->tpr.size(), got_tpr_sha.c_str(),
               tpr_ok ? "equal" : "DIFF", x->cat.size(), got_cat_sha.c_str(), cat_ok ? "equal" : "DIFF");
 }
 
@@ -4062,7 +4062,7 @@ int main() {
   RunGroup(TestHairRefusalConvert, "hair_refusal_convert");
   RunGroup(TestE1GateByTable, "e1_gate_by_table");
   RunGroup(TestOracle041Slim, "oracle041_slim");
-  RunGroup(TestOracle041K1PreB2, "oracle041_k1_pre_b2");
+  RunGroup(TestOracle041Kasumi, "oracle041_kasumi");
   RunGroup(TestSlimRefusalConvert, "slim_refusal_convert");
   RunGroup(TestArgsortIsWhatMatters, "argsort_is_what_matters");
   RunGroup(TestTraceM1, "trace_m1");

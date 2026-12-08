@@ -789,6 +789,93 @@ static void NpDegreesPins() {
   std::printf("np_degrees: %zu finite/inf pins (%d differ from (x*180)/pi) + NaN\n", std::size(kRows), diff_from_alt);
 }
 
+// X041 Task 5: num::PyTuple3Hash and num::PySetOrderTuple3 pins from Interpreter E (CPython 3.12.1,
+// oracle_041/census/pins.json b3_unflip.py312_tuple3_hashes & py312_set_order_tuple3).
+static void PySetOrderTuple3Pins() {
+  using T3 = std::array<int64_t, 3>;
+  struct HashRow {
+    T3 t;
+    int64_t want;
+  };
+  static constexpr HashRow kHashRows[] = {
+      {{0, 0, 0}, 3010437511937009226LL},
+      {{-1, -1, -1}, -6133384102531166807LL},
+      {{1, -1, 0}, 426056430309831993LL},
+      {{-1, 0, 1}, 5003556802939907908LL},
+      {{0, 534, 264}, 3642753102754258215LL},
+      {{20, 534, 264}, 6856490039666095565LL},
+      {{-20, 534, 264}, 7401233276787798461LL},
+      {{123456, -789012, 345678}, 4849146175658886454LL},
+      {{-999, 0, 999}, -1664575267604501021LL},
+      {{42, 42, 42}, -3136601766042112207LL},
+      {{0, 1, 2}, 2187946392326065592LL},
+      {{2, 1, 0}, 9037650559624857480LL},
+  };
+  for (size_t i = 0; i < std::size(kHashRows); ++i) {
+    const auto& r = kHashRows[i];
+    Pin("PyTuple3Hash", i, [&] {
+      const int64_t got = PyTuple3Hash(r.t[0], r.t[1], r.t[2]);
+      Check(got == r.want, "PyTuple3Hash(%lld, %lld, %lld): got %lld, want %lld", (long long)r.t[0], (long long)r.t[1],
+            (long long)r.t[2], (long long)got, (long long)r.want);
+    });
+  }
+
+  struct SetCase {
+    const char* name;
+    std::vector<T3> in;
+    std::vector<T3> want;
+  };
+  const SetCase kSetCases[] = {
+      {"vks_on_o_region_iter0",
+       {{-20, 534, 264}, {-10, 518, 249}, {0, 534, 264},  {0, 534, 264},  {10, 518, 249},  {20, 534, 264},
+        {-20, 534, 264}, {-57, 513, 245}, {-24, 516, 248}, {0, 519, 249}, {0, 534, 264},   {-10, 518, 249},
+        {0, 519, 249},   {10, 518, 249},  {0, 534, 264},  {20, 534, 264}, {10, 518, 249},  {24, 516, 248},
+        {24, 516, 248},  {57, 513, 245},  {20, 534, 264}, {-24, 516, 248}, {-10, 518, 249}, {-20, 534, 264}},
+       {{-57, 513, 245}, {0, 534, 264},  {20, 534, 264},  {-10, 518, 249}, {-24, 516, 248},
+        {24, 516, 248},  {0, 519, 249},  {57, 513, 245},  {10, 518, 249},  {-20, 534, 264}}},
+      {"vks_on_o_nbr_center",
+       {{10, 518, 249},  {0, 519, 249},   {10, 518, 249}, {20, 534, 264}, {-20, 534, 264}, {0, 548, 270},
+        {0, 519, 249},   {-10, 518, 249}, {0, 548, 270},  {18, 548, 270}, {18, 548, 270},  {20, 534, 264},
+        {-10, 518, 249}, {-20, 534, 264}},
+       {{18, 548, 270}, {0, 548, 270}, {20, 534, 264}, {-10, 518, 249}, {0, 519, 249}, {10, 518, 249}, {-20, 534, 264}}},
+      {"vks_on_o_nbr_pos20",
+       {{57, 513, 245}, {24, 516, 248}, {10, 518, 249}, {0, 534, 264},  {10, 518, 249}, {24, 516, 248},
+        {0, 534, 264},  {18, 548, 270}, {57, 513, 245}, {46, 536, 266}, {46, 536, 266}, {18, 548, 270}},
+       {{18, 548, 270}, {0, 534, 264}, {46, 536, 266}, {24, 516, 248}, {57, 513, 245}, {10, 518, 249}}},
+      {"vks_on_o_nbr_neg20",
+       {{-57, 513, 245}, {-24, 516, 248}, {-10, 518, 249}, {-24, 516, 248}, {-46, 536, 266},
+        {-18, 548, 270}, {-18, 548, 270}, {0, 548, 270},   {0, 548, 270},   {0, 534, 264},
+        {-57, 513, 245}, {-46, 536, 266}, {-10, 518, 249}, {0, 534, 264}},
+       {{-46, 536, 266}, {-57, 513, 245}, {0, 534, 264}, {0, 548, 270}, {-24, 516, 248}, {-10, 518, 249}, {-18, 548, 270}}},
+      {"resized_28_tuples",
+       {{-100, -200, -50}, {-83, -169, -37}, {-66, -138, -24}, {-49, -107, -11}, {-32, -76, 2},    {-15, -45, 15},
+        {2, -14, 28},      {19, 17, 41},     {36, 48, 54},     {53, 79, 67},     {70, 110, 80},    {87, 141, 93},
+        {104, 172, 106},   {121, 203, 119},  {138, 234, 132},  {155, 265, 145},  {172, 296, 158},  {189, 327, 171},
+        {206, 358, 184},   {223, 389, 197},  {240, 420, 210},  {257, 451, 223},  {274, 482, 236},  {291, 513, 249},
+        {308, 544, 262},   {-1, -1, -1},     {0, 534, 264},    {20, 534, 264}},
+       {{-83, -169, -37},  {-49, -107, -11}, {189, 327, 171},  {-32, -76, 2},    {87, 141, 93},    {36, 48, 54},
+        {206, 358, 184},   {104, 172, 106},  {274, 482, 236},  {223, 389, 197},  {0, 534, 264},    {-1, -1, -1},
+        {291, 513, 249},   {53, 79, 67},     {121, 203, 119},  {240, 420, 210},  {20, 534, 264},   {138, 234, 132},
+        {308, 544, 262},   {-15, -45, 15},   {257, 451, 223},  {155, 265, 145},  {2, -14, 28},     {172, 296, 158},
+        {-66, -138, -24},  {-100, -200, -50}, {70, 110, 80},   {19, 17, 41}}},
+      {"empty", {}, {}},
+      {"duplicates_only", {{0, 534, 264}, {0, 534, 264}, {0, 534, 264}}, {{0, 534, 264}}},
+  };
+  for (size_t i = 0; i < std::size(kSetCases); ++i) {
+    const auto& sc = kSetCases[i];
+    Pin("PySetOrderTuple3", i, [&] {
+      const auto got = PySetOrderTuple3(sc.in);
+      Check(got.size() == sc.want.size(), "PySetOrderTuple3(%s): size %zu, want %zu", sc.name, got.size(), sc.want.size());
+      for (size_t k = 0; k < got.size() && k < sc.want.size(); ++k) {
+        Check(got[k] == sc.want[k], "PySetOrderTuple3(%s)[%zu]: got (%lld,%lld,%lld), want (%lld,%lld,%lld)", sc.name, k,
+              (long long)got[k][0], (long long)got[k][1], (long long)got[k][2], (long long)sc.want[k][0],
+              (long long)sc.want[k][1], (long long)sc.want[k][2]);
+      }
+    });
+  }
+  std::printf("py_set_order_tuple3: %zu hash pins + %zu set-order cases\n", std::size(kHashRows), std::size(kSetCases));
+}
+
 template <typename F>
 static void Group(const char* name, F&& f) {
   const int c0 = g_checks, f0 = g_failures;
@@ -822,6 +909,7 @@ int main() {
   {
     FpEnvGuard guard;
     Group("np_degrees", NpDegreesPins);
+    Group("py_set_order_tuple3", PySetOrderTuple3Pins);
   }
   std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
   return g_failures ? 1 : 0;
