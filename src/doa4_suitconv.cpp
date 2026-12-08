@@ -24,6 +24,7 @@
 #include "doa4_suitconv_inputs.h"
 #include "doa4_suitconv_neck.h"
 #include "doa4_suitconv_num.h"
+#include "doa4_suitconv_slim.h"
 #include "doa4_suitconv_waist.h"
 #include "doa4_suitconv_wrist.h"
 
@@ -240,7 +241,7 @@ void RunConvert(Job& job) {
 
   // X040 Task 6, rule N3 part 1 (convert.py:1616-1626, right after the suit parts and before carry_head, the N2 ring and
   // the accessories): the reference's copy of the DOA4 head part's neck piece, cut to the piece's footprint, carried as a
-  // verbatim part. Only at kX040 on a fix-table neck suit; part 2 (neck::Cover) runs after BuildObjects.
+  // verbatim part. At kX040 and above on a fix-table neck suit; part 2 (neck::Cover) runs after BuildObjects.
   const bool neck_on = job.level >= Level::kX040 && FixFor(sr).neck != NeckHead::kNone;
   std::optional<c::Model> neck_head;
   if (neck_on) {
@@ -317,8 +318,8 @@ void RunConvert(Job& job) {
     parts.insert(parts.end(), ap.begin(), ap.end());
   }
   // X040 Task 7b, rule H2 (convert.py:1672-1704, `if a.head_fit:`): after rule A1, so head accessories (Kasumi COS. 9's
-  // ears) move too, and before build_objects. Only at kX040 on the fix table's two head_fit suits (vks_cs_a, vcr_cs_g). An
-  // untraced step: the moved positions show in the state lines after "S objects".
+  // ears) move too, and before build_objects. At kX040 and above on the fix table's two head_fit suits (vks_cs_a,
+  // vcr_cs_g). An untraced step: the moved positions show in the state lines after "S objects".
   if (job.level >= Level::kX040 && FixFor(sr).head_fit != HeadFit::kNone) {
     step("head_fit");
     if (!in.head_fit_doax2_tpr) throw ConvertError("input missing: the head fit's DOAX2 head .tpr");
@@ -331,7 +332,7 @@ void RunConvert(Job& job) {
   }
 
   stage("objects");
-  // rule E1 (--holder-palette-ref) on the fix table's E1 suits at kX040 only; kM1 and every other suit pass false
+  // rule E1 (--holder-palette-ref) on the fix table's E1 suits at kX040 and above; kM1 and every other suit pass false
   const bool holder_palette_ref = job.level >= Level::kX040 && FixFor(sr).holder_palette_ref;
   c::BuiltObjects bo = c::BuildObjects(ctx, parts, nodes, ref, holder_palette_ref);
   if (tr.on()) {
@@ -356,7 +357,7 @@ void RunConvert(Job& job) {
 
   // line 1483: cloth_objs = {obj for _mc, _cl, obj in find_cloth(suit, keep)} if a.port_cloth else set() (a set used for
   // membership only: weld_chest_cloth and prep_bust's is_cloth test `obj_id in cloth_objs`)
-  const bool m1 = job.level >= Level::kM1;  // kX040 runs every m1 stage
+  const bool m1 = job.level >= Level::kM1;  // kX040 and above run every m1 stage
   const bool port_cloth = m1 && sr.port_cloth;
   std::set<int64_t> cloth_objs;
   if (port_cloth) {
@@ -625,8 +626,8 @@ void RunConvert(Job& job) {
   }
   if (job.level >= Level::kM1 && gr.hair_spares) {
     stage("spares");  // line 1535: cloth_blob = with_spares(cloth_blob, ref.cat, report)
-    // X040 Task 8, rule H3 (convert.py:1905-1925, `if a.port_hair_shapes:` inside `if a.hair_spares:`): only at kX040 on
-    // the fix table's hair_shapes suits (the 4 Lei suits). node_of and its chest-node assert come first, as in Python
+    // X040 Task 8, rule H3 (convert.py:1905-1925, `if a.port_hair_shapes:` inside `if a.hair_spares:`): at kX040 and
+    // above on the fix table's hair_shapes suits (the 4 Lei suits). node_of and its chest-node assert come first, as in Python
     // (before with_spares, so they hold even when the reference has no spares); then hair::RebuildSpares runs as
     // with_spares' transform on the reference's SPARE_CHUNK, before the cloth is attached. A refusal fails the suit here,
     // at stage "spares". With a trace on, "B spares" stays the untransformed result (so m1's lines are a prefix through
@@ -710,6 +711,16 @@ void RunConvert(Job& job) {
     wrist::TwistPass(fix, out.tpr, out.cat);
     tr.B("t1_tpr", out.tpr);
     tr.B("t1_cat", out.cat);
+    if (job.level >= Level::kX041 && fix.slim) {
+      step("slim");
+      const std::string stem = std::string(sr.design) + "_" + std::to_string(sr.colour);
+      slim::Result sr_out = slim::AddCopies(stem, out.tpr, out.cat, Need(in.ref_tpr, "reference .tpr"),
+                                            Need(in.ref_cat, "reference .cat"), slim::CopyMode::kSlim);
+      out.tpr = std::move(sr_out.tpr);
+      out.cat = std::move(sr_out.cat);
+      tr.B("slim_tpr", out.tpr);
+      tr.B("slim_cat", out.cat);
+    }
   }
   job.out = std::move(out);
 }

@@ -63,6 +63,7 @@
 #include "../../src/doa4_suitconv_inputs.h"
 #include "../../src/doa4_suitconv_num.h"
 #include "../../src/doa4_suitconv_recipe.h"
+#include "../../src/doa4_suitconv_slim.h"
 #include "../../src/doa4_suitconv_sort.h"
 #include "../../src/doa4_suitconv_tpr.h"
 #include "../../src/doa4_suitconv_trace.h"
@@ -1812,6 +1813,14 @@ struct OracleEnv {
   const char* levels = nullptr;
   const char* traces = nullptr;
 };
+
+static bool DiscGameEnvOrSkip(const char* group, OracleEnv* env) {
+  env->disc = Env("DOA4_SUITCONV_DISC");
+  env->game = Env("DOA4_SUITCONV_GAME_DIR");
+  if (!env->disc) return SkipGroup(group, "DOA4_SUITCONV_DISC"), false;
+  if (!env->game) return SkipGroup(group, "DOA4_SUITCONV_GAME_DIR"), false;
+  return true;
+}
 
 static bool OracleEnvOrSkip(const char* group, OracleEnv* env, bool need_traces) {
   env->disc = Env("DOA4_SUITCONV_DISC");
@@ -3793,6 +3802,149 @@ static void TestE1GateByTable() {
   std::printf("e1_gate_by_table: own design '%.24s', as vht_cs_f '%.24s'\n", lo.c_str(), la.c_str());
 }
 
+// ---- X041 Task 3: slim reflection/shadow copies on all 58 suits (56/58 byte-equal to oracle_041 before K1/B2/B3/S2F) ----
+static constexpr const char* kOracle041Sums =
+    "99ef45086c6f4670dc7805a7bcd3615d1f5ab725";  // oracle_041/SHA1SUMS.txt (117 lines: 116 suit files + manifest.txt)
+
+static std::map<std::string, std::string> LoadOracle041Sums(const char* dir) {
+  return LoadSums(dir, kOracle041Sums, 117);
+}
+
+static void TestOracle041Slim() {
+  const char* group = "oracle041_slim";
+  OracleEnv env;
+  if (!DiscGameEnvOrSkip(group, &env)) return;
+  const char* o41 = Env("DOA4_SUITCONV_ORACLE041_DIR");
+  if (!o41) return SkipGroup(group, "DOA4_SUITCONV_ORACLE041_DIR");
+  Group(group);
+  const auto s41 = LoadOracle041Sums(o41);
+  if (s41.empty()) return;
+  InputSet* set = OpenSet(env);
+  if (!set) return;
+  int n = 0, eq = 0, budget_ok = 0;
+  bool checked_vks_sp_d = false;
+  for (const SuitRecipe& s : Suits()) {
+    if (!OnlyAllows(s)) continue;
+    const std::string stem = Stem(s);
+    if (stem == "vks_on_o_0" || stem == "vco_sk_c_0") continue;
+    const GirlRecipe* girl = FindGirl(s.girl);
+    CKF(girl != nullptr, "%s: no girl", stem.c_str());
+    if (!girl) continue;
+    SuitInputs in;
+    try {
+      in = ReadSuitInputs(*set, s, *girl);
+    } catch (const std::exception& e) {
+      CKF(false, "%s: ReadSuitInputs: %s", stem.c_str(), e.what());
+      continue;
+    }
+    n += 1;
+    ConvertFailure f;
+    const auto x = ConvertSuit(s, *girl, in, Level::kX041, nullptr, nullptr, &f);
+    CKF(x.has_value(), "%s: x041 converted (%s: %s)", stem.c_str(), f.stage.c_str(), f.what.c_str());
+    if (!x) continue;
+    bool all = true;
+    for (const auto& [ext, b] : {std::pair{".tpr", &x->tpr}, std::pair{".cat", &x->cat}}) {
+      const std::string name = stem + ext, sha = Sha1Of(*b);
+      const auto r = s41.find(name);
+      const bool ok = r != s41.end() && r->second == sha;
+      const std::string note = ok ? "" : MismatchNote(o41, s41, name, *b);
+      CKF(ok, "oracle041_slim: %s equals oracle_041 (%s)", name.c_str(), note.c_str());
+      std::printf("  oracle_041 %s: %s\n", name.c_str(), ok ? "equal" : note.c_str());
+      all = all && ok;
+    }
+    const bool fits = x->tpr.size() <= girl->budget_tpr && x->cat.size() <= girl->budget_cat;
+    CKF(fits, "%s: sizes (%zu, %zu) within budgets (0x%x, 0x%x)", stem.c_str(), x->tpr.size(), x->cat.size(),
+        girl->budget_tpr, girl->budget_cat);
+    if (stem == "vks_sp_d_0") {
+      checked_vks_sp_d = true;
+      CKF(girl->budget_tpr == 0xB00000u && x->tpr.size() == 10686464u && x->tpr.size() <= girl->budget_tpr,
+          "vks_sp_d_0: .tpr %zu bytes (want 10686464 <= budget 0x%x)", x->tpr.size(), girl->budget_tpr);
+      std::printf("  vks_sp_d_0 budget check: .tpr %zu B <= 0x%x (%u B)\n", x->tpr.size(), girl->budget_tpr,
+                  girl->budget_tpr);
+    }
+    eq += all;
+    budget_ok += fits;
+  }
+  std::printf("%s: %d/%d suits equal oracle_041 (both files each); %d/%d within GirlRecipe budgets\n", group, eq, n,
+              budget_ok, n);
+  if (!Env("DOA4_SUITCONV_ONLY")) CK(n == 56 && eq == 56 && budget_ok == 56 && checked_vks_sp_d);
+}
+
+// X041 Task 3: a slim refusal fails a kX041 suit at stage "slim" with a non-empty reason (prefixed with <design>_<colour>),
+// while kX040 is untouched by the same corrupted ref_cat, and the kX041 trace keeps kX040's trace as an exact prefix.
+static void TestSlimRefusalConvert() {
+  const char* group = "slim_refusal_convert";
+  OracleEnv env;
+  if (!DiscGameEnvOrSkip(group, &env)) return;
+  const SuitRecipe* src = OneSuitOrSkip(group, "vcr_on_n");
+  if (!src) return;
+  Group(group);
+  InputSet* set = OpenSet(env);
+  if (!set) return;
+  const GirlRecipe* girl = FindGirl(src->girl);
+  CKF(girl != nullptr, "vcr_on_n: no girl");
+  if (!girl) return;
+  CKF(FixFor(*src).slim, "vcr_on_n: FixFor.slim is true");
+  const SuitInputs in = ReadSuitInputs(*set, *src, *girl);
+  CKF(in.ref_cat && !in.ref_cat->empty(), "vcr_on_n: ref_cat read");
+  if (!in.ref_cat) return;
+
+  // Strip group 0x02 from ref_cat's type-2 map in place (zero-filling to the old map's end).
+  std::vector<uint8_t> bad_ref = *in.ref_cat;
+  std::optional<uint32_t> t2_off;
+  for (const auto& [t, v] : tp::CatDir(Sp(bad_ref)))
+    if (t == 2) t2_off = v;
+  CKF(t2_off.has_value(), "vcr_on_n: ref_cat has type-2 map");
+  if (!t2_off) return;
+  const auto [groups, old_end] = slim::ParseMap(Sp(bad_ref), *t2_off);
+  std::vector<slim::MapGroup> stripped;
+  int removed = 0;
+  for (const auto& g : groups) {
+    if (g.kind == slim::MapGroup::Kind::kMarker && g.value == 2) {
+      ++removed;
+      continue;
+    }
+    stripped.push_back(g);
+  }
+  const auto new_map = slim::MapBytes(stripped);
+  CKF(removed == 1 && old_end > *t2_off && new_map.size() <= old_end - *t2_off,
+      "stripped %d group-0x02 entry; new map %zu <= old %llu", removed, new_map.size(),
+      (unsigned long long)(old_end - *t2_off));
+  if (removed != 1 || new_map.size() > old_end - *t2_off) return;
+  std::copy(new_map.begin(), new_map.end(), bad_ref.begin() + *t2_off);
+  std::fill(bad_ref.begin() + *t2_off + new_map.size(), bad_ref.begin() + old_end, uint8_t{0});
+
+  SuitInputs bad = in;
+  bad.ref_cat = std::make_shared<const std::vector<uint8_t>>(std::move(bad_ref));
+
+  ConvertFailure fb, f40_bad, f40_ok, f41_ok;
+  MemTrace t40, t41;
+  const auto xb = ConvertSuit(*src, *girl, bad, Level::kX041, nullptr, nullptr, &fb);
+  const auto x40_bad = ConvertSuit(*src, *girl, bad, Level::kX040, nullptr, nullptr, &f40_bad);
+  const auto x40_ok = ConvertSuit(*src, *girl, in, Level::kX040, nullptr, &t40, &f40_ok);
+  const auto x41_ok = ConvertSuit(*src, *girl, in, Level::kX041, nullptr, &t41, &f41_ok);
+
+  CKF(!xb.has_value() && fb.stage == "slim" && !fb.what.empty() &&
+          fb.what.rfind(Stem(*src) + ": reference has no single group 0x2", 0) == 0,
+      "kX041 stripped group 0x02: %s, stage '%s', what '%s'", xb ? "converted" : "failed", fb.stage.c_str(),
+      fb.what.c_str());
+  CKF(x40_bad.has_value() && x40_ok.has_value() && x40_bad->tpr == x40_ok->tpr && x40_bad->cat == x40_ok->cat,
+      "kX040 with stripped group 0x02 unaffected (%s: %s)", f40_bad.stage.c_str(), f40_bad.what.c_str());
+  CKF(x41_ok.has_value(), "kX041 uncorrupted converts (%s: %s)", f41_ok.stage.c_str(), f41_ok.what.c_str());
+  if (x40_ok && x41_ok) {
+    const auto bline = [](const char* name, const std::vector<uint8_t>& b) {
+      return std::string("B ") + name + " " + std::to_string(b.size()) + " " + Sha1Of(b);
+    };
+    bool prefix = t41.lines.size() == t40.lines.size() + 2;
+    for (size_t i = 0; prefix && i < t40.lines.size(); ++i) prefix = t41.lines[i] == t40.lines[i];
+    const bool tail = t41.lines.size() >= 2 && t41.lines[t41.lines.size() - 2] == bline("slim_tpr", x41_ok->tpr) &&
+                      t41.lines[t41.lines.size() - 1] == bline("slim_cat", x41_ok->cat);
+    CKF(prefix && tail, "kX041 trace = kX040 trace (%zu) + slim_tpr/slim_cat (%zu)", t40.lines.size(), t41.lines.size());
+  }
+  std::printf("slim_refusal_convert: kX041 stripped 0x02 -> stage '%s' (%s); kX040 unaffected\n", fb.stage.c_str(),
+              fb.what.c_str());
+}
+
 // suitconv_fixes_host_test.cpp (linked into this exe): the 0.4.0 fixes' groups, counted into this summary line.
 void RunFixesGroups(int* checks, int* failures);
 
@@ -3852,6 +4004,8 @@ int main() {
   RunGroup(TestT1RefusalConvert, "t1_refusal_convert");
   RunGroup(TestHairRefusalConvert, "hair_refusal_convert");
   RunGroup(TestE1GateByTable, "e1_gate_by_table");
+  RunGroup(TestOracle041Slim, "oracle041_slim");
+  RunGroup(TestSlimRefusalConvert, "slim_refusal_convert");
   RunGroup(TestArgsortIsWhatMatters, "argsort_is_what_matters");
   RunGroup(TestTraceM1, "trace_m1");
   RunGroup(TestH4AbsM1, "h4_abs_m1");
