@@ -932,7 +932,7 @@ using SarongGrid = std::array<std::array<Vec3, kHelenaRows>, kHelenaCols>;
 // kokoro_sheet.py:extract_strands (lines 50-94): 21x16 bind sarong grid sorted clockwise by hem azimuth.
 SarongGrid HelenaExtractStrands(std::span<const uint8_t> mc_in, uint64_t C, std::span<const Vec3> pts_mesh,
                                 const std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>>& writes,
-                                uint32_t stride) {
+                                uint32_t map_decl, uint32_t stride) {
   Assert(stride != 0u, "sarong helena: zero vertex stride");
   const be::Reader rmc(mc_in);
   const uint64_t gd_rel = rmc.U32(static_cast<int64_t>(C + 0x24));
@@ -952,9 +952,9 @@ SarongGrid HelenaExtractStrands(std::span<const uint8_t> mc_in, uint64_t C, std:
   for (const auto& [nid, ws] : writes) {
     std::vector<uint32_t> vs;
     for (const auto& [k, boff] : ws) {
-      if (k == kHelenaMapDecl) vs.push_back(boff / stride);
+      if (k == map_decl) vs.push_back(boff / stride);
     }
-    Assert(!vs.empty(), "sarong helena: node writes no decl-2 vertices");
+    Assert(!vs.empty(), "sarong helena: node writes no sarong decl vertices");
     std::vector<double> flat;
     flat.reserve(vs.size() * 3u);
     Assert(vs[0] < pts_mesh.size(), "sarong helena: written vertex index out of bounds");
@@ -1089,32 +1089,56 @@ void ApplyHelenaStyle(core::Bytes* tpr_bytes, core::Bytes* cat_bytes) {
   const Vec3 H_v = mv.joint.At(c2.At(0x9000 + 2));
   const Vec3 tb13 = Sub(mv.joint.At(c2.At(0x9000 + 13)), H_v);
 
-  const auto [P_sar, sar_stride] = HelenaDeclPositions(mv, kHelenaSheetObj, kHelenaMapDecl, H_v);
   const auto writes = HelenaG1Writes(mc_in, C);
-  const SarongGrid G = HelenaExtractStrands(mc_in, C, P_sar, writes, sar_stride);
-
-  // 3. Measure un-tucked pelvis + covered bikini bottom (obj 5 decl 0 + decl 1 non-sarong-tex, non-knot).
-  const auto d2_sub = HelenaSubmeshVerts(mv, kHelenaSheetObj, kHelenaMapDecl);
-  Assert(!d2_sub.empty(), "sarong helena: obj 5 decl 2 has no submeshes");
-  const int64_t decl2_tex = d2_sub[0].tex_id;
-  const auto [P_pel, pel_stride] = HelenaDeclPositions(mv, kHelenaSheetObj, 0, H_v);
-  const auto [P_d1, d1_stride] = HelenaDeclPositions(mv, kHelenaSheetObj, 1, H_v);
-  (void)pel_stride;
-  std::set<uint32_t> bik_vs;
-  for (const SubmeshEntry& sub : HelenaSubmeshVerts(mv, kHelenaSheetObj, 1)) {
-    if (sub.tex_id == decl2_tex) continue;
-    Assert(!sub.verts.empty(), "sarong helena: empty bikini submesh");
-    double z_min = 0.0;
-    bool first = true;
-    for (uint32_t v : sub.verts) {
-      Assert(v < P_d1.size(), "sarong helena: submesh vertex index out of bounds");
-      if (first || P_d1[v][2] < z_min) {
-        z_min = P_d1[v][2];
-        first = false;
+  uint32_t map_decl = kHelenaMapDecl;
+  {
+    std::set<uint32_t> written_decls;
+    for (const auto& [nid, ws] : writes) {
+      (void)nid;
+      for (const auto& [k, boff] : ws) {
+        (void)boff;
+        written_decls.insert(k);
       }
     }
-    if (z_min > 0.04) continue;  // front knot
-    bik_vs.insert(sub.verts.begin(), sub.verts.end());
+    Assert(written_decls.size() == 1u, "sarong helena: GRID_WRITE must target one decl");
+    map_decl = *written_decls.begin();
+    Assert(map_decl >= 2u, "sarong helena: sarong decl must be >= 2");
+  }
+  const auto [P_sar, sar_stride] = HelenaDeclPositions(mv, kHelenaSheetObj, map_decl, H_v);
+  const SarongGrid G = HelenaExtractStrands(mc_in, C, P_sar, writes, map_decl, sar_stride);
+
+  // 3. Measure un-tucked pelvis + covered bikini bottom (obj 5 decl 0 + decls 1..map_decl-1 non-sarong-tex, non-knot).
+  const auto d2_sub = HelenaSubmeshVerts(mv, kHelenaSheetObj, map_decl);
+  Assert(!d2_sub.empty(), "sarong helena: sarong decl has no submeshes");
+  const int64_t decl2_tex = d2_sub[0].tex_id;
+  const auto [P_pel, pel_stride] = HelenaDeclPositions(mv, kHelenaSheetObj, 0, H_v);
+  (void)pel_stride;
+  struct BikiniDeclData {
+    uint32_t decl_idx = 0;
+    std::vector<Vec3> pos;
+    uint32_t stride = 0;
+    std::set<uint32_t> bik_vs;
+  };
+  std::vector<BikiniDeclData> bik_decls;
+  for (uint32_t bd = 1; bd < map_decl; ++bd) {
+    auto [P_bd, bd_stride] = HelenaDeclPositions(mv, kHelenaSheetObj, bd, H_v);
+    std::set<uint32_t> vs;
+    for (const SubmeshEntry& sub : HelenaSubmeshVerts(mv, kHelenaSheetObj, bd)) {
+      if (sub.tex_id == decl2_tex) continue;
+      Assert(!sub.verts.empty(), "sarong helena: empty bikini submesh");
+      double z_min = 0.0;
+      bool first = true;
+      for (uint32_t v : sub.verts) {
+        Assert(v < P_bd.size(), "sarong helena: submesh vertex index out of bounds");
+        if (first || P_bd[v][2] < z_min) {
+          z_min = P_bd[v][2];
+          first = false;
+        }
+      }
+      if (z_min > 0.04) continue;  // front knot
+      vs.insert(sub.verts.begin(), sub.verts.end());
+    }
+    bik_decls.push_back(BikiniDeclData{bd, std::move(P_bd), bd_stride, std::move(vs)});
   }
 
   bool has_hip_z = false;
@@ -1125,11 +1149,13 @@ void ApplyHelenaStyle(core::Bytes* tpr_bytes, core::Bytes* cat_bytes) {
       has_hip_z = true;
     }
   }
-  for (uint32_t v : bik_vs) {
-    const Vec3& pt = P_d1[v];
-    if (pt[1] <= 0.02 && (!has_hip_z || pt[2] < hip_z_min)) {
-      hip_z_min = pt[2];
-      has_hip_z = true;
+  for (const BikiniDeclData& bdd : bik_decls) {
+    for (uint32_t v : bdd.bik_vs) {
+      const Vec3& pt = bdd.pos[v];
+      if (pt[1] <= 0.02 && (!has_hip_z || pt[2] < hip_z_min)) {
+        hip_z_min = pt[2];
+        has_hip_z = true;
+      }
     }
   }
   Assert(has_hip_z, "sarong helena: no pelvis/bikini vertices with y <= 0.02");
@@ -1234,22 +1260,8 @@ void ApplyHelenaStyle(core::Bytes* tpr_bytes, core::Bytes* cat_bytes) {
 
   // 6. Smoothly tuck covered back/side bikini bottom vertices beneath the 21x16 bind sarong grid (min_gap = 0.006 m).
   Assert(mv.x.hs.has_value(), "sarong helena: XPR header size missing");
-  const tpr::Decl& dc1 = mv.geo[kHelenaSheetObj].decls[1];
   const auto f3_dt = tpr::DtByName("F3");
   Assert(f3_dt.has_value(), "sarong helena: F3 data type missing");
-  bool pos_f3_at_0 = false;
-  for (const tpr::DeclElem& e : dc1.elems) {
-    if (e.a == 0 && e.e == 0 && e.f == 0) {
-      pos_f3_at_0 = (e.b == 0 && e.c == *f3_dt);
-      break;
-    }
-  }
-  Assert(pos_f3_at_0, "sarong helena: obj 5 decl 1 position must be F3 at offset 0");
-  const uint32_t vb1_idx = dc1.Vb();
-  Assert(vb1_idx < mv.vbs.size(), "sarong helena: decl 1 VBUF index out of bounds");
-  const auto [vbase, vb1_size] = tpr::BufSpan(mv.vbs[vb1_idx]);
-  (void)vb1_size;
-  const int64_t vo0 = 12 + static_cast<int64_t>(*mv.x.hs) + static_cast<int64_t>(vbase);
 
   std::array<double, kHelenaCols> col_az{};
   double g_top_max = G[0][0][1];
@@ -1264,48 +1276,64 @@ void ApplyHelenaStyle(core::Bytes* tpr_bytes, core::Bytes* cat_bytes) {
 
   constexpr double kMinGap = 0.006;
   Blob tpr_out = *tpr_bytes;
-  for (uint32_t vi : bik_vs) {
-    const Vec3& pt = P_d1[vi];
-    const double a = HelenaCwAz(pt);
-    const double y = pt[1];
-    const double r = num::Hypot2(pt[0], pt[2]);
-    if (!std::isfinite(a) || !std::isfinite(y) || !std::isfinite(r) || a < 28.0 || a > 332.0 || r < 1e-4) continue;
-    if (y > g_top_max || y < g_row7_min) continue;
-    const int c1_raw = static_cast<int>(std::lower_bound(col_az.begin(), col_az.end(), a) - col_az.begin());
-    const int c0 = std::max(0, std::min(static_cast<int>(kHelenaCols) - 2, c1_raw - 1));
-    const int c1 = c0 + 1;
-    const double tc_raw = (a - col_az[static_cast<size_t>(c0)]) /
-                          std::max(col_az[static_cast<size_t>(c1)] - col_az[static_cast<size_t>(c0)], 1e-6);
-    const double tc = (tc_raw <= 0.0) ? 0.0 : ((tc_raw >= 1.0) ? 1.0 : tc_raw);
-    std::array<Vec3, kHelenaRows> col_pts{};
-    std::array<double, kHelenaRows> neg_col_y{};
-    for (size_t ri = 0; ri < kHelenaRows; ++ri) {
-      for (int k = 0; k < 3; ++k) {
-        col_pts[ri][k] = (1.0 - tc) * G[static_cast<size_t>(c0)][ri][k] + tc * G[static_cast<size_t>(c1)][ri][k];
+  for (const BikiniDeclData& bdd : bik_decls) {
+    const tpr::Decl& dc1 = mv.geo[kHelenaSheetObj].decls[bdd.decl_idx];
+    bool pos_f3_at_0 = false;
+    for (const tpr::DeclElem& e : dc1.elems) {
+      if (e.a == 0 && e.e == 0 && e.f == 0) {
+        pos_f3_at_0 = (e.b == 0 && e.c == *f3_dt);
+        break;
       }
-      neg_col_y[ri] = -col_pts[ri][1];
-      Assert(std::isfinite(neg_col_y[ri]), "sarong helena: non-finite column row height");
     }
-    Assert(std::is_sorted(neg_col_y.begin(), neg_col_y.end()), "sarong helena: column row heights are not monotonic");
-    if (y > col_pts[0][1] || y < col_pts[kHelenaRows - 1][1]) continue;
-    const int r1_raw = static_cast<int>(std::lower_bound(neg_col_y.begin(), neg_col_y.end(), -y) - neg_col_y.begin());
-    const int r0 = std::max(0, std::min(static_cast<int>(kHelenaRows) - 2, r1_raw - 1));
-    const int r1 = r0 + 1;
-    const double tr_raw = (col_pts[static_cast<size_t>(r0)][1] - y) /
-                          std::max(col_pts[static_cast<size_t>(r0)][1] - col_pts[static_cast<size_t>(r1)][1], 1e-6);
-    const double tr = (tr_raw <= 0.0) ? 0.0 : ((tr_raw >= 1.0) ? 1.0 : tr_raw);
-    Vec3 sp{};
-    for (int k = 0; k < 3; ++k) {
-      sp[k] = (1.0 - tr) * col_pts[static_cast<size_t>(r0)][k] + tr * col_pts[static_cast<size_t>(r1)][k];
-    }
-    const double sr = num::Hypot2(sp[0], sp[2]);
-    const double gap = sr - r;
-    if (gap < kMinGap) {
-      const double target_r = std::max(0.01, sr - kMinGap);
-      const double scale = target_r / r;
-      const Vec3 world_p{pt[0] * scale + H_v[0], pt[1] + H_v[1], pt[2] * scale + H_v[2]};
-      const int64_t pos_off = vo0 + static_cast<int64_t>(vi) * static_cast<int64_t>(d1_stride);
-      PutF3(tpr_out, pos_off, world_p);
+    Assert(pos_f3_at_0, "sarong helena: bikini decl position must be F3 at offset 0");
+    const uint32_t vb1_idx = dc1.Vb();
+    Assert(vb1_idx < mv.vbs.size(), "sarong helena: bikini decl VBUF index out of bounds");
+    const auto [vbase, vb1_size] = tpr::BufSpan(mv.vbs[vb1_idx]);
+    (void)vb1_size;
+    const int64_t vo0 = 12 + static_cast<int64_t>(*mv.x.hs) + static_cast<int64_t>(vbase);
+    for (uint32_t vi : bdd.bik_vs) {
+      const Vec3& pt = bdd.pos[vi];
+      const double a = HelenaCwAz(pt);
+      const double y = pt[1];
+      const double r = num::Hypot2(pt[0], pt[2]);
+      if (!std::isfinite(a) || !std::isfinite(y) || !std::isfinite(r) || a < 28.0 || a > 332.0 || r < 1e-4) continue;
+      if (y > g_top_max || y < g_row7_min) continue;
+      const int c1_raw = static_cast<int>(std::lower_bound(col_az.begin(), col_az.end(), a) - col_az.begin());
+      const int c0 = std::max(0, std::min(static_cast<int>(kHelenaCols) - 2, c1_raw - 1));
+      const int c1 = c0 + 1;
+      const double tc_raw = (a - col_az[static_cast<size_t>(c0)]) /
+                            std::max(col_az[static_cast<size_t>(c1)] - col_az[static_cast<size_t>(c0)], 1e-6);
+      const double tc = (tc_raw <= 0.0) ? 0.0 : ((tc_raw >= 1.0) ? 1.0 : tc_raw);
+      std::array<Vec3, kHelenaRows> col_pts{};
+      std::array<double, kHelenaRows> neg_col_y{};
+      for (size_t ri = 0; ri < kHelenaRows; ++ri) {
+        for (int k = 0; k < 3; ++k) {
+          col_pts[ri][k] = (1.0 - tc) * G[static_cast<size_t>(c0)][ri][k] + tc * G[static_cast<size_t>(c1)][ri][k];
+        }
+        neg_col_y[ri] = -col_pts[ri][1];
+        Assert(std::isfinite(neg_col_y[ri]), "sarong helena: non-finite column row height");
+      }
+      Assert(std::is_sorted(neg_col_y.begin(), neg_col_y.end()), "sarong helena: column row heights are not monotonic");
+      if (y > col_pts[0][1] || y < col_pts[kHelenaRows - 1][1]) continue;
+      const int r1_raw = static_cast<int>(std::lower_bound(neg_col_y.begin(), neg_col_y.end(), -y) - neg_col_y.begin());
+      const int r0 = std::max(0, std::min(static_cast<int>(kHelenaRows) - 2, r1_raw - 1));
+      const int r1 = r0 + 1;
+      const double tr_raw = (col_pts[static_cast<size_t>(r0)][1] - y) /
+                            std::max(col_pts[static_cast<size_t>(r0)][1] - col_pts[static_cast<size_t>(r1)][1], 1e-6);
+      const double tr = (tr_raw <= 0.0) ? 0.0 : ((tr_raw >= 1.0) ? 1.0 : tr_raw);
+      Vec3 sp{};
+      for (int k = 0; k < 3; ++k) {
+        sp[k] = (1.0 - tr) * col_pts[static_cast<size_t>(r0)][k] + tr * col_pts[static_cast<size_t>(r1)][k];
+      }
+      const double sr = num::Hypot2(sp[0], sp[2]);
+      const double gap = sr - r;
+      if (gap < kMinGap) {
+        const double target_r = std::max(0.01, sr - kMinGap);
+        const double scale = target_r / r;
+        const Vec3 world_p{pt[0] * scale + H_v[0], pt[1] + H_v[1], pt[2] * scale + H_v[2]};
+        const int64_t pos_off = vo0 + static_cast<int64_t>(vi) * static_cast<int64_t>(bdd.stride);
+        PutF3(tpr_out, pos_off, world_p);
+      }
     }
   }
 

@@ -914,9 +914,23 @@ std::vector<sheet::Shape> FitAyane4Shapes(const core::Model& ref_model, const sh
     }
   }
 
-  // Load UNDER pieces
+  // Load UNDER pieces. On vay_sk_d c2/c4, object 3 merges skirt (mesh 1) and bikini (meshes 2..4) into decl 1 (2 decls total)
+  // rather than placing bikini in decl 2 (3 decls total on c0). Keep (3, 2) exact when 3+ decls exist; extract meshes {2, 3, 4}
+  // from decl 1 when obj 3 has 2 decls.
   std::map<std::pair<int, int>, std::vector<Vec3>> pieces;
-  for (const auto& [o, d] : kUnder) pieces[{o, d}] = sheet::DeclPositions(suit_model, o, d, H_ours);
+  for (const auto& [o, d] : kUnder) {
+    if (o == 3 && d == 2 && suit_model.geo.size() > 3 && suit_model.geo[3].decls.size() == 2) {
+      const auto P31 = sheet::DeclPositions(suit_model, 3, 1, H_ours);
+      static constexpr std::array<int, 3> kBikMeshes = {2, 3, 4};
+      const auto m234 = MeshVertices(suit_model, 3, 1, kBikMeshes);
+      std::vector<Vec3> bik;
+      bik.reserve(m234.size());
+      for (uint32_t v : m234) bik.push_back(P31[v]);
+      pieces[{o, d}] = std::move(bik);
+    } else {
+      pieces[{o, d}] = sheet::DeclPositions(suit_model, o, d, H_ours);
+    }
+  }
 
   // Build G1 cloth triangles at node_pts for thigh_tight
   std::vector<std::array<Vec3, 3>> FC;
@@ -1125,10 +1139,11 @@ HipV2Result FitHipV2(const std::vector<sheet::Shape>& four, const core::Model& s
   }
 
   // Target hip/underwear points from bind mesh
+  const int bik_decl = (suit_model.geo.size() > 3 && suit_model.geo[3].decls.size() == 2) ? 1 : 2;
   const auto P30 = sheet::DeclPositions(suit_model, 3, 0, H_ours);
-  const auto P32 = sheet::DeclPositions(suit_model, 3, 2, H_ours);
+  const auto P32 = sheet::DeclPositions(suit_model, 3, bik_decl, H_ours);
   static constexpr std::array<int, 2> kHipMeshes = {3, 4};
-  const auto m34 = MeshVertices(suit_model, 3, 2, kHipMeshes);
+  const auto m34 = MeshVertices(suit_model, 3, bik_decl, kHipMeshes);
   std::vector<Vec3> P_hip;
   P_hip.reserve(P30.size() + m34.size());
   P_hip.insert(P_hip.end(), P30.begin(), P30.end());
@@ -1354,9 +1369,10 @@ void Apply(std::span<const uint8_t> tpr_bytes, core::Bytes* cat_bytes, std::span
   // Final float32 geometric gates (gen_ayane_as1v2.py lines 154-166)
   std::array<Vec3, 5> dec_origins{};
   for (size_t k = 0; k < 5; ++k) dec_origins[k] = RequireFrame(OF, static_cast<int>(dec.shapes[k].bone)).origin;
-  const auto P32 = sheet::DeclPositions(suit_model, 3, 2, H_ours);
+  const int bik_decl = (suit_model.geo.size() > 3 && suit_model.geo[3].decls.size() == 2) ? 1 : 2;
+  const auto P32 = sheet::DeclPositions(suit_model, 3, bik_decl, H_ours);
   static constexpr std::array<int, 1> kMesh3 = {3};
-  const auto m3 = MeshVertices(suit_model, 3, 2, kMesh3);
+  const auto m3 = MeshVertices(suit_model, 3, bik_decl, kMesh3);
   double q3_max = -kInf();
   bool any_q3 = false;
   for (uint32_t v : m3) {

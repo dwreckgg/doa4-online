@@ -102,7 +102,7 @@ bool CharacterFile(const GuestBytes& g, uint32_t file) {
 }
 }  // namespace
 
-std::string CheckSuit(const GuestBytes& g, const suits::Suit& s, bool kasumi_split_override) {
+std::string CheckSuit(const GuestBytes& g, const suits::Suit& s, bool suit_split_override) {
   const uint32_t c = s.character;
   if (c >= kCharCount) return "no such character";
   if (!IsCostumeTable(g.ReadBe32(kListTable + 4 * c)) || !IsCostumeTable(g.ReadBe32(kVarTable + 4 * c))) {
@@ -121,11 +121,11 @@ std::string CheckSuit(const GuestBytes& g, const suits::Suit& s, bool kasumi_spl
   const bool has_part = s.part_tpr != suits::kNoPart;
   if (whole && has_part) return "she has no head part, but the suit names one";
   if (!whole && !has_part) return "a head part is needed (her budget is split with one)";
+  const Split* ov = suit_split_override ? SuitSplitOverrideFor(c) : nullptr;
   const uint64_t max_tpr =
-      whole ? kWholeTpr
-            : ((kasumi_split_override && c == kKasumiCharacter) ? std::max<uint64_t>(split_tpr, kKasumiSplit.tpr)
-                                                                : uint64_t(split_tpr));
-  const uint64_t max_cat = whole ? kWholeCat : split_cat;
+      whole ? kWholeTpr : (ov ? std::max<uint64_t>(split_tpr, ov->tpr) : uint64_t(split_tpr));
+  const uint64_t max_cat =
+      whole ? kWholeCat : (ov ? std::max<uint64_t>(split_cat, ov->cat) : uint64_t(split_cat));
   if (s.tpr.size > max_tpr) {
     return "the model file is " + Hex(s.tpr.size) + " bytes, over her budget of " + Hex(max_tpr);
   }
@@ -630,6 +630,13 @@ std::map<std::string, std::string> CheckSplits(const Splits& splits, const std::
     if (!why.empty()) refused.emplace(r.key, std::move(why));
   }
   return refused;
+}
+
+void WriteSuitSplits(const GuestBytes& g) {
+  for (const SuitSplitEntry& e : kSuitSplitOverrides) {
+    PutBe32(g, kSplitTable + 8 * e.character, e.split.tpr);
+    PutBe32(g, kSplitTable + 8 * e.character + 4, e.split.cat);
+  }
 }
 
 void WriteKasumiSplit(const GuestBytes& g) {

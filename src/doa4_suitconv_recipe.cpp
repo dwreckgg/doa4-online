@@ -42,6 +42,14 @@ static_assert(std::size(kGameEntries) == 21);
 
 #include "doa4_suitconv_recipe_disc.inc"
 
+constexpr bool NoDuplicateDiscEntries() {
+  for (size_t i = 0; i < std::size(kDiscEntries); ++i)
+    for (size_t j = i + 1; j < std::size(kDiscEntries); ++j)
+      if (kDiscEntries[i].arc == kDiscEntries[j].arc && kDiscEntries[i].index == kDiscEntries[j].index) return false;
+  return true;
+}
+static_assert(NoDuplicateDiscEntries());
+
 // The per-girl table. Reference = hand donor except Tina's hands.
 constexpr GirlRecipe kGirls[] = {
     {"vks", 5, 2,
@@ -51,7 +59,7 @@ constexpr GirlRecipe kGirls[] = {
     {"vay", 13, 10,
      {ArcId::kChrtwo, 116, 6625280, "43e8ed7c4e27303e70b7b768a2ce6c4cc97497fc"}, {ArcId::kChrtwo, 117, 704096, "bd684cd14799e2f29bce2c26e45756b305ee379b"},
      {ArcId::kChrtwo, 116, 6625280, "43e8ed7c4e27303e70b7b768a2ce6c4cc97497fc"}, {ArcId::kChrtwo, 117, 704096, "bd684cd14799e2f29bce2c26e45756b305ee379b"},
-     0x900000, 0x200000, false, false, false, false},
+     0xA00000, 0x200000, false, false, false, false},
     {"vht", 21, 16,
      {ArcId::kChrthree, 72, 10311680, "6a6711bcc58a209c4dfdf5ac7a8292da087f7024"}, {ArcId::kChrthree, 73, 850832, "cc96e226f8930173a169e80865ad256198eaede5"},
      {ArcId::kChrthree, 72, 10311680, "6a6711bcc58a209c4dfdf5ac7a8292da087f7024"}, {ArcId::kChrthree, 73, 850832, "cc96e226f8930173a169e80865ad256198eaede5"},
@@ -75,7 +83,7 @@ constexpr GirlRecipe kGirls[] = {
     {"vle", 12, 8,
      {ArcId::kChrtwo, 102, 5240832, "2455e7474f14fc76dd957528830ed32552982ef9"}, {ArcId::kChrtwo, 103, 740736, "391df6b6242f35114fc84d217296c47a380ea8b3"},
      {ArcId::kChrtwo, 102, 5240832, "2455e7474f14fc76dd957528830ed32552982ef9"}, {ArcId::kChrtwo, 103, 740736, "391df6b6242f35114fc84d217296c47a380ea8b3"},
-     0xC00000, 0x200000, true, false, false, true},
+     0xE00000, 0x200000, true, false, false, true},
     {"vtn", 1, 0,
      {ArcId::kChrone, 11, 14624768, "d8dce130e6381f9e4d8d31cb2cd0c019ee931319"}, {ArcId::kChrone, 12, 1053392, "bf6b9f17ab556c5feee87a11284ae89bf190a590"},
      {ArcId::kChrone, 13, 15509504, "4c377f1e74c0411bb85267b82aa74c681fb07b27"}, {ArcId::kChrone, 14, 1056320, "5b820422d0559dbb24563cfaf566a845ac019727"},
@@ -113,7 +121,7 @@ constexpr std::array<EntryRef, N + M> Joined(const EntryRef (&a)[N], const Entry
 }
 constexpr auto kCheckedDiscEntries = Joined(kDiscEntries, kFixDiscEntries);
 constexpr auto kCheckedGameEntries = Joined(kGameEntries, kFixGameEntries);
-static_assert(kCheckedDiscEntries.size() == 137 && kCheckedGameEntries.size() == 29);
+static_assert(kCheckedDiscEntries.size() == 579 && kCheckedGameEntries.size() == 29);
 
 constexpr T1Layout A = T1Layout::kA, B = T1Layout::kB;
 constexpr NeckHead nN = NeckHead::kNone, nK = NeckHead::kKasAA, nA = NeckHead::kAyaAA;

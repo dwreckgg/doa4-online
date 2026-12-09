@@ -4240,10 +4240,19 @@ static void TestFixForDisambiguatesByGirl() {
   SuitRecipe lei = kas;
   lei.girl = "vle";
   const SuitFix& lf = FixFor(lei);
-  CKF(std::string_view(lf.girl).empty() && std::string_view(lf.design).empty() && lf.colour == 0 &&
-          lf.neck == NeckHead::kNone && !lf.slim,
-      "vle vle_hn_a c0 should fall back to all-off row, got girl='%s' design='%s' colour=%d neck=%d slim=%d", lf.girl,
-      lf.design, lf.colour, int(lf.neck), int(lf.slim));
+  CKF(std::string_view(lf.girl) == "vle" && std::string_view(lf.design) == "vle_hn_a" && lf.colour == 0 &&
+          lf.t1 == T1Layout::kB && lf.neck == NeckHead::kNone && lf.hair_shapes && lf.slim &&
+          lf.port_chains != nullptr && std::string_view(lf.port_chains) == "76",
+      "vle vle_hn_a c0 should resolve to Lei Fang's Wave 1 row, got girl='%s' design='%s' colour=%d neck=%d slim=%d",
+      lf.girl, lf.design, lf.colour, int(lf.neck), int(lf.slim));
+
+  SuitRecipe tin = kas;
+  tin.girl = "vtn";
+  const SuitFix& tf = FixFor(tin);
+  CKF(std::string_view(tf.girl).empty() && std::string_view(tf.design).empty() && tf.colour == 0 &&
+          tf.neck == NeckHead::kNone && !tf.slim,
+      "vtn vle_hn_a c0 should fall back to all-off row, got girl='%s' design='%s' colour=%d neck=%d slim=%d", tf.girl,
+      tf.design, tf.colour, int(tf.neck), int(tf.slim));
 }
 
 // suitconv_fixes_host_test.cpp (linked into this exe): the 0.4.0 fixes' groups, counted into this summary line.

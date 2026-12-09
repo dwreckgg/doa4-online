@@ -107,14 +107,14 @@ struct SuitRecipe {
 };
 
 std::span<const GirlRecipe> Girls();         // 9, in the per-girl table's order
-std::span<const SuitRecipe> Suits();         // 58, picks order
-std::span<const EntryRef> DiscEntries();     // 134: 18 bodies, then the 58 suits' .tpr and .cat
+std::span<const SuitRecipe> Suits();         // 286, picks order (58 existing + 228 Wave 1)
+std::span<const EntryRef> DiscEntries();     // 576: 18 bodies, then 279 deduplicated suit .tpr/.cat pairs
 std::span<const EntryRef> GameEntries();     // 21
 
 // The 0.4.0 / 0.4.2 fixes' extra entries, in tables of their own so DiscEntries()/GameEntries() keep their layout:
 std::span<const EntryRef> FixGameEntries();  // 8: 3 DOA4 heads (chrthree 104, 138, 152) + 5 Stage 2 sheet refs (chrtwo 94, 95, 125, 122, 123)
 std::span<const EntryRef> FixDiscEntries();  // 3: chr 22 vksAA.tpr, 72 vcrAA.tpr, 53 vleAA.cat (DOAX2 heads, Lei's hair)
-// What the import checks: DiscEntries() then FixDiscEntries() (137), GameEntries() then FixGameEntries() (29).
+// What the import checks: DiscEntries() then FixDiscEntries() (579), GameEntries() then FixGameEntries() (29).
 std::span<const EntryRef> CheckedDiscEntries();
 std::span<const EntryRef> CheckedGameEntries();
 
@@ -152,7 +152,7 @@ struct SuitFix {
   bool retail_sheet_lei;    // kX042: Lei Fang rs5 retail kind-2 sheet + post-slim trim (vle_sk_h c0)
   bool retail_sheet_ayane;  // kX042: Ayane as1_v2 G1+K1+soft_hem+unstick + retail kind-2 sheet (vay_sk_d c0)
 };
-std::span<const SuitFix> SuitFixes();  // 58, Suits() order
+std::span<const SuitFix> SuitFixes();  // 286, Suits() order
 // The row whose (girl, design, colour) matches the suit; a triple not in the table (a synthetic suit or a design not
 // yet present for that girl) gets an all-off row (t1 = kA).
 const SuitFix& FixFor(const SuitRecipe& suit);
