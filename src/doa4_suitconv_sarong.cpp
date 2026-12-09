@@ -1277,6 +1277,7 @@ void ApplyHelenaStyle(core::Bytes* tpr_bytes, core::Bytes* cat_bytes) {
   constexpr double kMinGap = 0.006;
   Blob tpr_out = *tpr_bytes;
   for (const BikiniDeclData& bdd : bik_decls) {
+    if (bdd.bik_vs.empty()) continue;
     const tpr::Decl& dc1 = mv.geo[kHelenaSheetObj].decls[bdd.decl_idx];
     bool pos_f3_at_0 = false;
     for (const tpr::DeclElem& e : dc1.elems) {

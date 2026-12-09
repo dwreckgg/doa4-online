@@ -611,12 +611,18 @@ std::vector<int64_t> AccessoryIds(const Model& suit, const Model& body, const st
   for (const auto& [sid, j] : suit.joint.items()) sids.push_back(sid);
   std::sort(sids.begin(), sids.end());
   std::vector<int64_t> out;
+  struct Match {
+    int64_t sid = 0;
+    double d = 0.0;
+  };
+  std::map<int64_t, std::vector<Match>> by_bid;
   for (int64_t sid : sids) {
     if (only && !only->count(sid)) continue;
     const int64_t sp = suit.ParentId(sid);
     std::optional<Vec3> spj;
     if (sp >= 0) spj = suit.joint.At(sp);
     double best = 9e9;
+    int64_t best_bid = -1;
     for (const auto& [bid, bj] : body.joint.items()) {
       if (DropObjectsBody().count(bid)) continue;
       const int64_t bp = body.ParentId(bid);
@@ -624,10 +630,28 @@ std::vector<int64_t> AccessoryIds(const Model& suit, const Model& body, const st
       if (bp >= 0) bpj = body.joint.At(bp);
       double d = Dist(suit.joint.At(sid), bj);
       d += ParentTerm(spj, bpj);
-      if (d < best) best = d;
+      if (d < best) {
+        best = d;
+        best_bid = bid;
+      }
     }
-    if (best >= tol) out.push_back(sid);
+    if (best >= tol) {
+      out.push_back(sid);
+    } else if (best_bid >= 0) {
+      by_bid[best_bid].push_back(Match{sid, best});
+    }
   }
+  for (const auto& [bid, ms] : by_bid) {
+    if (ms.size() < 2) continue;
+    double d_min = ms[0].d;
+    for (const Match& m : ms)
+      if (m.d < d_min) d_min = m.d;
+    if (d_min < 0.001) {
+      for (const Match& m : ms)
+        if (m.d >= 0.01) out.push_back(m.sid);
+    }
+  }
+  std::sort(out.begin(), out.end());
   return out;
 }
 

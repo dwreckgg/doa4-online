@@ -367,7 +367,8 @@ void RunConvert(Job& job) {
   std::set<int64_t> cloth_objs;
   if (port_cloth) {
     step("cloth_objs");
-    for (const cloth::Found& f : cloth::FindCloth(suit, keep)) cloth_objs.insert(f.obj);
+    for (const cloth::Found& f : cloth::FindCloth(suit, keep))
+      for (int64_t o : f.objs) cloth_objs.insert(o);
   }
   if (!cloth_objs.empty()) {  // line 1485
     const int64_t chest_id = chan2id.At(0x9000);
@@ -403,14 +404,31 @@ void RunConvert(Job& job) {
       tr.K("nspecs", std::to_string(cloth_specs.size()));
       for (const cloth::Spec& sp : cloth_specs) {
         std::string cl;
-        for (int64_t c : sp.cloths) cl += (cl.empty() ? "" : ",") + std::to_string(c);
-        tr.K("spec", "mc=" + std::to_string(sp.mc) + " cloths=" + cl + " obj=" + std::to_string(sp.obj) +
+        std::vector<int64_t> objs;
+        for (const cloth::SheetSpec& sh : sp.sheets) {
+          cl += (cl.empty() ? "" : ",") + std::to_string(sh.off);
+          if (std::find(objs.begin(), objs.end(), sh.obj) == objs.end()) objs.push_back(sh.obj);
+        }
+        std::string obj_s;
+        for (int64_t o : objs) obj_s += (obj_s.empty() ? "" : ",") + std::to_string(o);
+        tr.K("spec", "mc=" + std::to_string(sp.mc) + " cloths=" + cl + " obj=" + obj_s +
                          " owner=" + std::to_string(sp.owner));
-        std::string w;
-        for (const auto& [decl, e] : sp.where.items())
-          w += (w.empty() ? "" : ",") + std::to_string(decl) + ":" + std::to_string(e.oid) + ":" + std::to_string(e.k) +
-               ":" + std::to_string(e.part->index);
-        tr.K("where", w);
+        if (objs.size() == 1 && !sp.sheets.empty()) {
+          std::string w;
+          for (const auto& [decl, e] : sp.sheets[0].where.items())
+            w += (w.empty() ? "" : ",") + std::to_string(decl) + ":" + std::to_string(e.oid) + ":" +
+                 std::to_string(e.k) + ":" + std::to_string(e.part->index);
+          tr.K("where", w);
+        } else {
+          std::string w;
+          std::set<std::pair<int64_t, int64_t>> seen;
+          for (const cloth::SheetSpec& sh : sp.sheets)
+            for (const auto& [decl, e] : sh.where.items())
+              if (seen.insert({sh.obj, decl}).second)
+                w += (w.empty() ? "" : ",") + std::to_string(sh.obj) + "/" + std::to_string(decl) + ":" +
+                     std::to_string(e.oid) + ":" + std::to_string(e.k) + ":" + std::to_string(e.part->index);
+          tr.K("where", w);
+        }
       }
       tr.State(bo.objects);
     }

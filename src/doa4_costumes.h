@@ -112,7 +112,7 @@ std::optional<FileLoc> FileLocation(const GuestBytes& guest, uint32_t file);
 // fits, else why not. Its body files must be character archive files or an extra swimsuit's pair (doa4_suits_extra.h), which
 // needs no row in any file table and an appended record. A named head part must be a pair one of her own records already
 // uses, and both part files must be character archive files. When `suit_split_override` is true and the suit belongs to a
-// character in kSuitSplitOverrides (Kasumi, Lei Fang, Ayane) with a split budget, her body .tpr/.cat budget is treated as at
+// character in kSuitSplitOverrides (Kasumi, Lei Fang, Ayane, Christie) with a split budget, her body .tpr/.cat budget is treated as at
 // least her override entry without writing guest memory (used by suits::LoadImport so vanilla mode computes the same
 // suits_checksum_ as a normal lobby while leaving kSplitTable retail).
 std::string CheckSuit(const GuestBytes& guest, const suits::Suit& suit, bool suit_split_override = false);
@@ -240,17 +240,21 @@ struct SuitSplitEntry {
 inline constexpr uint32_t kKasumiCharacter = 5;
 inline constexpr uint32_t kLeifangCharacter = 12;
 inline constexpr uint32_t kAyaneCharacter = 13;
-// Per-girl swimsuit body/head split overrides (X041 Kasumi; X044 Wave 1 Ayane & Lei Fang):
-//   Kasumi  (5): retail 0xA00000 -> 0xB00000 (room left 0x900000 >= max retail head kasDA.tpr 0x4E8000 = 5144576 B)
-//   LeiFang (12): retail 0xC00000 -> 0xE00000 (room left 0x600000 >= max retail head leiDA.tpr 0x401800 = 4200448 B)
-//   Ayane   (13): retail 0x900000 -> 0xA00000 (room left 0xA00000 >= max retail head ayaAA.tpr 0x248800 = 2394112 B)
-inline constexpr Split kKasumiSplit{0xB00000, 0x200000};
+inline constexpr uint32_t kChristieCharacter = 20;
+// Per-girl swimsuit body/head split overrides (X041 Kasumi; X044 Wave 1 Ayane & Lei Fang; Wave 2 Kasumi & Christie):
+//   Kasumi   (5):  retail 0xA00000 -> 0xE00000 (room left 0x600000 >= max retail head kasDA.tpr 0x4E8000 = 5144576 B)
+//   LeiFang  (12): retail 0xC00000 -> 0xE00000 (room left 0x600000 >= max retail head leiDA.tpr 0x401800 = 4200448 B)
+//   Ayane    (13): retail 0x900000 -> 0xA00000 (room left 0xA00000 >= max retail head ayaAA.tpr 0x248800 = 2394112 B)
+//   Christie (20): retail 0xC40000 -> 0xE00000 (room left 0x600000 >= max retail head criAA.tpr 0x322800 = 3287040 B)
+inline constexpr Split kKasumiSplit{0xE00000, 0x200000};
 inline constexpr Split kLeifangSplit{0xE00000, 0x200000};
 inline constexpr Split kAyaneSplit{0xA00000, 0x200000};
+inline constexpr Split kChristieSplit{0xE00000, 0x200000};
 inline constexpr SuitSplitEntry kSuitSplitOverrides[] = {
     {kKasumiCharacter, kKasumiSplit},
     {kLeifangCharacter, kLeifangSplit},
     {kAyaneCharacter, kAyaneSplit},
+    {kChristieCharacter, kChristieSplit},
 };
 constexpr const Split* SuitSplitOverrideFor(uint32_t character) {
   for (const SuitSplitEntry& e : kSuitSplitOverrides) {

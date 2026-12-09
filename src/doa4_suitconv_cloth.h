@@ -36,23 +36,34 @@ struct WhereEntry {
 };
 using Where = core::PyDict<int64_t, WhereEntry>;
 
-// find_cloth's (chunk offset, [cloth offsets], written object).
+// One CLOTH_DATA sheet within a MULTI_CLOTH chunk: (offset in .cat, DOAX2 written object).
+struct ClothEntry {
+  int64_t off = 0;
+  int64_t obj = 0;
+};
+
+// find_cloth's (chunk offset, [ClothEntry], unique written objects in insertion order).
 struct Found {
   int64_t mc = 0;
-  std::vector<int64_t> cloths;
-  int64_t obj = 0;
+  std::vector<ClothEntry> cloths;
+  std::vector<int64_t> objs;
 };
 // find_cloth(suit, keep): every MULTI_CLOTH of the suit's .cat whose cloths write an object `keep` holds (all when
 // keep is nullopt, Python's None).
 std::vector<Found> FindCloth(const core::Model& suit, const std::optional<std::set<int64_t>>& keep);
 
-// prep_cloth's spec (mc, cloths, obj, owner, where).
+// One CLOTH_DATA sheet prepared for porting: its .cat offset, DOAX2 object id, and per-object decl -> converted part map.
+struct SheetSpec {
+  int64_t off = 0;
+  int64_t obj = 0;
+  Where where;
+};
+
+// prep_cloth's spec (mc, sheets, owner). All sheets of one MULTI_CLOTH chunk land on the same unskinned DOA4 owner.
 struct Spec {
   int64_t mc = 0;
-  std::vector<int64_t> cloths;
-  int64_t obj = 0;
+  std::vector<SheetSpec> sheets;
   int64_t owner = 0;
-  Where where;
 };
 std::vector<Spec> PrepCloth(const core::Model& suit, const std::optional<std::set<int64_t>>& keep,
                             std::vector<std::optional<core::Object>>& objects);

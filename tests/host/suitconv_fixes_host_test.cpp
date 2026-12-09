@@ -4992,6 +4992,106 @@ void TestAyaneSheetRealVaySkD() {
   }
 }
 
+// Review Focus #5 (Wave 2 Task 1): kind-1 chain typ == 1 AABB collider bounds in PortShapes.
+void TestChainPortShapeType1Box() {
+  Group("chain_port_shape_type1_box");
+  auto make_box_fixture = [&](const std::array<float, 6>& bounds) {
+    auto f = MakeChainFixture();
+    // Overwrite shape table at base + 0x100 = 0x70 + 0x100 = 0x170 with a single typ==1 box on bone 0 + 0xFF terminator.
+    core::Bytes cat = *f->suit.cat;
+    const size_t shape_off = 0x70 + 0x100;
+    std::memset(cat.data() + shape_off, 0, 0x1C * 2);
+    cat[shape_off + 0] = 0;  // bone 0
+    cat[shape_off + 1] = 1;  // typ 1 (AABB)
+    auto put_u32 = [&](size_t o, uint32_t v) {
+      cat[o] = uint8_t(v >> 24);
+      cat[o + 1] = uint8_t(v >> 16);
+      cat[o + 2] = uint8_t(v >> 8);
+      cat[o + 3] = uint8_t(v);
+    };
+    for (size_t i = 0; i < 6; ++i) put_u32(shape_off + 4 + 4 * i, std::bit_cast<uint32_t>(bounds[i]));
+    cat[shape_off + 0x1C + 0] = 0;
+    cat[shape_off + 0x1C + 1] = 0xFF;  // terminator
+    f->suit.cat = std::make_shared<const core::Bytes>(std::move(cat));
+
+    // Exact linear retarget map on bone 0 (did=0): scale (1.1, 1.05, 1.0), translation (0.0, -0.04, 0.01).
+    f->maps.torso = std::make_unique<core::TorsoFit>(
+        core::TorsoFit{0.0, -0.04, 1.0, 1.01, 0.0, 0.01, 0.0, 0.01, 1.1, 1.1, 1.05});
+    core::RetargetMap lin;
+    lin.kind = core::RetargetMap::kTorso;
+    lin.torso = f->maps.torso.get();
+    f->maps.maps.Set(0, lin);
+    return f;
+  };
+
+  // Case 1: valid AABB [-0.2, 0.2, -0.1, 0.16, -0.03, 0.17].
+  {
+    const std::array<float, 6> box{-0.2f, 0.2f, -0.1f, 0.16f, -0.03f, 0.17f};
+    auto f = make_box_fixture(box);
+    std::string what;
+    std::vector<uint8_t> sec;
+    try {
+      const auto plan = chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
+      CK(plan.has_value());
+      if (plan) sec = chains::Build(*plan, f->objects, f->geos, f->bind4, f->chan2id, f->body, f->maps, false);
+    } catch (const std::exception& e) {
+      what = e.what();
+    }
+    CKF(what.empty() && !sec.empty(), "valid typ==1 box threw: %s", what.c_str());
+    if (what.empty() && !sec.empty()) {
+      const size_t a_off = BeU32(sec, 0x20 + 0x48);
+      CKF(a_off + 0x1C * 2 <= sec.size(), "shapes block out of bounds (%zu / %zu)", a_off, sec.size());
+      if (a_off + 0x1C * 2 <= sec.size()) {
+        CKF(sec[a_off + 0] == 0 && sec[a_off + 1] == 1, "got bone=%u typ=%u (want 0, 1)", sec[a_off + 0], sec[a_off + 1]);
+        CKF(sec[a_off + 0x1C + 1] == 0xFF, "missing shape terminator");
+        const core::Vec3 o2 = f->body.joint.At(0);
+        const core::Vec3 o4 = f->bind4.At(0);
+        const core::Vec3 cen{(double(box[0]) + double(box[1])) * 0.5, (double(box[2]) + double(box[3])) * 0.5,
+                             (double(box[4]) + double(box[5])) * 0.5};
+        const core::Vec3 half{(double(box[1]) - double(box[0])) * 0.5, (double(box[3]) - double(box[2])) * 0.5,
+                              (double(box[5]) - double(box[4])) * 0.5};
+        const core::Vec3 g{cen[0] + o2[0], cen[1] + o2[1], cen[2] + o2[2]};
+        const core::Vec3 loc{1.1 * g[0] - o4[0], (1.05 * g[1] - 0.04) - o4[1], (1.0 * g[2] + 0.01) - o4[2]};
+        const core::Vec3 h4{1.1 * half[0], 1.05 * half[1], 1.0 * half[2]};
+        const std::array<double, 6> want{loc[0] - h4[0], loc[0] + h4[0], loc[1] - h4[1],
+                                         loc[1] + h4[1], loc[2] - h4[2], loc[2] + h4[2]};
+        for (size_t i = 0; i < 6; ++i) {
+          const double got = double(std::bit_cast<float>(BeU32(sec, a_off + 4 + 4 * i)));
+          CKF(std::fabs(got - want[i]) < 1e-5, "box[%zu]: got %.7f want %.7f", i, got, want[i]);
+        }
+      }
+    }
+  }
+
+  // Case 2: inverted bounds [0.2, -0.2, ...] -> must throw.
+  {
+    auto f = make_box_fixture({0.2f, -0.2f, -0.1f, 0.16f, -0.03f, 0.17f});
+    bool threw = false;
+    try {
+      const auto plan = chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
+      CK(plan.has_value());
+      if (plan) (void)chains::Build(*plan, f->objects, f->geos, f->bind4, f->chan2id, f->body, f->maps, false);
+    } catch (const std::exception&) {
+      threw = true;
+    }
+    CKF(threw, "inverted typ==1 box bounds must throw");
+  }
+
+  // Case 3: NaN bound -> must throw.
+  {
+    auto f = make_box_fixture({std::numeric_limits<float>::quiet_NaN(), 0.2f, -0.1f, 0.16f, -0.03f, 0.17f});
+    bool threw = false;
+    try {
+      const auto plan = chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
+      CK(plan.has_value());
+      if (plan) (void)chains::Build(*plan, f->objects, f->geos, f->bind4, f->chan2id, f->body, f->maps, false);
+    } catch (const std::exception&) {
+      threw = true;
+    }
+    CKF(threw, "NaN typ==1 box bound must throw");
+  }
+}
+
 }  // namespace
 
 // Runs this file's groups; adds their counts to *checks and *failures.
@@ -5023,6 +5123,7 @@ void RunFixesGroups(int* checks, int* failures) {
   TestChainRestPullBytes();
   TestChainSynth();
   TestChainRefusals();
+  TestChainPortShapeType1Box();
   TestH2Box();
   TestH2Translation();
   TestH2Apply();

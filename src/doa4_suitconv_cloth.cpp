@@ -272,20 +272,33 @@ std::vector<Found> FindCloth(const core::Model& suit, const std::optional<std::s
     const int64_t ver = h[0], n = h[2], ctab = h[3], spare = h[4];
     Assert(ver == 2 && n >= 1 && spare == 0,
            "('unexpected MULTI_CLOTH', " + Str(ver) + ", " + Str(n) + ", " + Str(spare) + ")");
-    std::vector<int64_t> cloths, objs;  // objs: a set, kept in insertion order
+    std::vector<ClothEntry> cloths;
+    std::vector<int64_t> objs;  // unique DOAX2 object IDs, in insertion order
     for (int64_t i = 0; i < n; ++i) {
       const int64_t c = mc + rd.U32(mc + ctab + 4 * i);
       if (!SliceIs(d, c, "CLOTH_DATA")) Fail("AssertionError");
       const int64_t gw = c + rd.U32(c + 0x30);
       if (!SliceIs(d, gw, "GRID_WRITE")) Fail("AssertionError");
       Assert(rd.U32(gw + 0x28) == 0, "('GRID_WRITE writes more than one object', '" + Hex(gw) + "')");
-      cloths.push_back(c);
       const int64_t o = rd.U32(gw + 0x18);
+      cloths.push_back(ClothEntry{c, o});
       if (std::find(objs.begin(), objs.end(), o) == objs.end()) objs.push_back(o);
     }
-    Assert(objs.size() == 1, "('cloths of one chunk write several objects', " + SetRepr(objs) + ")");
-    const int64_t obj = objs[0];
-    if (!keep || keep->count(obj)) out.push_back(Found{mc, std::move(cloths), obj});
+    if (!keep) {
+      out.push_back(Found{mc, std::move(cloths), std::move(objs)});
+    } else {
+      bool any_kept = false, all_kept = true;
+      for (int64_t o : objs) {
+        if (keep->count(o))
+          any_kept = true;
+        else
+          all_kept = false;
+      }
+      if (any_kept) {
+        Assert(all_kept, "('cloth chunk mixes kept and dropped objects', " + SetRepr(objs) + ")");
+        out.push_back(Found{mc, std::move(cloths), std::move(objs)});
+      }
+    }
   }
 }
 
@@ -293,27 +306,34 @@ std::vector<Found> FindCloth(const core::Model& suit, const std::optional<std::s
 std::vector<Spec> PrepCloth(const core::Model& suit, const std::optional<std::set<int64_t>>& keep, Objects& objects) {
   std::vector<Spec> out;
   for (Found& f : FindCloth(suit, keep)) {
-    Where where;
-    for (size_t oid = 0; oid < objects.size(); ++oid) {
-      if (!objects[oid]) continue;
-      const auto& ps = objects[oid]->ps;
-      for (size_t k = 0; k < ps.size(); ++k)
-        if (ps[k]->model == &suit && ps[k]->obj_id == f.obj)
-          where.Set(ps[k]->decl_index, WhereEntry{static_cast<int64_t>(oid), static_cast<int64_t>(k), ps[k]});
-    }
-    Assert(!where.empty(), "('cloth object not in the converted model', " + Str(f.obj) + ")");
+    std::vector<SheetSpec> sheets;
+    sheets.reserve(f.cloths.size());
     std::vector<int64_t> owners;
-    for (const auto& [decl, e] : where.items())
-      if (std::find(owners.begin(), owners.end(), e.oid) == owners.end()) owners.push_back(e.oid);
+    for (const ClothEntry& entry : f.cloths) {
+      Where where;
+      for (size_t oid = 0; oid < objects.size(); ++oid) {
+        if (!objects[oid]) continue;
+        const auto& ps = objects[oid]->ps;
+        for (size_t k = 0; k < ps.size(); ++k)
+          if (ps[k]->model == &suit && ps[k]->obj_id == entry.obj)
+            where.Set(ps[k]->decl_index, WhereEntry{static_cast<int64_t>(oid), static_cast<int64_t>(k), ps[k]});
+      }
+      Assert(!where.empty(), "('cloth object not in the converted model', " + Str(entry.obj) + ")");
+      for (const auto& [decl, e] : where.items())
+        if (std::find(owners.begin(), owners.end(), e.oid) == owners.end()) owners.push_back(e.oid);
+      sheets.push_back(SheetSpec{entry.off, entry.obj, std::move(where)});
+    }
     Assert(owners.size() == 1, "('cloth decls landed in several objects', " + SetRepr(owners) + ")");
     const int64_t owner = owners[0];
     const core::Object& ob = Obj(objects, owner);
     Assert(ob.pal.empty(), "('cloth writes a skinned object', " + Str(owner) + ", " + ListRepr(ob.pal) + ")");
-    for (const auto& [decl, e] : where.items()) {
-      e.part->writable = true;
-      e.part->bust.reset();  // one writer per decl: the cloth owns these vertices
+    for (const SheetSpec& sh : sheets) {
+      for (const auto& [decl, e] : sh.where.items()) {
+        e.part->writable = true;
+        e.part->bust.reset();  // one writer per decl: the cloth owns these vertices
+      }
     }
-    out.push_back(Spec{f.mc, std::move(f.cloths), f.obj, owner, std::move(where)});
+    out.push_back(Spec{f.mc, std::move(sheets), owner});
   }
   return out;
 }
@@ -321,13 +341,14 @@ std::vector<Spec> PrepCloth(const core::Model& suit, const std::optional<std::se
 // ------------------------------------------------------------------ band_motion (231-331)
 void BandMotion(const Spec& spec, Objects& objects, int64_t chest, double fade, double sink) {
   if (spec.owner != chest) return;
-  if (spec.where.empty()) Fail("StopIteration");
-  const core::Model* model = spec.where.items()[0].second.part->model;
+  if (spec.sheets.empty() || spec.sheets[0].where.empty()) Fail("StopIteration");
+  const core::Model* model = spec.sheets[0].where.items()[0].second.part->model;
   if (!model) Fail("AttributeError: 'NoneType' object has no attribute 'cat'");
   const Blob& d = model->Cat();
   const be::Reader rd = Rd(d);
-  std::map<int64_t, std::set<int64_t>> written;  // decl -> written vertices (membership only)
-  for (int64_t c : spec.cloths) {
+  std::map<std::pair<int64_t, int64_t>, std::set<int64_t>> written;  // (obj, decl) -> written vertices (membership only)
+  for (const SheetSpec& sh : spec.sheets) {
+    const int64_t c = sh.off;
     const int64_t gw = c + rd.U32(c + 0x30);
     if (!SliceIs(d, gw, "GRID_WRITE")) Fail("AssertionError");
     Assert(rd.U32(gw + 0x28) == 0, "a second GRID_WRITE on a DOAX2 shirt");
@@ -336,15 +357,27 @@ void BandMotion(const Spec& spec, Objects& objects, int64_t chest, double fade, 
       const uint32_t w = rd.U32(p);
       if (!(w & 0x80000000u)) {
         const int64_t dk = (w >> 24) & 0x7F, off = w & 0xFFFFFF;
-        const WhereEntry* e = spec.where.Find(dk);
+        const WhereEntry* e = sh.where.Find(dk);
         if (!e) Fail("KeyError: " + Str(dk));
         const int64_t stride = DeclSrc(*e->part).Stride();
         if (stride == 0) Fail("ZeroDivisionError: integer modulo by zero");
         if (off % stride != 0) Fail("AssertionError");
-        written[dk].insert(off / stride);
+        written[{sh.obj, dk}].insert(off / stride);
         ++seen;
       }
       p += 4;
+    }
+  }
+  struct SheetWhereItem {
+    int64_t obj = 0;
+    int64_t dk = 0;
+    WhereEntry e;
+  };
+  std::vector<SheetWhereItem> items;
+  std::set<std::pair<int64_t, int64_t>> seen_od;
+  for (const SheetSpec& sh : spec.sheets) {
+    for (const auto& [dk, e] : sh.where.items()) {
+      if (seen_od.insert({sh.obj, dk}).second) items.push_back(SheetWhereItem{sh.obj, dk, e});
     }
   }
   const core::Object& chest_ob = Obj(objects, chest);
@@ -358,9 +391,9 @@ void BandMotion(const Spec& spec, Objects& objects, int64_t chest, double fade, 
     for (const Vec3& x : p->bust->second) up.push_back(x);
   }
   Assert(any_top, "a chest cloth with no moving piece above it");
-  for (const auto& [dk, e] : spec.where.items()) {
-    core::Part& part = *e.part;
-    const auto wit = written.find(dk);
+  for (const SheetWhereItem& it : items) {
+    core::Part& part = *it.e.part;
+    const auto wit = written.find({it.obj, it.dk});
     std::vector<int64_t> band;
     for (int64_t j = 0; j < static_cast<int64_t>(part.verts.size()); ++j)
       if (wit == written.end() || !wit->second.count(j)) band.push_back(j);
@@ -389,12 +422,12 @@ void BandMotion(const Spec& spec, Objects& objects, int64_t chest, double fade, 
   // The skin under the shirt. band_pts walks each part's band set in CPython's iteration order (it reaches the argsort
   // below through ties).
   std::vector<Vec3> band_pts, cloth_pts;
-  for (const auto& [dk, e] : spec.where.items())
-    if (e.part->band)
-      for (int64_t j : PySetOrder(std::vector<int64_t>(e.part->band->begin(), e.part->band->end())))
-        band_pts.push_back(e.part->verts[static_cast<size_t>(j)].pos);
-  for (const auto& [dk, e] : spec.where.items())
-    for (const core::Vert& v : e.part->verts) cloth_pts.push_back(v.pos);
+  for (const SheetWhereItem& it : items)
+    if (it.e.part->band)
+      for (int64_t j : PySetOrder(std::vector<int64_t>(it.e.part->band->begin(), it.e.part->band->end())))
+        band_pts.push_back(it.e.part->verts[static_cast<size_t>(j)].pos);
+  for (const SheetWhereItem& it : items)
+    for (const core::Vert& v : it.e.part->verts) cloth_pts.push_back(v.pos);
   if (band_pts.empty()) return;
   for (core::Part* p : chest_ob.ps) {
     if (!p->bust || p->model == model) continue;
@@ -543,12 +576,12 @@ void MoveBustColliders(Blob& blob, int64_t C, const std::optional<std::array<dou
 }
 
 // ------------------------------------------------------------------ _port_cloth (385-463)
-void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const Spec& spec, const std::vector<tpr::ObjGeo>& geos,
-               const core::PyDict<int64_t, Vec3>& bind4, const core::Maps& maps, std::vector<Pin>* pins_out,
-               const std::optional<std::array<double, 2>>& peak) {
+void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const SheetSpec& sheet, int64_t owner,
+               const std::vector<tpr::ObjGeo>& geos, const core::PyDict<int64_t, Vec3>& bind4, const core::Maps& maps,
+               std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak) {
   auto u = [&](int64_t o) { return static_cast<int64_t>(Rd(blob).U32(o)); };
   (void)u(C + 0x14);  // the cloth's name (report only); its offset read can raise
-  const Mapper f(suit, spec.obj, spec.where, maps, bind4.At(spec.owner));
+  const Mapper f(suit, sheet.obj, sheet.where, maps, bind4.At(owner));
   // grid nodes
   const int64_t gd = C + u(C + 0x24);
   if (!SliceIs(blob, gd, "GRID_DATA")) Fail("AssertionError");
@@ -577,28 +610,31 @@ void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const Spec& spec,
     }
   }
   for (int64_t i = 0; i < n; ++i) PutF3(blob, base + 48 * i, nodes_new[static_cast<size_t>(i)]);
-  // pinned nodes: rest position in the same frame
+  // pinned nodes: rest position in the same frame for root_bone pins; non-root bone pins keep bone-local coords
   const int64_t fg = C + u(C + 0x2C);
   if (!SliceIs(blob, fg, "FIX_GRID")) Fail("AssertionError");
   const int64_t fo = u(fg + 0x14), fc = u(fg + 0x1C);
   const int64_t form = u(fg + 0x10);
   Assert(form == 1 || form == 2, "('FIX_GRID form', " + Str(form) + ")");
   if (u(fg + 0x10) == 2) {
-    Assert(u(fg + 0x24) == spec.obj,
-           "('FIX_GRID names another object', " + Str(u(fg + 0x24)) + ", " + Str(spec.obj) + ")");
-    be::PackIntoU32(blob, fg + 0x24, static_cast<uint64_t>(spec.owner));
+    Assert(u(fg + 0x24) == sheet.obj,
+           "('FIX_GRID names another object', " + Str(u(fg + 0x24)) + ", " + Str(sheet.obj) + ")");
+    be::PackIntoU32(blob, fg + 0x24, static_cast<uint64_t>(owner));
   }
+  const int64_t root_bone = u(C + u(C + 0x20) + 0x30);
   for (int64_t k = 0; k < fc; ++k) {
     const int64_t at = fg + fo + 0x20 * k;
-    const Vec3 nv = f(F3(blob, at));
-    PutF3(blob, at, nv);
-    if (pins_out) pins_out->push_back(Pin{at, nv});
+    if (u(at + 0x10) == root_bone) {
+      const Vec3 nv = f(F3(blob, at));
+      PutF3(blob, at, nv);
+      if (pins_out) pins_out->push_back(Pin{at, nv});
+    }
   }
   MoveBustColliders(blob, C, peak);
   // writes
   const int64_t gw = C + u(C + 0x30);
   if (!SliceIs(blob, gw, "GRID_WRITE")) Fail("AssertionError");
-  be::PackIntoU32(blob, gw + 0x18, static_cast<uint64_t>(spec.owner));
+  be::PackIntoU32(blob, gw + 0x18, static_cast<uint64_t>(owner));
   (void)u(gw + 0x20);  // nodes_listed (report only)
   const int64_t nwrite = u(gw + 0x24);
   int64_t p = gw + u(gw + 0x14), seen = 0;
@@ -610,7 +646,7 @@ void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const Spec& spec,
       node = w & 0x7FFFFFFF;
     } else {
       const int64_t dk = (w >> 24) & 0x7F, off = w & 0xFFFFFF;
-      const WhereEntry* e = spec.where.Find(dk);
+      const WhereEntry* e = sheet.where.Find(dk);
       if (!e) Fail("KeyError: " + Str(dk));
       const int64_t sstride = DeclSrc(*e->part).Stride();
       if (sstride == 0) Fail("ZeroDivisionError: integer modulo by zero");
@@ -626,14 +662,25 @@ void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const Spec& spec,
       const Vec3& own = bind4.At(e->oid);
       if (!node) Fail("TypeError: 'NoneType' object is not subscriptable");
       if (*node >= n) Fail("IndexError: list index out of range");
-      worst = PyMax(worst, MathDist(Vec3{pos[0] - own[0], pos[1] - own[1], pos[2] - own[2]},
-                                    nodes_new[static_cast<size_t>(*node)]));
+      const Vec3 v_loc{pos[0] - own[0], pos[1] - own[1], pos[2] - own[2]};
+      const Vec3& n_new = nodes_new[static_cast<size_t>(*node)];
+      const double err_new = MathDist(v_loc, n_new);
+      if (err_new >= 0.001 && e->part->has_srcv && j < static_cast<int64_t>(e->part->srcv.size())) {
+        const Vec3& sj = suit.joint.At(sheet.obj);
+        const Vec3& n_old = nodes_old[static_cast<size_t>(*node)];
+        const Vec3& sv = e->part->srcv[static_cast<size_t>(j)].pos;
+        const Vec3 delta_src{sv[0] - (n_old[0] + sj[0]), sv[1] - (n_old[1] + sj[1]), sv[2] - (n_old[2] + sj[2])};
+        const double err_src = MathDist(delta_src, Vec3{0.0, 0.0, 0.0});
+        const Vec3 delta_new{v_loc[0] - n_new[0], v_loc[1] - n_new[1], v_loc[2] - n_new[2]};
+        if (err_src < 0.001 || MathDist(delta_new, delta_src) >= 0.002) worst = PyMax(worst, err_new);
+      } else {
+        worst = PyMax(worst, err_new);
+      }
       ++seen;
     }
     p += 4;
   }
   Assert(worst < 0.001, "('a grid node left its vertex', " + core::ReprD(worst) + ")");
-  (void)u(C + u(C + 0x20) + 0x30);  // the report's root bone and first pin bone: reads that can raise
   (void)u(fg + fo + 0x10);
 }
 }  // namespace
@@ -644,10 +691,11 @@ std::vector<uint8_t> BuildCloth(const core::Model& suit, const Spec& spec, const
                                 std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak) {
   const Blob& d = suit.Cat();
   const be::Reader rd = Rd(d);
-  if (spec.cloths.empty()) Fail("ValueError: max() arg is an empty sequence");
+  if (spec.sheets.empty()) Fail("ValueError: max() arg is an empty sequence");
   int64_t end = 0;
   bool first = true;
-  for (int64_t c : spec.cloths) {
+  for (const SheetSpec& sh : spec.sheets) {
+    const int64_t c = sh.off;
     const int64_t e = c + rd.U32(c + 0x14) + rd.U32(c + 0x18);
     if (first || e > end) end = e;
     first = false;
@@ -656,7 +704,8 @@ std::vector<uint8_t> BuildCloth(const core::Model& suit, const Spec& spec, const
   const int64_t a = std::clamp<int64_t>(spec.mc, 0, len), b = std::clamp<int64_t>(end, 0, len);
   Blob blob(d.begin() + a, d.begin() + std::max(a, b));
   Assert(end == len || SliceIs(d, end, "MULTI_CLOTH"), "('cloth does not end at the next chunk', '" + Hex(end) + "')");
-  for (int64_t c : spec.cloths) PortCloth(blob, c - spec.mc, suit, spec, geos, bind4, maps, pins_out, peak);
+  for (const SheetSpec& sh : spec.sheets)
+    PortCloth(blob, sh.off - spec.mc, suit, sh, spec.owner, geos, bind4, maps, pins_out, peak);
   return blob;
 }
 

@@ -2690,39 +2690,43 @@ static void TestSessionFilesAndGuard() {
   CHECK(doa4::costumes::DecideLoad(&gb, no_files.guest, 13, ayane_model).rule == doa4::costumes::GuardRule::kEmptySlot);
 }
 
-// Vanilla lobby LoadImport invariance (X041 + X044 Wave 1): LoadImport(..., /*suit_split_override=*/true) on an
-// untouched retail FakeGuest (kSplitTable[5/12/13] retail) accepts Kasumi (0xA31000), Lei Fang (0xD53000), and Ayane
-// (0x967000) suits without modifying kSplitTable and produces the exact same ImportChecksum as when WriteSuitSplits was called.
+// Vanilla lobby LoadImport invariance (X041 + X044 Wave 1 + Wave 2): LoadImport(..., /*suit_split_override=*/true) on
+// an untouched retail FakeGuest (kSplitTable[5/12/13/20] retail) accepts Kasumi (0xD53000), Lei Fang (0xD53000), Ayane
+// (0x967000), and Christie (0xD53000) suits without modifying kSplitTable and produces the exact same ImportChecksum as
+// when WriteSuitSplits was called.
 static void TestLoadImportKasumiSplitOverride() {
   World w;
   WriteText(w.import / "manifest.txt",
             "doax2-suits 1\nconverter test\n" +
                 w.Line("suit 5 own:7 269 270 509 510 vks_ch_d 0", "vks_ch_d_0", 1) +
-                w.LineSized("suit 5 append 1640 1641 509 510 vks_sp_d 0", "vks_sp_d_0", 7, 0xA31000, 0x10000) +
+                w.LineSized("suit 5 append 1640 1641 509 510 vks_sp_d 0", "vks_sp_d_0", 7, 0xD53000, 0x10000) +
                 w.LineSized("suit 12 append 1688 1689 517 518 vle_on_i 4", "vle_on_i_4", 9, 0xD53000, 0x10000) +
-                w.LineSized("suit 13 append 1690 1691 543 544 vay_dl_f 3", "vay_dl_f_3", 11, 0x967000, 0x10000));
+                w.LineSized("suit 13 append 1690 1691 543 544 vay_dl_f 3", "vay_dl_f_3", 11, 0x967000, 0x10000) +
+                w.LineSized("suit 20 append 1670 1671 557 558 vcr_sk_l 0", "vcr_sk_l_0", 13, 0xD53000, 0x10000));
   FakeGuest retail_no_override;
   const auto bytes_before = retail_no_override.bytes;
   const ImportStatus s_default = LoadImport(w.import, w.game, retail_no_override.guest);
-  CHECK(s_default.suits.size() == 1 && s_default.skipped.size() == 3);
-  CHECK(SkippedAt(s_default, 0) == "vks_sp_d c0: the model file is 0xA31000 bytes, over her budget of 0xA00000");
+  CHECK(s_default.suits.size() == 1 && s_default.skipped.size() == 4);
+  CHECK(SkippedAt(s_default, 0) == "vks_sp_d c0: the model file is 0xD53000 bytes, over her budget of 0xA00000");
 
   FakeGuest retail_override;
   const auto override_before = retail_override.bytes;
   const ImportStatus s_override = LoadImport(w.import, w.game, retail_override.guest, /*suit_split_override=*/true);
-  CHECK(s_override.suits.size() == 4 && s_override.skipped.empty());
+  CHECK(s_override.suits.size() == 5 && s_override.skipped.empty());
   CHECK(retail_override.bytes == override_before);
   CHECK(retail_override.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kKasumiCharacter) == 0xA00000u);
   CHECK(retail_override.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kLeifangCharacter) == 0xC00000u);
   CHECK(retail_override.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kAyaneCharacter) == 0x900000u);
+  CHECK(retail_override.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kChristieCharacter) == 0xC40000u);
 
   FakeGuest patched_split;
   doa4::costumes::WriteSuitSplits(patched_split.guest);
-  CHECK(patched_split.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kKasumiCharacter) == 0xB00000u);
+  CHECK(patched_split.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kKasumiCharacter) == 0xE00000u);
   CHECK(patched_split.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kLeifangCharacter) == 0xE00000u);
   CHECK(patched_split.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kAyaneCharacter) == 0xA00000u);
+  CHECK(patched_split.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kChristieCharacter) == 0xE00000u);
   const ImportStatus s_patched = LoadImport(w.import, w.game, patched_split.guest);
-  CHECK(s_patched.suits.size() == 4 && s_patched.skipped.empty());
+  CHECK(s_patched.suits.size() == 5 && s_patched.skipped.empty());
 
   const std::string cksum_default = ImportChecksum(s_default);
   const std::string cksum_override = ImportChecksum(s_override);

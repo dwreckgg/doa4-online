@@ -2636,18 +2636,18 @@ static void TestKasumiSplitGate() {
   }
 }
 
-// write_kasumi_split (X041 Task 2): WriteKasumiSplit writes exactly 8 bytes {0xB00000, 0x200000} at kSplitTable + 40
-// (char 5), leaving every other character's split untouched; CheckSuit then accepts 0xA50000 and 0xB00000 Kasumi bodies
-// and rejects 0xB00001; WriteSplitsAndCheck accepts kasDA.tpr (5144576 B) and 0x900000 inside the remaining 0x900000 head
-// budget while rejecting 0x900001.
+// write_kasumi_split (X041 Task 2; Wave 2 raised to 0xE00000): WriteKasumiSplit writes exactly 8 bytes
+// {0xE00000, 0x200000} at kSplitTable + 40 (char 5), leaving every other character's split untouched; CheckSuit then
+// accepts 0xA50000 and 0xE00000 Kasumi bodies and rejects 0xE00001; WriteSplitsAndCheck accepts kasDA.tpr (5144576 B)
+// and 0x600000 inside the remaining 0x600000 head budget while rejecting 0x600001.
 static void TestWriteKasumiSplit() {
   std::printf("group: write_kasumi_split\n");
-  CHECK(kKasumiCharacter == 5 && kKasumiSplit.tpr == 0xB00000u && kKasumiSplit.cat == 0x200000u);
+  CHECK(kKasumiCharacter == 5 && kKasumiSplit.tpr == 0xE00000u && kKasumiSplit.cat == 0x200000u);
   FakeGuest g;
   const std::vector<uint8_t> before = SplitBytes(g);
   WriteKasumiSplit(g.guest);
   CHECK(g.written.size() == 8);
-  const std::vector<uint8_t> want = {0x00, 0xB0, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00};
+  const std::vector<uint8_t> want = {0x00, 0xE0, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00};
   std::vector<uint8_t> got;
   for (uint32_t i = 0; i < 8; ++i) got.push_back(g.Get(kSplitTable + 40 + i));
   CHECK(got == want);
@@ -2655,12 +2655,12 @@ static void TestWriteKasumiSplit() {
   bool others_equal = before.size() == after.size();
   for (size_t i = 0; others_equal && i < before.size(); ++i) others_equal = (i / 8 == 5) || before[i] == after[i];
   CHECK(others_equal);
-  // CheckSuit sees the raised 0xB00000 body budget (accepts 0xA50000 and 0xB00000, rejects 0xB00001).
+  // CheckSuit sees the raised 0xE00000 body budget (accepts 0xA50000 and 0xE00000, rejects 0xE00001).
   ExpectCheckExactOn(g, WithSizes(MakeSuit(5, 7, 269, 270, 509, 510, "ks_a5"), 0xA50000, 0x200000), "");
-  ExpectCheckExactOn(g, WithSizes(MakeSuit(5, 7, 269, 270, 509, 510, "ks_b0"), 0xB00000, 0x200000), "");
-  ExpectCheckExactOn(g, WithSizes(MakeSuit(5, 7, 269, 270, 509, 510, "ks_b1"), 0xB00001, 0x200000),
-                     "the model file is 0xB00001 bytes, over her budget of 0xB00000");
-  // WriteSplitsAndCheck checks Kasumi's head part against remaining 0x1400000 - 0xB00000 = 0x900000.
+  ExpectCheckExactOn(g, WithSizes(MakeSuit(5, 7, 269, 270, 509, 510, "ks_e0"), 0xE00000, 0x200000), "");
+  ExpectCheckExactOn(g, WithSizes(MakeSuit(5, 7, 269, 270, 509, 510, "ks_e1"), 0xE00001, 0x200000),
+                     "the model file is 0xE00001 bytes, over her budget of 0xE00000");
+  // WriteSplitsAndCheck checks Kasumi's head part against remaining 0x1400000 - 0xE00000 = 0x600000.
   auto kas_rec = [](const char* key, uint64_t part_tpr) {
     SplitRecord r;
     r.key = key;
@@ -2669,75 +2669,94 @@ static void TestWriteKasumiSplit() {
     r.parts.push_back({{"kasDA.tpr", part_tpr}, {"kasDA.cat", 0x10000}});
     return r;
   };
-  CHECK(WriteSplitsAndCheck(g.guest, {kas_rec("k/da", 5144576u), kas_rec("k/max", 0x900000u)}).empty());
-  const auto refused = WriteSplitsAndCheck(g.guest, {kas_rec("k/over", 0x900001u)});
+  CHECK(WriteSplitsAndCheck(g.guest, {kas_rec("k/da", 5144576u), kas_rec("k/max", 0x600000u)}).empty());
+  const auto refused = WriteSplitsAndCheck(g.guest, {kas_rec("k/over", 0x600001u)});
   CHECK(refused.size() == 1 && refused.count("k/over") &&
-        refused.at("k/over") == "head part tpr kasDA.tpr is 0x900001 bytes, over the room left 0x900000");
+        refused.at("k/over") == "head part tpr kasDA.tpr is 0x600001 bytes, over the room left 0x600000");
 }
 
-// check_suit_kasumi_split_override (X041 final review fix): CheckSuit(..., /*kasumi_split_override=*/true) on an
-// untouched retail FakeGuest (kSplitTable[5] == 0xA00000) accepts 0xA31000 and 0xB00000, rejects 0xB00001, and leaves
-// guest memory untouched (g.written.empty()); kasumi_split_override == false still rejects 0xA31000, and other
-// characters' split budgets are unchanged.
+// check_suit_kasumi_split_override (X041 + Wave 2): CheckSuit(..., /*suit_split_override=*/true) on an untouched retail
+// FakeGuest (kSplitTable[5] == 0xA00000, [20] == 0xC40000) accepts up to the override budgets (Kasumi 0xE00000,
+// Lei Fang 0xE00000, Ayane 0xA00000, Christie 0xE00000), rejects budget+1, and leaves guest memory untouched.
 static void TestCheckSuitKasumiSplitOverride() {
   std::printf("group: check_suit_kasumi_split_override\n");
   FakeGuest g;
   CHECK(g.Be32(kSplitTable + 8 * kKasumiCharacter) == 0xA00000u);  // precondition: retail Kasumi split
   const Suit s_a31 = WithSizes(MakeSuit(5, -1, 1640, 1641, 509, 510, "vks_sp_d"), 0xA31000, 0x200000);
-  const Suit s_b0 = WithSizes(MakeSuit(5, -1, 1640, 1641, 509, 510, "ks_b0"), 0xB00000, 0x200000);
-  const Suit s_b1 = WithSizes(MakeSuit(5, -1, 1640, 1641, 509, 510, "ks_b1"), 0xB00001, 0x200000);
+  const Suit s_e0 = WithSizes(MakeSuit(5, -1, 1640, 1641, 509, 510, "ks_e0"), 0xE00000, 0x200000);
+  const Suit s_e1 = WithSizes(MakeSuit(5, -1, 1640, 1641, 509, 510, "ks_e1"), 0xE00001, 0x200000);
   const Suit ay_over = WithSizes(MakeSuit(13, -1, 275, 276, 543, 544, "ay_over"), 0xA31000, 0x100000);
   // Default / override=false: retail 0xA00000 rejects 0xA31000.
   CHECK(CheckSuit(g.guest, s_a31) == "the model file is 0xA31000 bytes, over her budget of 0xA00000");
   CHECK(CheckSuit(g.guest, s_a31, false) == "the model file is 0xA31000 bytes, over her budget of 0xA00000");
-  // override=true: accepts 0xA31000 and 0xB00000, rejects 0xB00001, leaves guest untouched.
+  // override=true: accepts 0xA31000 and 0xE00000, rejects 0xE00001, leaves guest untouched.
   CHECK(CheckSuit(g.guest, s_a31, true).empty());
-  CHECK(CheckSuit(g.guest, s_b0, true).empty());
-  CHECK(CheckSuit(g.guest, s_b1, true) == "the model file is 0xB00001 bytes, over her budget of 0xB00000");
+  CHECK(CheckSuit(g.guest, s_e0, true).empty());
+  CHECK(CheckSuit(g.guest, s_e1, true) == "the model file is 0xE00001 bytes, over her budget of 0xE00000");
   // Non-overridden character keeps her own retail split (Hitomi: 0xC00000) even with override=true;
-  // Ayane (0x900000 -> 0xA00000) and Lei Fang (0xC00000 -> 0xE00000) get their overrides without modifying guest memory.
+  // Ayane (0x900000 -> 0xA00000), Lei Fang (0xC00000 -> 0xE00000), and Christie (0xC40000 -> 0xE00000) get overrides.
   const Suit ht_over = WithSizes(MakeSuit(21, -1, 347, 348, 559, 560, "ht_over"), 0xC00001, 0x100000);
   const Suit ay_fit = WithSizes(MakeSuit(13, -1, 275, 276, 543, 544, "vay_dl_f"), 0x967000, 0x100000);
   const Suit le_fit = WithSizes(MakeSuit(12, -1, 1688, 1689, 517, 518, "vle_on_i"), 0xD53000, 0x100000);
   const Suit le_over = WithSizes(MakeSuit(12, -1, 1688, 1689, 517, 518, "le_over"), 0xE00001, 0x100000);
+  const Suit cr_fit = WithSizes(MakeSuit(20, -1, 1670, 1671, 557, 558, "vcr_sk_l"), 0xD53000, 0x100000);
+  const Suit cr_over = WithSizes(MakeSuit(20, -1, 1670, 1671, 557, 558, "cr_over"), 0xE00001, 0x100000);
   CHECK(CheckSuit(g.guest, ay_fit, false) == "the model file is 0x967000 bytes, over her budget of 0x900000");
   CHECK(CheckSuit(g.guest, ay_fit, true).empty());
   CHECK(CheckSuit(g.guest, ay_over, true) == "the model file is 0xA31000 bytes, over her budget of 0xA00000");
   CHECK(CheckSuit(g.guest, le_fit, false) == "the model file is 0xD53000 bytes, over her budget of 0xC00000");
   CHECK(CheckSuit(g.guest, le_fit, true).empty());
   CHECK(CheckSuit(g.guest, le_over, true) == "the model file is 0xE00001 bytes, over her budget of 0xE00000");
+  CHECK(CheckSuit(g.guest, cr_fit, false) == "the model file is 0xD53000 bytes, over her budget of 0xC40000");
+  CHECK(CheckSuit(g.guest, cr_fit, true).empty());
+  CHECK(CheckSuit(g.guest, cr_over, true) == "the model file is 0xE00001 bytes, over her budget of 0xE00000");
   CHECK(CheckSuit(g.guest, ht_over, true) == "the model file is 0xC00001 bytes, over her budget of 0xC00000");
   CHECK(g.written.empty());
   CHECK(g.Be32(kSplitTable + 8 * kKasumiCharacter) == 0xA00000u);
   CHECK(g.Be32(kSplitTable + 8 * kLeifangCharacter) == 0xC00000u);
   CHECK(g.Be32(kSplitTable + 8 * kAyaneCharacter) == 0x900000u);
+  CHECK(g.Be32(kSplitTable + 8 * kChristieCharacter) == 0xC40000u);
 }
 
-// write_suit_splits (Wave 1 Task 5): WriteSuitSplits writes all three kSuitSplitOverrides entries (Kasumi 5, Lei Fang 12,
-// Ayane 13), leaving every other character untouched, and preserves kWholeTpr - split.tpr >= max retail head tpr for each.
+// write_suit_splits (Wave 1 Task 5 + Wave 2 Task 1): WriteSuitSplits writes all four kSuitSplitOverrides entries
+// (Kasumi 5, Lei Fang 12, Ayane 13, Christie 20), leaving every other character untouched, and preserves
+// kWholeTpr - split.tpr >= 0x600000 (>= max retail head tpr) for each.
 static void TestWriteSuitSplits() {
   std::printf("group: write_suit_splits\n");
+  CHECK(kKasumiCharacter == 5 && kKasumiSplit.tpr == 0xE00000u && kKasumiSplit.cat == 0x200000u);
   CHECK(kLeifangCharacter == 12 && kLeifangSplit.tpr == 0xE00000u && kLeifangSplit.cat == 0x200000u);
   CHECK(kAyaneCharacter == 13 && kAyaneSplit.tpr == 0xA00000u && kAyaneSplit.cat == 0x200000u);
+  CHECK(kChristieCharacter == 20 && kChristieSplit.tpr == 0xE00000u && kChristieSplit.cat == 0x200000u);
+  CHECK(SuitSplitOverrideFor(kKasumiCharacter) != nullptr &&
+        SuitSplitOverrideFor(kKasumiCharacter)->tpr == 0xE00000u);
+  CHECK(SuitSplitOverrideFor(kChristieCharacter) != nullptr &&
+        SuitSplitOverrideFor(kChristieCharacter)->tpr == 0xE00000u);
+  CHECK(std::size(kSuitSplitOverrides) == 4);
+  for (const SuitSplitEntry& e : kSuitSplitOverrides) {
+    CHECK(kWholeTpr - e.split.tpr >= 0x600000u);
+  }
   FakeGuest g;
   const std::vector<uint8_t> before = SplitBytes(g);
   WriteSuitSplits(g.guest);
-  CHECK(g.written.size() == 24);
-  CHECK(g.Be32(kSplitTable + 8 * kKasumiCharacter) == 0xB00000u &&
+  CHECK(g.written.size() == 32);
+  CHECK(g.Be32(kSplitTable + 8 * kKasumiCharacter) == 0xE00000u &&
         g.Be32(kSplitTable + 8 * kKasumiCharacter + 4) == 0x200000u);
   CHECK(g.Be32(kSplitTable + 8 * kLeifangCharacter) == 0xE00000u &&
         g.Be32(kSplitTable + 8 * kLeifangCharacter + 4) == 0x200000u);
   CHECK(g.Be32(kSplitTable + 8 * kAyaneCharacter) == 0xA00000u &&
         g.Be32(kSplitTable + 8 * kAyaneCharacter + 4) == 0x200000u);
+  CHECK(g.Be32(kSplitTable + 8 * kChristieCharacter) == 0xE00000u &&
+        g.Be32(kSplitTable + 8 * kChristieCharacter + 4) == 0x200000u);
   const std::vector<uint8_t> after = SplitBytes(g);
   bool others_equal = before.size() == after.size();
   for (size_t i = 0; others_equal && i < before.size(); ++i) {
     const uint32_t ch = uint32_t(i / 8);
-    others_equal = (ch == 5 || ch == 12 || ch == 13) || before[i] == after[i];
+    others_equal = (ch == 5 || ch == 12 || ch == 13 || ch == 20) || before[i] == after[i];
   }
   CHECK(others_equal);
   // Head-part room checks against each girl's largest retail head .tpr:
-  //   Kasumi kasDA.tpr = 5144576 B <= 0x900000; Lei Fang leiDA.tpr = 4200448 B <= 0x600000; Ayane ayaAA.tpr = 2394112 B <= 0xA00000.
+  //   Kasumi kasDA.tpr = 5144576 B <= 0x600000; Lei Fang leiDA.tpr = 4200448 B <= 0x600000;
+  //   Ayane ayaAA.tpr = 2394112 B <= 0xA00000; Christie criAA.tpr = 3287040 B <= 0x600000.
   auto mk = [](uint8_t ch, const char* key, uint64_t body_tpr, uint64_t part_tpr) {
     SplitRecord r;
     r.key = key;
@@ -2746,13 +2765,17 @@ static void TestWriteSuitSplits() {
     r.parts.push_back({{"h.tpr", part_tpr}, {"h.cat", 0x90000}});
     return r;
   };
-  CHECK(WriteSplitsAndCheck(g.guest, {mk(5, "k/da", 0xA5B000, 5144576u), mk(12, "l/da", 0xD53000, 4200448u),
-                                      mk(12, "l/max", 0xE00000, 0x600000u), mk(13, "a/aa", 0x967000, 2394112u),
-                                      mk(13, "a/max", 0xA00000, 0xA00000u)})
+  CHECK(WriteSplitsAndCheck(g.guest, {mk(5, "k/da", 0xD53000, 5144576u), mk(5, "k/max", 0xE00000, 0x600000u),
+                                      mk(12, "l/da", 0xD53000, 4200448u), mk(12, "l/max", 0xE00000, 0x600000u),
+                                      mk(13, "a/aa", 0x967000, 2394112u), mk(13, "a/max", 0xA00000, 0xA00000u),
+                                      mk(20, "c/aa", 0xD53000, 3287040u), mk(20, "c/max", 0xE00000, 0x600000u)})
             .empty());
-  const auto refused = WriteSplitsAndCheck(g.guest, {mk(12, "l/over", 0xD53000, 0x600001u),
-                                                     mk(13, "a/over", 0x967000, 0xA00001u)});
-  CHECK(refused.size() == 2 && refused.count("l/over") && refused.count("a/over"));
+  const auto refused = WriteSplitsAndCheck(g.guest, {mk(5, "k/over", 0xD53000, 0x600001u),
+                                                     mk(12, "l/over", 0xD53000, 0x600001u),
+                                                     mk(13, "a/over", 0x967000, 0xA00001u),
+                                                     mk(20, "c/over", 0xD53000, 0x600001u)});
+  CHECK(refused.size() == 4 && refused.count("k/over") && refused.count("l/over") && refused.count("a/over") &&
+        refused.count("c/over"));
 }
 
 // retail_leon_unaffected: the table's bytes for every character but 8 are equal before and after the Leon write; 8's are

@@ -3859,7 +3859,7 @@ static void TestOracle041All() {
         static_cast<unsigned long long>(girl->budget_tpr), static_cast<unsigned long long>(girl->budget_cat));
     if (stem == "vks_sp_d_0") {
       checked_vks_sp_d = true;
-      CKF(girl->budget_tpr == 0xB00000u && x->tpr.size() == 10686464u && x->tpr.size() <= girl->budget_tpr,
+      CKF(girl->budget_tpr == 0xE00000u && x->tpr.size() == 10686464u && x->tpr.size() <= girl->budget_tpr,
           "vks_sp_d_0: .tpr %zu bytes (want 10686464 <= budget 0x%llx)", x->tpr.size(),
           static_cast<unsigned long long>(girl->budget_tpr));
       std::printf("  vks_sp_d_0 budget check: .tpr %zu B <= 0x%llx (%llu B)\n", x->tpr.size(),
@@ -3943,7 +3943,7 @@ static void TestOracle042All() {
         static_cast<unsigned long long>(girl->budget_tpr), static_cast<unsigned long long>(girl->budget_cat));
     if (stem == "vks_sp_d_0") {
       checked_vks_sp_d = true;
-      CKF(girl->budget_tpr == 0xB00000u && x->tpr.size() == 10686464u && x->tpr.size() <= girl->budget_tpr,
+      CKF(girl->budget_tpr == 0xE00000u && x->tpr.size() == 10686464u && x->tpr.size() <= girl->budget_tpr,
           "vks_sp_d_0: .tpr %zu bytes (want 10686464 <= budget 0x%llx)", x->tpr.size(),
           static_cast<unsigned long long>(girl->budget_tpr));
     }
@@ -4255,6 +4255,364 @@ static void TestFixForDisambiguatesByGirl() {
       tf.design, tf.colour, int(tf.neck), int(tf.slim));
 }
 
+// ---- Wave 2 Task 1 synthetic tests ----
+
+// Helper: build a synthetic MULTI_CLOTH .cat blob with N sheets (each 0x290 bytes).
+struct SynthPinDef {
+  core::Vec3 pos{};
+  uint32_t bone = 0;
+};
+struct SynthSheetDef {
+  uint32_t obj = 0;
+  uint32_t root_bone = 0;
+  std::vector<core::Vec3> nodes;
+  std::vector<SynthPinDef> pins;
+  uint32_t write_decl = 0;
+  uint32_t write_vert = 0;
+  uint32_t src_stride = 0x20;
+};
+static std::vector<uint8_t> BuildSynthMultiCloth(const std::vector<SynthSheetDef>& sheets) {
+  constexpr size_t kSheetSize = 0x290;
+  const size_t ctab_off = 0x30;
+  const size_t first_sheet = (ctab_off + 4 * sheets.size() + 15) & ~size_t(15);
+  std::vector<uint8_t> b(first_sheet + sheets.size() * kSheetSize, 0);
+  auto put_str = [&](size_t o, const char* s) { std::memcpy(b.data() + o, s, std::strlen(s)); };
+  auto put_u32 = [&](size_t o, uint32_t v) {
+    b[o] = uint8_t(v >> 24);
+    b[o + 1] = uint8_t(v >> 16);
+    b[o + 2] = uint8_t(v >> 8);
+    b[o + 3] = uint8_t(v);
+  };
+  auto put_f32 = [&](size_t o, float v) { put_u32(o, std::bit_cast<uint32_t>(v)); };
+  put_str(0, "MULTI_CLOTH");
+  put_u32(0x10, 2);  // ver
+  put_u32(0x18, static_cast<uint32_t>(sheets.size()));
+  put_u32(0x1C, static_cast<uint32_t>(ctab_off));
+  put_u32(0x20, 0);  // spare
+  for (size_t i = 0; i < sheets.size(); ++i) {
+    const SynthSheetDef& sd = sheets[i];
+    const size_t c = first_sheet + i * kSheetSize;
+    put_u32(ctab_off + 4 * i, static_cast<uint32_t>(c));
+    put_str(c, "CLOTH_DATA");
+    put_u32(c + 0x14, 0x280);  // name offset -> end = c + 0x280 + 0x10 = c + 0x290
+    put_u32(c + 0x18, 0x10);
+    put_u32(c + 0x20, 0x40);   // hdr info block
+    put_u32(c + 0x24, 0x80);   // GRID_DATA
+    put_u32(c + 0x2C, 0x140);  // FIX_GRID
+    put_u32(c + 0x30, 0x200);  // GRID_WRITE
+    put_u32(c + 0x38, 0x240);  // collider chain
+    // hdr info: root_bone at +0x30
+    put_u32(c + 0x40 + 0x30, sd.root_bone);
+    // GRID_DATA at c + 0x80
+    const size_t gd = c + 0x80;
+    put_str(gd, "GRID_DATA");
+    put_u32(gd + 0x14, 0x10);  // base = gd + 0x20
+    for (size_t ni = 0; ni < sd.nodes.size(); ++ni) {
+      const size_t q = gd + 0x20 + 48 * ni;
+      put_f32(q + 0, static_cast<float>(sd.nodes[ni][0]));
+      put_f32(q + 4, static_cast<float>(sd.nodes[ni][1]));
+      put_f32(q + 8, static_cast<float>(sd.nodes[ni][2]));
+      put_f32(q + 12, 1.0f);
+    }
+    // FIX_GRID at c + 0x140 (form 2)
+    const size_t fg = c + 0x140;
+    put_str(fg, "FIX_GRID");
+    put_u32(fg + 0x10, 2);  // form 2
+    put_u32(fg + 0x14, 0x30);
+    put_u32(fg + 0x1C, static_cast<uint32_t>(sd.pins.size()));
+    put_u32(fg + 0x24, sd.obj);
+    for (size_t pi = 0; pi < sd.pins.size(); ++pi) {
+      const size_t at = fg + 0x30 + 0x20 * pi;
+      put_f32(at + 0, static_cast<float>(sd.pins[pi].pos[0]));
+      put_f32(at + 4, static_cast<float>(sd.pins[pi].pos[1]));
+      put_f32(at + 8, static_cast<float>(sd.pins[pi].pos[2]));
+      put_u32(at + 0x10, sd.pins[pi].bone);
+    }
+    // GRID_WRITE at c + 0x200
+    const size_t gw = c + 0x200;
+    put_str(gw, "GRID_WRITE");
+    put_u32(gw + 0x14, 0x30);
+    put_u32(gw + 0x18, sd.obj);
+    put_u32(gw + 0x20, 1);  // nodes_listed
+    put_u32(gw + 0x24, 1);  // nwrite
+    put_u32(gw + 0x28, 0);  // single object
+    put_u32(gw + 0x30, 0x80000000u);  // select node 0
+    put_u32(gw + 0x34, (sd.write_decl << 24) | (sd.write_vert * sd.src_stride));
+  }
+  return b;
+}
+
+static tpr::Decl MakeSynthStrideDecl(uint32_t stride) {
+  tpr::Decl d;
+  core::Bytes tail(16, 0);
+  tail[4] = uint8_t(stride >> 24);
+  tail[5] = uint8_t(stride >> 16);
+  tail[6] = uint8_t(stride >> 8);
+  tail[7] = uint8_t(stride);
+  d.tails.push_back(std::move(tail));
+  return d;
+}
+
+static uint32_t ReadBe32(const std::vector<uint8_t>& b, size_t o) {
+  return (uint32_t(b[o]) << 24) | (uint32_t(b[o + 1]) << 16) | (uint32_t(b[o + 2]) << 8) | b[o + 3];
+}
+static float ReadBeF32(const std::vector<uint8_t>& b, size_t o) { return std::bit_cast<float>(ReadBe32(b, o)); }
+
+// Review Focus #4: duplicate-joint accessory tie-breaking (vcr_sk_l sid=39).
+static void TestAccessoryDuplicateJoint() {
+  Group("accessory_duplicate_joint");
+  auto add_node = [](core::Model& m, int64_t id, int64_t parent_idx, core::Vec3 j) {
+    const int64_t idx = static_cast<int64_t>(m.hie.size());
+    tpr::Node nd;
+    nd.id = id;
+    nd.parent = parent_idx;
+    if (parent_idx >= 0) m.hie[static_cast<size_t>(parent_idx)].children.push_back(idx);
+    m.hie.push_back(std::move(nd));
+    m.id2node.Set(id, idx);
+    m.joint.Set(id, j);
+    return idx;
+  };
+
+  core::Model body;
+  const int64_t b0_idx = add_node(body, 0, -1, {0.0, 0.24, 0.0});
+  add_node(body, 21, b0_idx, {0.0, 0.507, -0.04});
+
+  // Case 1: exact winner sid=20 (0.000 m) + offset loser sid=39 (0.045 m < 0.05) on same best_bid=21.
+  {
+    core::Model suit;
+    const int64_t s0_idx = add_node(suit, 0, -1, {0.0, 0.24, 0.0});
+    add_node(suit, 20, s0_idx, {0.0, 0.507, -0.04});
+    add_node(suit, 39, s0_idx, {0.0, 0.486, 0.0});
+    const std::vector<int64_t> acc = core::AccessoryIds(suit, body, std::nullopt);
+    CKF(acc.size() == 1 && acc[0] == 39, "expected acc={39}, got size %zu", acc.size());
+    std::set<int64_t> skip(acc.begin(), acc.end());
+    std::string err;
+    core::PyDict<int64_t, int64_t> mapped;
+    try {
+      mapped = core::SuitToBodyIds(suit, body, std::nullopt, skip);
+    } catch (const std::exception& e) {
+      err = e.what();
+    }
+    CKF(err.empty(), "SuitToBodyIds threw: %s", err.c_str());
+    CKF(mapped.Find(20) && *mapped.Find(20) == 21, "expected 20 -> 21");
+  }
+
+  // Case 2: ambiguous near-tie (both duplicates 0.005 m from b21) -> AccessoryIds returns {}, SuitToBodyIds throws.
+  {
+    core::Model suit;
+    const int64_t s0_idx = add_node(suit, 0, -1, {0.0, 0.24, 0.0});
+    add_node(suit, 20, s0_idx, {0.0, 0.507 + 0.005, -0.04});
+    add_node(suit, 39, s0_idx, {0.0, 0.507 - 0.005, -0.04});
+    const std::vector<int64_t> acc = core::AccessoryIds(suit, body, std::nullopt);
+    CKF(acc.empty(), "ambiguous near-tie must not classify either as accessory (got %zu)", acc.size());
+    const std::string err = ErrOf([&] { (void)core::SuitToBodyIds(suit, body, std::nullopt, {}); });
+    CKF(err.find("two suit ids matched one body id") != std::string::npos, "near-tie err: '%s'", err.c_str());
+  }
+}
+
+// Review Focus #1 & #2: multi-object MULTI_CLOTH decl collision + non-root-bone FIX_GRID pins (vco_cs_j).
+static void TestMultiObjClothAndPins() {
+  Group("multi_obj_cloth_and_pins");
+  const core::Vec3 j18{0.0, 0.90, 0.0};
+  const core::Vec3 j19{0.0, 0.92, 0.0};
+  const core::Vec3 own4{0.0, 0.95, 0.0};
+  const core::Vec3 shift{0.0, 0.05, 0.01};  // map shifts by (0, +0.05, +0.01)
+  const core::Vec3 arm_pin_0{0.04, 0.053, -0.016};
+  const core::Vec3 arm_pin_1{-0.04, 0.053, -0.016};
+  const core::Vec3 chest_pin{0.01, 0.02, 0.03};
+  const core::Vec3 node18{0.02, -0.01, 0.04};
+  const core::Vec3 node19{-0.02, -0.01, 0.04};
+
+  SynthSheetDef sh0;
+  sh0.obj = 18;
+  sh0.root_bone = 0;
+  sh0.nodes = {node18};
+  sh0.pins = {{chest_pin, 0}, {arm_pin_0, 8}};
+  sh0.write_decl = 0;
+  sh0.write_vert = 0;
+  sh0.src_stride = 0x20;
+
+  SynthSheetDef sh1;
+  sh1.obj = 19;
+  sh1.root_bone = 0;
+  sh1.nodes = {node19};
+  sh1.pins = {{arm_pin_1, 14}};
+  sh1.write_decl = 0;
+  sh1.write_vert = 0;
+  sh1.src_stride = 0x20;
+
+  core::Model suit;
+  suit.name = "synth_vco_cs_j";
+  suit.cat = std::make_shared<const core::Bytes>(BuildSynthMultiCloth({sh0, sh1}));
+  suit.joint.Set(18, j18);
+  suit.joint.Set(19, j19);
+  suit.geo.resize(20);
+  suit.geo[18].decls.push_back(MakeSynthStrideDecl(0x20));
+  suit.geo[19].decls.push_back(MakeSynthStrideDecl(0x20));
+
+  // FindCloth: 1 chunk with objs={18, 19} and 2 ClothEntrys; mixed keep throws.
+  const auto found = cloth::FindCloth(suit, std::nullopt);
+  CKF(found.size() == 1, "FindCloth size=%zu (want 1)", found.size());
+  if (found.size() != 1) return;
+  CKF(found[0].objs == std::vector<int64_t>({18, 19}), "FindCloth objs size=%zu", found[0].objs.size());
+  CKF(found[0].cloths.size() == 2 && found[0].cloths[0].obj == 18 && found[0].cloths[1].obj == 19,
+      "FindCloth entries mismatch");
+  const std::set<int64_t> keep_all{18, 19};
+  CKF(cloth::FindCloth(suit, keep_all).size() == 1, "FindCloth keep={18,19}");
+  const std::set<int64_t> keep_partial{18};
+  CKF(!ErrOf([&] { (void)cloth::FindCloth(suit, keep_partial); }).empty(), "FindCloth partial keep should throw");
+
+  // Build objects[4] (unskinned chest) containing both obj 18 (decl 0) at k=0 and obj 19 (decl 0) at k=1.
+  core::Maps maps;
+  core::RetargetMap mv;
+  mv.kind = core::RetargetMap::kMove;
+  mv.p0 = {0.0, 0.0, 0.0};
+  mv.q0 = shift;
+  maps.maps.Set(0, mv);
+
+  core::Part p18, p19;
+  p18.model = &suit;
+  p18.obj_id = 18;
+  p18.decl_index = 0;
+  p18.has_srcv = true;
+  p18.srcv.push_back({{node18[0] + j18[0], node18[1] + j18[1], node18[2] + j18[2]}, {}});
+  p18.verts.push_back({{node18[0] + j18[0] + shift[0], node18[1] + j18[1] + shift[1], node18[2] + j18[2] + shift[2]}, {}});
+  p18.attach = core::AttachInfo{{{0, 1.0}}, {}, 4, {0.0, 0.0, 0.0}};
+
+  p19.model = &suit;
+  p19.obj_id = 19;
+  p19.decl_index = 0;
+  p19.has_srcv = true;
+  p19.srcv.push_back({{node19[0] + j19[0], node19[1] + j19[1], node19[2] + j19[2]}, {}});
+  p19.verts.push_back({{node19[0] + j19[0] + shift[0], node19[1] + j19[1] + shift[1], node19[2] + j19[2] + shift[2]}, {}});
+  p19.attach = core::AttachInfo{{{0, 1.0}}, {}, 4, {0.0, 0.0, 0.0}};
+
+  std::vector<std::optional<core::Object>> objects(5);
+  objects[4] = core::Object{{&p18, &p19}, {}};
+
+  // PrepCloth: 1 Spec with owner=4 and 2 SheetSpecs (distinct decl->k mappings: k=0 and k=1).
+  const auto specs = cloth::PrepCloth(suit, keep_all, objects);
+  CKF(specs.size() == 1, "PrepCloth size=%zu (want 1)", specs.size());
+  if (specs.size() != 1) return;
+  CKF(specs[0].owner == 4 && specs[0].sheets.size() == 2, "Spec owner=%lld sheets=%zu", (long long)specs[0].owner,
+      specs[0].sheets.size());
+  CKF(specs[0].sheets[0].obj == 18 && specs[0].sheets[0].where.At(0).k == 0, "sheet 0 where.k=%lld",
+      (long long)specs[0].sheets[0].where.At(0).k);
+  CKF(specs[0].sheets[1].obj == 19 && specs[0].sheets[1].where.At(0).k == 1, "sheet 1 where.k=%lld",
+      (long long)specs[0].sheets[1].where.At(0).k);
+  CK(p18.writable && p19.writable);
+
+  std::vector<tpr::ObjGeo> geos(5);
+  geos[4].decls = {MakeSynthStrideDecl(0x28), MakeSynthStrideDecl(0x28)};
+  core::PyDict<int64_t, core::Vec3> bind4;
+  bind4.Set(4, own4);
+
+  std::vector<cloth::Pin> pins_out;
+  const std::vector<uint8_t> out = cloth::BuildCloth(suit, specs[0], geos, bind4, maps, &pins_out, std::nullopt);
+
+  // Verify both sheets' GRID_WRITE and form-2 FIX_GRID obj rewritten to 4, and write decls set to k=0 and k=1.
+  const size_t c0 = static_cast<size_t>(specs[0].sheets[0].off - specs[0].mc);
+  const size_t c1 = static_cast<size_t>(specs[0].sheets[1].off - specs[0].mc);
+  CKF(ReadBe32(out, c0 + 0x140 + 0x24) == 4 && ReadBe32(out, c0 + 0x200 + 0x18) == 4, "sheet 0 obj rewrite");
+  CKF(ReadBe32(out, c1 + 0x140 + 0x24) == 4 && ReadBe32(out, c1 + 0x200 + 0x18) == 4, "sheet 1 obj rewrite");
+  CKF((ReadBe32(out, c0 + 0x200 + 0x34) >> 24) == 0u, "sheet 0 write decl should be k=0");
+  CKF((ReadBe32(out, c1 + 0x200 + 0x34) >> 24) == 1u, "sheet 1 write decl should be k=1");
+
+  // Verify bone==0 pin retargeted & pushed to pins_out (size == 1), while bone==8 and bone==14 pins stayed byte-exact.
+  CKF(pins_out.size() == 1, "pins_out.size()=%zu (want 1)", pins_out.size());
+  if (pins_out.size() == 1) {
+    const core::Vec3 want_p0{chest_pin[0] + j18[0] + shift[0] - own4[0], chest_pin[1] + j18[1] + shift[1] - own4[1],
+                             chest_pin[2] + j18[2] + shift[2] - own4[2]};
+    CKF(pins_out[0].at == static_cast<int64_t>(c0 + 0x140 + 0x30), "pin 0 offset mismatch");
+    CKF(std::fabs(pins_out[0].nv[0] - want_p0[0]) < 1e-6 && std::fabs(pins_out[0].nv[1] - want_p0[1]) < 1e-6 &&
+            std::fabs(pins_out[0].nv[2] - want_p0[2]) < 1e-6,
+        "retargeted chest pin mismatch");
+  }
+  const size_t arm0_at = c0 + 0x140 + 0x30 + 0x20;
+  CKF(ReadBe32(out, arm0_at + 0) == std::bit_cast<uint32_t>(static_cast<float>(arm_pin_0[0])) &&
+          ReadBe32(out, arm0_at + 4) == std::bit_cast<uint32_t>(static_cast<float>(arm_pin_0[1])) &&
+          ReadBe32(out, arm0_at + 8) == std::bit_cast<uint32_t>(static_cast<float>(arm_pin_0[2])),
+      "bone=8 arm pin must remain byte-for-byte unchanged");
+  const size_t arm1_at = c1 + 0x140 + 0x30;
+  CKF(ReadBe32(out, arm1_at + 0) == std::bit_cast<uint32_t>(static_cast<float>(arm_pin_1[0])) &&
+          ReadBe32(out, arm1_at + 4) == std::bit_cast<uint32_t>(static_cast<float>(arm_pin_1[1])) &&
+          ReadBe32(out, arm1_at + 8) == std::bit_cast<uint32_t>(static_cast<float>(arm_pin_1[2])),
+      "bone=14 arm pin must remain byte-for-byte unchanged");
+}
+
+// Review Focus #3: pre-lifted GRID_DATA rest pose vs real mapping drift (vht_sp_g).
+static void TestPreLiftedGridDataDrift() {
+  Group("pre_lifted_grid_data_drift");
+  const core::Vec3 joint_pos{0.0, 0.90, 0.0};
+  const core::Vec3 own_pos{0.0, 0.92, 0.0};
+  const core::Vec3 shift{0.0, 0.02, -0.01};
+  const core::Vec3 src_v{0.05, 0.91, 0.02};
+  const core::Vec3 prelift{0.0, 0.017, 0.076};  // 0.07788 m > 0.001
+
+  auto run_case = [&](core::Vec3 node_offset, core::Vec3 extra_vert_err) -> std::string {
+    const core::Vec3 node_local{src_v[0] + node_offset[0] - joint_pos[0], src_v[1] + node_offset[1] - joint_pos[1],
+                                src_v[2] + node_offset[2] - joint_pos[2]};
+    SynthSheetDef sh;
+    sh.obj = 18;
+    sh.root_bone = 0;
+    sh.nodes = {node_local};
+    sh.pins = {{{0.0, 0.0, 0.0}, 0}};
+    sh.write_decl = 0;
+    sh.write_vert = 0;
+    sh.src_stride = 0x20;
+
+    core::Model suit;
+    suit.name = "synth_vht_sp_g";
+    suit.cat = std::make_shared<const core::Bytes>(BuildSynthMultiCloth({sh}));
+    suit.joint.Set(18, joint_pos);
+    suit.geo.resize(19);
+    suit.geo[18].decls.push_back(MakeSynthStrideDecl(0x20));
+
+    core::Maps maps;
+    core::RetargetMap mv;
+    mv.kind = core::RetargetMap::kMove;
+    mv.p0 = {0.0, 0.0, 0.0};
+    mv.q0 = shift;
+    maps.maps.Set(0, mv);
+
+    core::Part part;
+    part.model = &suit;
+    part.obj_id = 18;
+    part.decl_index = 0;
+    part.has_srcv = true;
+    part.srcv.push_back({src_v, {}});
+    part.verts.push_back({{src_v[0] + shift[0] + extra_vert_err[0], src_v[1] + shift[1] + extra_vert_err[1],
+                           src_v[2] + shift[2] + extra_vert_err[2]},
+                          {}});
+    part.attach = core::AttachInfo{{{0, 1.0}}, {}, 4, {0.0, 0.0, 0.0}};
+
+    std::vector<std::optional<core::Object>> objects(5);
+    objects[4] = core::Object{{&part}, {}};
+    const auto specs = cloth::PrepCloth(suit, std::nullopt, objects);
+    std::vector<tpr::ObjGeo> geos(5);
+    geos[4].decls = {MakeSynthStrideDecl(0x20)};
+    core::PyDict<int64_t, core::Vec3> bind4;
+    bind4.Set(4, own_pos);
+    return ErrOf([&] { (void)cloth::BuildCloth(suit, specs[0], geos, bind4, maps, nullptr, std::nullopt); });
+  };
+
+  // Case 1: pre-lifted 7.78 cm, offset preserved -> succeeds.
+  {
+    const std::string err = run_case(prelift, {0.0, 0.0, 0.0});
+    CKF(err.empty(), "pre-lifted preserved offset should succeed, got: '%s'", err.c_str());
+  }
+  // Case 2: pre-lifted 7.78 cm + 5 mm extra drift -> throws "a grid node left its vertex".
+  {
+    const std::string err = run_case(prelift, {0.0, 0.0, 0.005});
+    CKF(err.find("a grid node left its vertex") != std::string::npos, "5 mm drift err: '%s'", err.c_str());
+  }
+  // Case 3: zero source offset + 1.5 mm retarget error -> MUST still fail (< 0.001 enforced when source offset is 0).
+  {
+    const std::string err = run_case({0.0, 0.0, 0.0}, {0.0, 0.0, 0.0015});
+    CKF(err.find("a grid node left its vertex") != std::string::npos, "zero-offset 1.5 mm err: '%s'", err.c_str());
+  }
+}
+
 // suitconv_fixes_host_test.cpp (linked into this exe): the 0.4.0 fixes' groups, counted into this summary line.
 void RunFixesGroups(int* checks, int* failures);
 
@@ -4325,6 +4683,9 @@ int main() {
   RunGroup(TestWaistSynthetic, "waist_synthetic");
   RunGroup(TestSelectCopyCoreJointFallback, "select_copy_core_joint_fallback");
   RunGroup(TestFixForDisambiguatesByGirl, "fix_for_disambiguates_by_girl");
+  RunGroup(TestAccessoryDuplicateJoint, "accessory_duplicate_joint");
+  RunGroup(TestMultiObjClothAndPins, "multi_obj_cloth_and_pins");
+  RunGroup(TestPreLiftedGridDataDrift, "pre_lifted_grid_data_drift");
   RunGroup([] { RunFixesGroups(&g_checks, &g_failures); }, "suitconv_fixes");  // suitconv_fixes_host_test.cpp
   std::printf("skipped sections: %d\n", g_skipped);
   if (g_failures) {

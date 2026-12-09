@@ -179,6 +179,30 @@ std::vector<uint8_t> PortShapes(const std::vector<std::vector<uint8_t>>& entries
                         : std::array<double, 6>{loc[0], loc[1], loc[2], r4[0], r4[1], r4[2]});
       continue;
     }
+    if (typ == 1) {  // axis-aligned box: [x0, x1, y0, y1, z0, z1]
+      bool box_ok = true;
+      for (double v : a) box_ok = box_ok && std::isfinite(v);
+      box_ok = box_ok && a[0] <= a[1] && a[2] <= a[3] && a[4] <= a[5];
+      c::Assert(box_ok, "('rule T1: invalid box collider bounds', " + c::ReprD(a[0]) + ", " + c::ReprD(a[1]) + ", " +
+                            c::ReprD(a[2]) + ", " + c::ReprD(a[3]) + ", " + c::ReprD(a[4]) + ", " + c::ReprD(a[5]) +
+                            ")");
+      const Vec3 cen{(a[0] + a[1]) * 0.5, (a[2] + a[3]) * 0.5, (a[4] + a[5]) * 0.5};
+      const Vec3 h{(a[1] - a[0]) * 0.5, (a[3] - a[2]) * 0.5, (a[5] - a[4]) * 0.5};
+      const Vec3 g{cen[0] + o2[0], cen[1] + o2[1], cen[2] + o2[2]};
+      const std::array<Vec3, 3> J = Jac(f, g);
+      const Vec3 c4 = f(g);
+      double sq[9], cn[3];
+      for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 3; ++k) sq[3 * r + k] = J[r][k] * J[r][k];
+      num::NpSumAxis0(sq, 3, cn);  // np.linalg.norm(J, axis=0) = sqrt(add.reduce(J*J, axis=0))
+      Vec3 h4;
+      for (int k = 0; k < 3; ++k) h4[k] = h[k] * std::sqrt(cn[k]);
+      const Vec3 loc{c4[0] - o4[0], c4[1] - o4[1], c4[2] - o4[2]};
+      AddShape(out, bone, 1,
+               std::array<double, 6>{loc[0] - h4[0], loc[0] + h4[0], loc[1] - h4[1], loc[1] + h4[1], loc[2] - h4[2],
+                                     loc[2] + h4[2]});
+      continue;
+    }
     // assert typ == 2 and int(a[0]) in (0, 1, 2) (:247); int() truncates toward zero
     bool ok = typ == 2;
     int64_t k = 0;
