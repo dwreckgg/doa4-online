@@ -1,13 +1,13 @@
-// Portable whole-suit test of the suit converter (X042 Task 6, originally X040 Task 10 / X041 Task 8): the same bytes
-// on every PC. It includes no Windows header on any platform, so clang-cl builds it on Windows
+// Portable whole-suit test of the suit converter (X043, originally X040 Task 10 / X041 Task 8 / X042 Task 6): the same
+// bytes on every PC. It includes no Windows header on any platform, so clang-cl builds it on Windows
 // (run_suitconv_fixes_posix_test.bat) and clang++ builds it on Linux from the same sources; every suit the converter
-// makes must have the sizes and SHA-1s of the recipe table's kSuits pins (out_tpr_* / out_cat_*, the approved 0.4.2 /
-// oracle_042 files) on both.
+// makes must have the sizes and SHA-1s of the recipe table's kSuits pins (out_tpr_* / out_cat_*, the approved 0.4.3 /
+// kX043 files) on both.
 //
 // Environment variables, both optional and read-only: DOA4_SUITCONV_DISC (the DOAX2 image or an extracted folder) and
 // DOA4_SUITCONV_GAME_DIR (the DOA4 game folder). With both set: the inputs are opened with the import's own tables
 // (CheckedDiscEntries / CheckedGameEntries, the 0.4.0/0.4.2 fix entries included), CheckDisc and CheckGame must say kOk
-// with nothing mismatched, and all 58 suits are converted at Level::kX042 in table order. Each converted suit prints
+// with nothing mismatched, and all 58 suits are converted at Level::kX043 in table order. Each converted suit prints
 //   <design> <colour> <tpr sha1> <cat sha1>
 // (the SHA-1s are those of the converted bytes, never the pins), then a line "time <design>_<colour> <seconds>"; the
 // first form is the same text on every PC, so two logs can be compared. With neither set the section is skipped; with
@@ -100,7 +100,7 @@ static bool ConvertOne(InputSet& set, const SuitRecipe& suit) {
   if (!girl) return Check(false, "suit %s: no girl '%s'", stem.c_str(), suit.girl);
   try {
     const SuitInputs in = ReadSuitInputs(set, suit, *girl);
-    out = ConvertSuit(suit, *girl, in, Level::kX042, nullptr, nullptr, &failure);
+    out = ConvertSuit(suit, *girl, in, Level::kX043, nullptr, nullptr, &failure);
   } catch (const std::exception& e) {
     return Check(false, "suit %s: did not convert, exception: %s", stem.c_str(), e.what());
   }
@@ -114,6 +114,10 @@ static bool ConvertOne(InputSet& set, const SuitRecipe& suit) {
   std::printf("%s %d %s %s\n", suit.design, suit.colour, tpr.c_str(), cat.c_str());
   std::printf("time %s %.2f\n", stem.c_str(), seconds);
   std::fflush(stdout);
+  Check(out->tpr.size() <= girl->budget_tpr, "suit %s.tpr: %zu bytes exceeds budget %llu", stem.c_str(),
+        out->tpr.size(), static_cast<unsigned long long>(girl->budget_tpr));
+  Check(out->cat.size() <= girl->budget_cat, "suit %s.cat: %zu bytes exceeds budget %llu", stem.c_str(),
+        out->cat.size(), static_cast<unsigned long long>(girl->budget_cat));
   CheckFile(stem + ".tpr", out->tpr.size(), tpr, suit.out_tpr_size, suit.out_tpr_sha1);
   CheckFile(stem + ".cat", out->cat.size(), cat, suit.out_cat_size, suit.out_cat_sha1);
   return true;
@@ -123,7 +127,7 @@ static void TestAllSuits() {
   const char* disc = std::getenv("DOA4_SUITCONV_DISC");
   const char* game = std::getenv("DOA4_SUITCONV_GAME_DIR");
   if (!disc && !game) {
-    std::printf("all_suits_x042: SKIPPED (DOA4_SUITCONV_DISC and DOA4_SUITCONV_GAME_DIR unset)\n");
+    std::printf("all_suits_x043: SKIPPED (DOA4_SUITCONV_DISC and DOA4_SUITCONV_GAME_DIR unset)\n");
     ++g_skipped;
     return;
   }

@@ -386,4 +386,263 @@ Chosen ChooseH(std::span<const Tri> tris, size_t target) {
   return {hi, Merge(tris, hi, org), lo};
 }
 
+// ---------------------------------------------------------------- CopyMode::kSlimV2 global-cell merge & bisection
+namespace {
+
+struct GlobalCellAcc {
+  std::array<double, 3> sum{0.0, 0.0, 0.0};
+  uint32_t n = 0;
+};
+
+struct LocalCell {
+  uint32_t gcell = 0;
+  uint32_t first_payload = 0;
+};
+
+struct GlobalBucket {
+  uint32_t key = 0;
+  std::vector<LocalCell> cells;
+  std::vector<Triple> faces;
+};
+
+class GlobalCounter {
+ public:
+  GlobalCounter(std::span<const Tri> tris, std::span<const std::array<uint8_t, 3>> layers,
+                const std::array<double, 3>& org) {
+    const size_t nt = tris.size();
+    Flat<std::array<uint64_t, 4>> pos_of(3 * nt);
+    Flat<uint32_t> group_of(nt);
+    std::vector<uint32_t> group(nt);
+    std::vector<uint32_t> group_size;
+    std::vector<uint32_t> tp(3 * nt);
+    for (size_t t = 0; t < nt; ++t) {
+      for (int c = 0; c < 3; ++c) {
+        const auto& p = tris[t].pos[c];
+        const uint64_t lay = layers[t][c];
+        const std::array<uint64_t, 4> k{DBits(p[0]), DBits(p[1]), DBits(p[2]), lay};
+        bool added;
+        const uint32_t i = pos_of.Get(k, HashOf(k), static_cast<uint32_t>(d_[0].size()), &added);
+        if (added) {
+          for (int a = 0; a < 3; ++a) d_[a].push_back(p[a] - org[a]);
+          layer_.push_back(lay);
+        }
+        tp[3 * t + c] = i;
+      }
+      bool added;
+      const uint32_t g = group_of.Get(tris[t].key, Mix(tris[t].key), static_cast<uint32_t>(group_size.size()), &added);
+      if (added) group_size.push_back(0);
+      ++group_size[g];
+      group[t] = g;
+    }
+    group_end_.resize(group_size.size());
+    std::vector<uint32_t> at(group_size.size());
+    uint32_t run = 0;
+    for (size_t g = 0; g < group_size.size(); ++g) {
+      at[g] = run;
+      run += group_size[g];
+      group_end_[g] = run;
+    }
+    tri_.resize(3 * nt);
+    for (size_t t = 0; t < nt; ++t) {
+      const uint32_t s = at[group[t]]++;
+      for (int c = 0; c < 3; ++c) tri_[3 * s + c] = tp[3 * t + c];
+    }
+    const size_t np = d_[0].size();
+    for (int a = 0; a < 3; ++a) f_[a].resize(np);
+    cid_.resize(np);
+    stamp_.assign(np, 0);
+    mask_ = Capacity(np) - 1;
+    slot_key_.resize(mask_ + 1);
+    slot_gen_.assign(mask_ + 1, 0);
+    slot_id_.resize(mask_ + 1);
+  }
+
+  bool Count(double h, size_t* out) {
+    const size_t np = d_[0].size();
+    bool ok = true;
+    for (int a = 0; a < 3; ++a) {
+      const double* d = d_[a].data();
+      double* f = f_[a].data();
+      for (size_t i = 0; i < np; ++i) {
+        const double v = std::floor(d[i] / h) + 0.0;
+        ok &= (v - v == 0.0);
+        f[i] = v;
+      }
+    }
+    if (!ok) return false;
+    ++gen_;
+    uint32_t next = 0;
+    for (size_t i = 0; i < np; ++i) {
+      const std::array<uint64_t, 4> k{DBits(f_[0][i]), DBits(f_[1][i]), DBits(f_[2][i]), layer_[i]};
+      size_t s = static_cast<size_t>(HashOf(k)) & mask_;
+      while (true) {
+        if (slot_gen_[s] != gen_) {
+          slot_gen_[s] = gen_;
+          slot_key_[s] = k;
+          slot_id_[s] = next;
+          cid_[i] = next++;
+          break;
+        }
+        if (slot_key_[s] == k) {
+          cid_[i] = slot_id_[s];
+          break;
+        }
+        s = (s + 1) & mask_;
+      }
+    }
+    size_t n = 0;
+    uint32_t begin = 0;
+    for (const uint32_t end : group_end_) {
+      const uint32_t mark = ++mark_;
+      for (uint32_t t = begin; t < end; ++t) {
+        const uint32_t a = cid_[tri_[3 * t]], b = cid_[tri_[3 * t + 1]], c = cid_[tri_[3 * t + 2]];
+        if (a == b || b == c || a == c) continue;
+        for (const uint32_t x : {a, b, c}) {
+          if (stamp_[x] != mark) {
+            stamp_[x] = mark;
+            ++n;
+          }
+        }
+      }
+      begin = end;
+    }
+    *out = n;
+    return true;
+  }
+
+ private:
+  std::vector<double> d_[3];
+  std::vector<uint64_t> layer_;
+  std::vector<uint32_t> tri_;
+  std::vector<uint32_t> group_end_;
+  std::vector<double> f_[3];
+  std::vector<uint32_t> cid_;
+  std::vector<uint32_t> stamp_;
+  uint32_t mark_ = 0;
+  size_t mask_ = 0;
+  std::vector<std::array<uint64_t, 4>> slot_key_;
+  std::vector<uint32_t> slot_gen_;
+  std::vector<uint32_t> slot_id_;
+  uint32_t gen_ = 0;
+};
+
+}  // namespace
+
+Merged MergeGlobal(std::span<const Tri> tris, std::span<const std::array<uint8_t, 3>> layers, double h,
+                   const std::array<double, 3>& org) {
+  if (layers.size() != tris.size()) Fail("AssertionError: global merge layer count mismatch");
+  const size_t nt = tris.size();
+  std::vector<GlobalCellAcc> gcells;
+  std::vector<GlobalBucket> buckets;
+  Flat<std::array<uint64_t, 4>> gcell_of(3 * nt);   // (cx, cy, cz, layer) -> global cell id
+  Flat<std::array<uint32_t, 2>> gmember(3 * nt);    // (gcid, vid) already averaged into gcell
+  Flat<uint32_t> bucket_of(nt);                     // key -> index into buckets
+  Flat<std::array<uint32_t, 2>> lcell_of(3 * nt);   // (bucket, gcid) -> local cell index in that bucket
+  Flat<std::array<uint32_t, 4>> kept(nt);           // (bucket, sorted local triple) of a kept face
+  uint32_t last_key = 0, last_b = kNone;
+  for (size_t ti = 0; ti < nt; ++ti) {
+    const Tri& t = tris[ti];
+    uint32_t bi = last_b;
+    if (bi == kNone || t.key != last_key) {
+      bool added;
+      bi = bucket_of.Get(t.key, Mix(t.key), static_cast<uint32_t>(buckets.size()), &added);
+      if (added) {
+        buckets.emplace_back();
+        buckets.back().key = t.key;
+      }
+      last_key = t.key;
+      last_b = bi;
+    }
+    GlobalBucket& b = buckets[bi];
+    Triple lidx{};
+    for (int c = 0; c < 3; ++c) {
+      const auto& pos = t.pos[c];
+      const std::array<uint64_t, 4> gk{CellCoord(pos[0], org[0], h), CellCoord(pos[1], org[1], h),
+                                       CellCoord(pos[2], org[2], h), static_cast<uint64_t>(layers[ti][c])};
+      bool added;
+      const uint32_t gcid = gcell_of.Get(gk, HashOf(gk), static_cast<uint32_t>(gcells.size()), &added);
+      if (added) gcells.emplace_back();
+      const std::array<uint32_t, 2> gmk{gcid, t.vid[c]};
+      gmember.Get(gmk, HashOf(gmk), 0, &added);
+      if (added) {
+        GlobalCellAcc& acc = gcells[gcid];
+        for (int a = 0; a < 3; ++a) acc.sum[a] += pos[a];
+        ++acc.n;
+      }
+      const std::array<uint32_t, 2> lk{bi, gcid};
+      const uint32_t lci = lcell_of.Get(lk, HashOf(lk), static_cast<uint32_t>(b.cells.size()), &added);
+      if (added) b.cells.push_back({gcid, t.payload[c]});
+      lidx[c] = lci;
+    }
+    if (lidx[0] == lidx[1] || lidx[1] == lidx[2] || lidx[0] == lidx[2]) continue;
+    Triple st = lidx;
+    if (st[0] > st[1]) std::swap(st[0], st[1]);
+    if (st[1] > st[2]) std::swap(st[1], st[2]);
+    if (st[0] > st[1]) std::swap(st[0], st[1]);
+    const std::array<uint32_t, 4> fk{bi, st[0], st[1], st[2]};
+    bool added;
+    kept.Get(fk, HashOf(fk), 0, &added);
+    if (!added) continue;
+    b.faces.push_back(lidx);
+  }
+
+  std::vector<std::array<double, 3>> gpos(gcells.size());
+  for (size_t i = 0; i < gcells.size(); ++i) {
+    const double n = static_cast<double>(gcells[i].n);
+    gpos[i] = {gcells[i].sum[0] / n, gcells[i].sum[1] / n, gcells[i].sum[2] / n};
+  }
+
+  Merged out;
+  for (const GlobalBucket& b : buckets) {
+    if (b.faces.empty()) continue;
+    MergedKey mk;
+    mk.key = b.key;
+    std::vector<uint32_t> remap(b.cells.size(), kNone);
+    mk.faces.reserve(b.faces.size());
+    for (const Triple& f : b.faces) {
+      Triple nf{};
+      for (int c = 0; c < 3; ++c) {
+        uint32_t& ni = remap[f[c]];
+        if (ni == kNone) {
+          ni = static_cast<uint32_t>(mk.pos.size());
+          const LocalCell& lc = b.cells[f[c]];
+          mk.pos.push_back(gpos[lc.gcell]);
+          mk.payload.push_back(lc.first_payload);
+        }
+        nf[c] = ni;
+      }
+      mk.faces.push_back(nf);
+    }
+    out.push_back(std::move(mk));
+  }
+  return out;
+}
+
+Chosen ChooseHGlobal(std::span<const Tri> tris, std::span<const std::array<uint8_t, 3>> layers, size_t target) {
+  static_assert(kHHi == 1.0, "the refusal text spells H_HI's repr as 1.0");
+  if (layers.size() != tris.size()) Fail("AssertionError: global merge layer count mismatch");
+  const std::array<double, 3> org = Origin(tris);
+  GlobalCounter counter(tris, layers, org);
+  const auto count_at = [&](double h) {
+    size_t n = 0;
+    if (counter.Count(h, &n)) return n;
+    return Count(MergeGlobal(tris, layers, h, org));
+  };
+  double lo = kHLo, hi = kHHi;
+  const size_t n_hi = count_at(hi);
+  if (n_hi > target) {
+    Fail("count " + std::to_string(n_hi) + " at H_HI = 1.0 exceeds target " + std::to_string(target));
+  }
+  if (count_at(lo) <= target) return {lo, MergeGlobal(tris, layers, lo, org), lo};
+  for (int i = 0; i < kHalvings; ++i) {
+    const double mid = (lo + hi) / 2;
+    if (count_at(mid) <= target) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return {hi, MergeGlobal(tris, layers, hi, org), lo};
+}
+
 }  // namespace doa4::suitconv::slim

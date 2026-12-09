@@ -436,6 +436,16 @@ Chosen ChooseFor(std::span<const Tri> tris, int64_t target) {
   Fail("count " + std::to_string(n_hi) + " at H_HI = 1.0 exceeds target " + Dec(target));
 }
 
+constexpr int64_t kV2MinTargetG2 = 4000;
+constexpr int64_t kV2MinTargetG4 = 2500;
+
+Chosen ChooseForGlobal(std::span<const Tri> tris, std::span<const std::array<uint8_t, 3>> layers, int64_t target) {
+  if (target >= 0) return ChooseHGlobal(tris, layers, static_cast<size_t>(target));
+  const auto org = Origin(tris);
+  const size_t n_hi = Count(MergeGlobal(tris, layers, kHHi, org));
+  Fail("count " + std::to_string(n_hi) + " at H_HI = 1.0 exceeds target " + Dec(target));
+}
+
 // Python's repr of a list of ints
 std::string ListRepr(const std::vector<int64_t>& v) {
   std::string s = "[";
@@ -488,23 +498,21 @@ Result AddCopiesImpl(std::string_view name_in, std::span<const uint8_t> tpr_byte
   if (lay.g2.new_id.empty() || lay.g4.new_id.empty()) Fail("ValueError: min() iterable argument is empty");
   std::vector<Built> built2, built4;
   for (int kind : {2, 4}) {
-    const Scan sc = ScanKind(suit, ref, lay, kind);
+    Scan sc;
     Merged merged;
-    if (mode == CopyMode::kFull) {
-      merged = Merge(sc.tris, std::nullopt, {0.0, 0.0, 0.0});  // merge(tris, None, None): identity mode
-    } else {
+    if (mode == CopyMode::kSlimV2) {
+      ScanV2 sv = ScanKindV2(suit, ref, lay, kind);
+      sc = std::move(sv.scan);
       const CopyGroup& cg = lay.Of(kind);
-      const int64_t target = RefCount(ref, cg.ids) - static_cast<int64_t>(cg.ids.size());
+      const int64_t ref_target = RefCount(ref, cg.ids) - static_cast<int64_t>(cg.ids.size());
+      const int64_t target = std::max<int64_t>(ref_target, kind == 2 ? kV2MinTargetG2 : kV2MinTargetG4);
       try {
-        merged = ChooseFor(sc.tris, target).merged;
+        merged = ChooseForGlobal(sc.tris, sv.layers, target).merged;
       } catch (const ConvertError& e) {
         const std::string w = e.what();
-        // slim.SlimError ('origin: no triangles', 'count ... exceeds target ...') is re-raised with the suit's name;
-        // merge's own ValueError / OverflowError / ZeroDivisionError pass unchanged, as in Python
         if (w.rfind("origin: ", 0) == 0 || w.rfind("count ", 0) == 0) Fail(name + ": copy " + Kind04(kind) + ": " + w);
         throw;
       }
-      // a node fed triangles that the merge collapsed to none (first-fed order)
       std::vector<int64_t> fed_order;
       std::map<int64_t, int64_t> fed;
       for (const Tri& t : sc.tris) {
@@ -520,6 +528,39 @@ Result AddCopiesImpl(std::string_view name_in, std::span<const uint8_t> tpr_byte
       if (!lost.empty())
         Fail(name + ": copy " + Kind04(kind) + ": node " + Dec(lost[0]) + " had " + Dec(fed[lost[0]]) +
              " triangles before the merge and none after (nodes " + ListRepr(lost) + ")");
+    } else {
+      sc = ScanKind(suit, ref, lay, kind);
+      if (mode == CopyMode::kFull) {
+        merged = Merge(sc.tris, std::nullopt, {0.0, 0.0, 0.0});  // merge(tris, None, None): identity mode
+      } else {
+        const CopyGroup& cg = lay.Of(kind);
+        const int64_t target = RefCount(ref, cg.ids) - static_cast<int64_t>(cg.ids.size());
+        try {
+          merged = ChooseFor(sc.tris, target).merged;
+        } catch (const ConvertError& e) {
+          const std::string w = e.what();
+          // slim.SlimError ('origin: no triangles', 'count ... exceeds target ...') is re-raised with the suit's name;
+          // merge's own ValueError / OverflowError / ZeroDivisionError pass unchanged, as in Python
+          if (w.rfind("origin: ", 0) == 0 || w.rfind("count ", 0) == 0) Fail(name + ": copy " + Kind04(kind) + ": " + w);
+          throw;
+        }
+        // a node fed triangles that the merge collapsed to none (first-fed order)
+        std::vector<int64_t> fed_order;
+        std::map<int64_t, int64_t> fed;
+        for (const Tri& t : sc.tris) {
+          const int64_t n = sc.keys[t.key].node;
+          if (!fed.count(n)) fed_order.push_back(n);
+          ++fed[n];
+        }
+        std::set<int64_t> kept;
+        for (const MergedKey& mk : merged) kept.insert(sc.keys[mk.key].node);
+        std::vector<int64_t> lost;
+        for (int64_t n : fed_order)
+          if (!kept.count(n)) lost.push_back(n);
+        if (!lost.empty())
+          Fail(name + ": copy " + Kind04(kind) + ": node " + Dec(lost[0]) + " had " + Dec(fed[lost[0]]) +
+               " triangles before the merge and none after (nodes " + ListRepr(lost) + ")");
+      }
     }
     if (kind == 2) {
       built2 = WriteLod(suit, ref, lay, merged, sc);

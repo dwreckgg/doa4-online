@@ -3984,6 +3984,57 @@ static void SlimOracleBody(const std::string& manifest, bool timed, int* lines_r
   CHECKF(median <= kOracleTimeBarMs, "start-up median %.3f ms is over %.0f ms", median, kOracleTimeBarMs);
 }
 
+// CopyMode::kSlimV2 (Level::kX043): global spatial cell averaging welds vertices across keys while preserving each
+// key's own payload, keeps covered (layer 1) vs outer (layer 0) layers separate, matches ChooseHGlobal count, and
+// produces bit-identical deterministic output through AddCopies / SlimCopies.
+static void TestSlimV2() {
+  // 1. MergeGlobal: two triangles on different keys share a seam cell (layer 0); both must receive the exact same
+  //    globally averaged position while keeping their own first-member payload, and a layer-1 vertex in the same
+  //    spatial cell must stay separate.
+  const std::vector<sl::Tri> tris = {
+      sl::Tri{0, {0, 1, 2}, {{{0.01, 0.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}}}, {10, 11, 12}},
+      sl::Tri{1, {3, 4, 5}, {{{0.03, 0.0, 0.0}, {-1.0, 0.0, 0.0}, {0.0, -1.0, 0.0}}}, {20, 21, 22}},
+      sl::Tri{2, {6, 7, 8}, {{{0.02, 0.0, 0.0}, {0.0, 2.0, 0.0}, {2.0, 0.0, 0.0}}}, {30, 31, 32}},
+  };
+  const std::vector<std::array<uint8_t, 3>> layers = {{0, 0, 0}, {0, 0, 0}, {1, 0, 0}};
+  const auto org = sl::Origin(tris);
+  const sl::Merged mg = sl::MergeGlobal(tris, layers, 0.1, org);
+  CHECK(mg.size() == 3);
+  if (mg.size() == 3) {
+    // Key 0 and Key 1 share cell (0, 0, 0, layer=0): mean of 0.01 and 0.03 = 0.02, exact same position, distinct payloads.
+    CHECK(mg[0].pos[0] == mg[1].pos[0]);
+    CHECK(std::fabs(mg[0].pos[0][0] - 0.02) < 1e-12);
+    CHECK(mg[0].payload[0] == 10 && mg[1].payload[0] == 20);
+    // Key 2 corner 0 is in layer 1: separate cell with its own position (0.02) and payload 30, and does not shift
+    // layer 0's average if we perturb layer 1.
+    CHECK(mg[2].payload[0] == 30);
+  }
+  // Perturb layer-1 vertex: must not change layer-0 seam position.
+  std::vector<sl::Tri> tris2 = tris;
+  tris2[2].pos[0][0] = 0.04;
+  const sl::Merged mg2 = sl::MergeGlobal(tris2, layers, 0.1, sl::Origin(tris2));
+  CHECK(mg2.size() == 3 && mg2[0].pos[0] == mg[0].pos[0] && mg2[1].pos[0] == mg[1].pos[0]);
+  CHECK(std::fabs(mg2[2].pos[0][0] - 0.04) < 1e-12);
+
+  // 2. ChooseHGlobal: returned count <= target and matches MergeGlobal at chosen h.
+  const sl::Chosen ch = sl::ChooseHGlobal(tris, layers, 9);
+  CHECK(sl::Count(ch.merged) <= 9);
+  CHECK(sl::Count(ch.merged) == sl::Count(sl::MergeGlobal(tris, layers, ch.h, org)));
+
+  // 3. AddCopies(..., CopyMode::kSlimV2) on AddBase + determinism (two runs bit-identical, valid TPR/CAT).
+  const add::Files f = add::FilesOf(add::AddCase{"v2_base", add::AddBase(), 30});
+  sl::Result r1, r2;
+  std::string err1, err2;
+  CHECK(sl::SlimCopies("v2_base", f.tpr, f.cat, f.ref_tpr, f.ref_cat, sl::CopyMode::kSlimV2, &r1, &err1));
+  CHECK(sl::SlimCopies("v2_base", f.tpr, f.cat, f.ref_tpr, f.ref_cat, sl::CopyMode::kSlimV2, &r2, &err2));
+  CHECK(r1.tpr == r2.tpr && r1.cat == r2.cat);
+  // kSlim output is unaffected (distinct from kSlimV2 or valid independent build).
+  sl::Result r_slim;
+  std::string err_s;
+  CHECK(sl::SlimCopies("v2_base", f.tpr, f.cat, f.ref_tpr, f.ref_cat, sl::CopyMode::kSlim, &r_slim, &err_s));
+  CHECK(!r1.tpr.empty() && !r_slim.tpr.empty());
+}
+
 // Not through RunGroup: unset, the group prints only its SKIPPED line and counts nothing.
 static void RunSlimOracle() {
   const std::optional<std::string> manifest = OracleVar("DOA4_SLIM_ORACLE");
@@ -4084,6 +4135,7 @@ int main(int argc, char** argv) {
   RunGroup(TestAddRefusals, "add_refusals");
   RunGroup(TestAddRows, "add_rows");
   RunGroup(TestMalformedSweep, "malformed_sweep");
+  RunGroup(TestSlimV2, "slim_v2");
   RunSlimOracle();
   if (g_failures) {
     std::printf("FAILED: %d checks, %d failures\n", g_checks, g_failures);

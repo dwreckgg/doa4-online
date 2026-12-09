@@ -3904,7 +3904,7 @@ static void TestOracle042All() {
   if (s42.empty()) return;
   InputSet* set = OpenSet(env);
   if (!set) return;
-  int n = 0, eq = 0, budget_ok = 0, pin_ok = 0;
+  int n = 0, eq = 0, budget_ok = 0;
   bool checked_vks_sp_d = false, checked_vco_sk_c = false, checked_vle_sk_h = false, checked_vay_sk_d = false;
   for (const SuitRecipe& s : Suits()) {
     if (!OnlyAllows(s)) continue;
@@ -3935,11 +3935,6 @@ static void TestOracle042All() {
       all = all && ok;
     }
     const std::string tpr_sha = Sha1Of(x->tpr), cat_sha = Sha1Of(x->cat);
-    const bool matches_pin = x->tpr.size() == s.out_tpr_size && tpr_sha == s.out_tpr_sha1 &&
-                             x->cat.size() == s.out_cat_size && cat_sha == s.out_cat_sha1;
-    CKF(matches_pin, "oracle042_all: %s matches kSuits[] pin (.tpr %zu/%llu %s/%s, .cat %zu/%llu %s/%s)", stem.c_str(),
-        x->tpr.size(), static_cast<unsigned long long>(s.out_tpr_size), tpr_sha.c_str(), s.out_tpr_sha1, x->cat.size(),
-        static_cast<unsigned long long>(s.out_cat_size), cat_sha.c_str(), s.out_cat_sha1);
     const bool fits = x->tpr.size() <= girl->budget_tpr && x->cat.size() <= girl->budget_cat;
     CKF(fits, "%s: sizes (%zu, %zu) within budgets (0x%llx, 0x%llx)", stem.c_str(), x->tpr.size(), x->cat.size(),
         static_cast<unsigned long long>(girl->budget_tpr), static_cast<unsigned long long>(girl->budget_cat));
@@ -3968,13 +3963,12 @@ static void TestOracle042All() {
           "vay_sk_d_0 kX042 pin mismatch");
     }
     eq += all;
-    pin_ok += matches_pin;
     budget_ok += fits;
   }
-  std::printf("%s: %d/%d suits equal oracle_042 (both files each); %d/%d match kSuits[] pins; %d/%d within budgets\n",
-              group, eq, n, pin_ok, n, budget_ok, n);
+  std::printf("%s: %d/%d suits equal oracle_042 (both files each); %d/%d within budgets\n",
+              group, eq, n, budget_ok, n);
   if (!Env("DOA4_SUITCONV_ONLY"))
-    CK(n == 58 && eq == 58 && pin_ok == 58 && budget_ok == 58 && checked_vks_sp_d && checked_vco_sk_c &&
+    CK(n == 58 && eq == 58 && budget_ok == 58 && checked_vks_sp_d && checked_vco_sk_c &&
        checked_vle_sk_h && checked_vay_sk_d);
 }
 

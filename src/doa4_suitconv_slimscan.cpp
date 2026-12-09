@@ -669,4 +669,546 @@ Scan ScanKind(const Suit& suit, const core::Model& ref, const Layout& lay, int k
   return out;
 }
 
+// ---------------------------------------------------------------- CopyMode::kSlimV2 scan (Level::kX043)
+namespace {
+
+constexpr double kV2WeightMin = 0.05;
+constexpr double kV2JointBand = 0.032;
+constexpr double kV2JointBand2 = kV2JointBand * kV2JointBand;
+constexpr double kV2CoverCell = 0.015;
+constexpr double kV2MarginLo = 0.0002;
+constexpr double kV2MarginHi = 0.018;
+constexpr double kV2LatMax = 0.012;
+constexpr double kV2LatMax2 = kV2LatMax * kV2LatMax;
+constexpr double kV2TriDotMin = 0.25;
+constexpr double kV2VertDotMin = 0.35;
+constexpr double kV2BaryEps = 0.05;
+constexpr double kV2TuckDist = 0.006;
+constexpr double kV2CoordLimit = 1e6;
+constexpr int64_t kV2MaxTriSpanCells = 64;
+constexpr uint32_t kCellEmptyTex = 0xFFFFFFFFu;
+constexpr uint32_t kCellMultiTex = 0xFFFFFFFEu;
+
+std::array<double, 3> UnitNrm(const std::array<double, 3>& n, uint8_t nn) {
+  if (nn < 3) return {0.0, 1.0, 0.0};
+  const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+  if (!(len > 1e-12) || !std::isfinite(len)) return {0.0, 1.0, 0.0};
+  return {n[0] / len, n[1] / len, n[2] / len};
+}
+
+// Sum weights per bone as Heaviest does, returning all bones with summed weight >= kV2WeightMin in ascending bone
+// order (or the single heaviest bone if none reach the threshold).
+std::vector<int64_t> InfluencingBones(const std::vector<int64_t>& slots, const tpr::ElemValue& ws) {
+  std::vector<std::pair<int64_t, double>> w;
+  for (size_t k = 0; k < slots.size(); ++k) {
+    if (static_cast<int>(k) >= ws.n) continue;
+    const int64_t b = slots[k];
+    auto it = std::find_if(w.begin(), w.end(), [b](const auto& p) { return p.first == b; });
+    if (it == w.end()) {
+      w.emplace_back(b, 0.0 + ws.v[k]);
+    } else {
+      it->second = it->second + ws.v[k];
+    }
+  }
+  if (w.empty()) Fail("ValueError: max() iterable argument is empty");
+  std::sort(w.begin(), w.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::vector<int64_t> out;
+  size_t best = 0;
+  for (size_t i = 0; i < w.size(); ++i) {
+    if (w[i].second > w[best].second) best = i;
+    if (w[i].second >= kV2WeightMin) out.push_back(w[i].first);
+  }
+  if (out.empty()) out.push_back(w[best].first);
+  return out;
+}
+
+struct CellKey3 {
+  int64_t x, y, z;
+  bool operator==(const CellKey3& o) const { return x == o.x && y == o.y && z == o.z; }
+};
+
+struct CellKey3Hash {
+  size_t operator()(const CellKey3& k) const {
+    uint64_t h = static_cast<uint64_t>(k.x) * 0x9e3779b97f4a7c15ull;
+    h ^= static_cast<uint64_t>(k.y) * 0xc2b2ae3d27d4eb4full;
+    h ^= static_cast<uint64_t>(k.z) * 0x165667b19e3779f9ull;
+    h ^= h >> 30;
+    h *= 0xbf58476d1ce4e5b9ull;
+    h ^= h >> 27;
+    h *= 0x94d049bb133111ebull;
+    h ^= h >> 31;
+    return static_cast<size_t>(h);
+  }
+};
+
+struct CoverCell {
+  uint32_t tex_tag = kCellEmptyTex;
+  std::vector<uint32_t> items;
+  void Add(uint32_t idx, uint32_t tex) {
+    if (tex_tag == kCellEmptyTex) {
+      tex_tag = tex;
+    } else if (tex_tag != tex) {
+      tex_tag = kCellMultiTex;
+    }
+    items.push_back(idx);
+  }
+  bool HasOtherTex(uint32_t tex) const { return tex_tag != kCellEmptyTex && tex_tag != tex; }
+};
+
+bool SafeCellCoord(double v, int64_t* out) {
+  if (!std::isfinite(v) || std::fabs(v) > kV2CoordLimit) return false;
+  *out = static_cast<int64_t>(std::floor(v / kV2CoverCell));
+  return true;
+}
+
+struct RawTriV2 {
+  std::array<uint32_t, 3> uvid;
+  uint32_t mk;
+  uint32_t tex;
+  uint32_t pass;
+  const Bytes* mesh_ptr;
+};
+
+struct CoverTri {
+  std::array<double, 3> p0, e1, e2, fn;
+  uint32_t tex;
+};
+
+// Purely geometric covered-vertex detector (order-independent existential predicate): returns 1 for an opaque (pass 2)
+// surface vertex when a different-texture opaque triangle or vertex sits 0.2..18 mm outward along +n_v.
+std::vector<uint8_t> DetectCoveredV2(const std::vector<std::array<double, 3>>& uvpos,
+                                     const std::vector<std::array<double, 3>>& uvnrm,
+                                     const std::vector<uint32_t>& uvtex, const std::vector<uint32_t>& uvpass,
+                                     const std::vector<RawTriV2>& raw_tris) {
+  std::unordered_map<CellKey3, CoverCell, CellKey3Hash> tgrid;
+  std::vector<CoverTri> tri_data;
+  tri_data.reserve(raw_tris.size());
+  for (const RawTriV2& rt : raw_tris) {
+    if (rt.pass != 2) continue;
+    const auto& p0 = uvpos[rt.uvid[0]];
+    const auto& p1 = uvpos[rt.uvid[1]];
+    const auto& p2 = uvpos[rt.uvid[2]];
+    const std::array<double, 3> e1{p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    const std::array<double, 3> e2{p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+    std::array<double, 3> fn{e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
+                             e1[0] * e2[1] - e1[1] * e2[0]};
+    const double nl = std::sqrt(fn[0] * fn[0] + fn[1] * fn[1] + fn[2] * fn[2]);
+    if (!(nl > 1e-12) || !std::isfinite(nl)) continue;
+    fn = {fn[0] / nl, fn[1] / nl, fn[2] / nl};
+    int64_t x0, x1, y0, y1, z0, z1;
+    if (!SafeCellCoord(std::min({p0[0], p1[0], p2[0]}) - kV2MarginHi, &x0) ||
+        !SafeCellCoord(std::max({p0[0], p1[0], p2[0]}) + kV2MarginHi, &x1) ||
+        !SafeCellCoord(std::min({p0[1], p1[1], p2[1]}) - kV2MarginHi, &y0) ||
+        !SafeCellCoord(std::max({p0[1], p1[1], p2[1]}) + kV2MarginHi, &y1) ||
+        !SafeCellCoord(std::min({p0[2], p1[2], p2[2]}) - kV2MarginHi, &z0) ||
+        !SafeCellCoord(std::max({p0[2], p1[2], p2[2]}) + kV2MarginHi, &z1))
+      continue;
+    if (x1 - x0 > kV2MaxTriSpanCells || y1 - y0 > kV2MaxTriSpanCells || z1 - z0 > kV2MaxTriSpanCells) continue;
+    const uint32_t idx = static_cast<uint32_t>(tri_data.size());
+    tri_data.push_back({p0, e1, e2, fn, rt.tex});
+    for (int64_t cx = x0; cx <= x1; ++cx)
+      for (int64_t cy = y0; cy <= y1; ++cy)
+        for (int64_t cz = z0; cz <= z1; ++cz) tgrid[{cx, cy, cz}].Add(idx, rt.tex);
+  }
+
+  std::unordered_map<CellKey3, CoverCell, CellKey3Hash> vgrid;
+  const size_t nu = uvpos.size();
+  for (size_t i = 0; i < nu; ++i) {
+    if (uvpass[i] != 2) continue;
+    int64_t cx, cy, cz;
+    if (!SafeCellCoord(uvpos[i][0], &cx) || !SafeCellCoord(uvpos[i][1], &cy) || !SafeCellCoord(uvpos[i][2], &cz))
+      continue;
+    vgrid[{cx, cy, cz}].Add(static_cast<uint32_t>(i), uvtex[i]);
+  }
+
+  std::vector<uint8_t> covered(nu, 0);
+  for (size_t i = 0; i < nu; ++i) {
+    if (uvpass[i] != 2) continue;
+    const auto& p = uvpos[i];
+    const auto& n = uvnrm[i];
+    const uint32_t tx = uvtex[i];
+    int64_t cx, cy, cz;
+    if (!SafeCellCoord(p[0], &cx) || !SafeCellCoord(p[1], &cy) || !SafeCellCoord(p[2], &cz)) continue;
+    bool hit = false;
+    if (const auto it = tgrid.find({cx, cy, cz}); it != tgrid.end() && it->second.HasOtherTex(tx)) {
+      for (uint32_t ti : it->second.items) {
+        const CoverTri& tr = tri_data[ti];
+        if (tr.tex == tx) continue;
+        if (n[0] * tr.fn[0] + n[1] * tr.fn[1] + n[2] * tr.fn[2] <= kV2TriDotMin) continue;
+        const double hx = n[1] * tr.e2[2] - n[2] * tr.e2[1];
+        const double hy = n[2] * tr.e2[0] - n[0] * tr.e2[2];
+        const double hz = n[0] * tr.e2[1] - n[1] * tr.e2[0];
+        const double det = tr.e1[0] * hx + tr.e1[1] * hy + tr.e1[2] * hz;
+        if (std::fabs(det) < 1e-12) continue;
+        const double inv = 1.0 / det;
+        const double sx = p[0] - tr.p0[0], sy = p[1] - tr.p0[1], sz = p[2] - tr.p0[2];
+        const double u = (sx * hx + sy * hy + sz * hz) * inv;
+        if (u < -kV2BaryEps || u > 1.0 + kV2BaryEps) continue;
+        const double qx = sy * tr.e1[2] - sz * tr.e1[1];
+        const double qy = sz * tr.e1[0] - sx * tr.e1[2];
+        const double qz = sx * tr.e1[1] - sy * tr.e1[0];
+        const double v = (n[0] * qx + n[1] * qy + n[2] * qz) * inv;
+        if (v < -kV2BaryEps || u + v > 1.0 + kV2BaryEps) continue;
+        const double t = (tr.e2[0] * qx + tr.e2[1] * qy + tr.e2[2] * qz) * inv;
+        if (t >= kV2MarginLo && t <= kV2MarginHi) {
+          hit = true;
+          break;
+        }
+      }
+    }
+    if (!hit) {
+      for (int64_t dx = -1; dx <= 1 && !hit; ++dx) {
+        for (int64_t dy = -1; dy <= 1 && !hit; ++dy) {
+          for (int64_t dz = -1; dz <= 1 && !hit; ++dz) {
+            const auto it = vgrid.find({cx + dx, cy + dy, cz + dz});
+            if (it == vgrid.end() || !it->second.HasOtherTex(tx)) continue;
+            for (uint32_t j : it->second.items) {
+              if (uvtex[j] == tx) continue;
+              const auto& q = uvpos[j];
+              const double rx = q[0] - p[0], ry = q[1] - p[1], rz = q[2] - p[2];
+              const double d_along = rx * n[0] + ry * n[1] + rz * n[2];
+              if (d_along < kV2MarginLo || d_along > kV2MarginHi) continue;
+              const double lx = rx - d_along * n[0];
+              const double ly = ry - d_along * n[1];
+              const double lz = rz - d_along * n[2];
+              if (lx * lx + ly * ly + lz * lz > kV2LatMax2) continue;
+              const auto& nj = uvnrm[j];
+              if (n[0] * nj[0] + n[1] * nj[1] + n[2] * nj[2] > kV2VertDotMin) {
+                hit = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+    covered[i] = hit ? 1 : 0;
+  }
+  return covered;
+}
+
+}  // namespace
+
+ScanV2 ScanKindV2(const Suit& suit, const core::Model& ref, const Layout& lay, int kind) {
+  const std::string& name = suit.name;
+  const auto chan2id = ChannelMap(ref);
+  std::unordered_map<int64_t, uint32_t> id2chan;
+  for (const auto& [code, nid] : chan2id) id2chan.emplace(nid, code);
+  std::unordered_map<int64_t, std::optional<int64_t>> parent;
+  for (const auto& nd : suit.nodes) {
+    std::optional<int64_t> p;
+    if (nd.parent >= 0) {
+      if (static_cast<uint64_t>(nd.parent) >= suit.nodes.size()) Fail("IndexError: list index out of range");
+      p = suit.nodes[static_cast<size_t>(nd.parent)].id;
+    }
+    parent[nd.id] = p;
+  }
+  const auto& noc = lay.Of(kind).node_of_code;
+  if (!noc.count(0x9002)) Fail(name + ": reference group " + Hex(kind) + " has no 0x9002 row");
+  const int64_t root_node = noc.at(0x9002);
+  const size_t walk_limit = suit.nodes.size() + 1;
+  const auto target = [&](int64_t d) -> int64_t {
+    std::optional<int64_t> cur = d;
+    for (size_t steps = 0; cur; ++steps) {
+      if (steps > walk_limit) Fail(name + ": the suit's parent chain from node " + Dec(d) + " loops");
+      const auto c = id2chan.find(*cur);
+      if (c != id2chan.end()) {
+        const auto n = noc.find(c->second);
+        if (n != noc.end()) return n->second;
+      }
+      const auto p = parent.find(*cur);
+      cur = p == parent.end() ? std::nullopt : p->second;
+    }
+    return root_node;
+  };
+  const auto t1 = T1Objects(suit);
+  std::optional<int64_t> neck;
+  for (const auto& [c, i] : suit.main)
+    if (c == 0x9101) {
+      neck = i;
+      break;
+    }
+  const auto own = WorldT(suit.nodes);
+
+  // Adjacent parent/child copy nodes and the shared joint's world translation (deterministic std::map order).
+  std::map<int64_t, int64_t> g_to_main;
+  for (const auto& [code, gid] : noc) {
+    for (const auto& [mc, oid] : suit.main) {
+      if (mc == code) {
+        g_to_main.emplace(gid, oid);
+        break;
+      }
+    }
+  }
+  struct JointEdge {
+    int64_t nb;
+    std::array<double, 3> jpos;
+  };
+  std::map<int64_t, std::vector<JointEdge>> adj;
+  for (const auto& [gid, mid] : g_to_main) {
+    const auto jo = own.find(mid);
+    if (jo == own.end()) continue;
+    const std::array<double, 3> jpos = jo->second;
+    std::optional<int64_t> cur = parent.count(mid) ? parent[mid] : std::nullopt;
+    for (size_t steps = 0; cur && steps <= walk_limit; ++steps) {
+      const auto c = id2chan.find(*cur);
+      if (c != id2chan.end()) {
+        const auto n = noc.find(c->second);
+        if (n != noc.end() && n->second != gid) {
+          const int64_t pgid = n->second;
+          adj[gid].push_back({pgid, jpos});
+          adj[pgid].push_back({gid, jpos});
+          break;
+        }
+      }
+      const auto p = parent.find(*cur);
+      cur = p == parent.end() ? std::nullopt : p->second;
+    }
+  }
+
+  std::vector<size_t> vbr = suit.x.OfType(kVbuf), ibr = suit.x.OfType(kIbuf);
+  const Bytes& data = suit.x.data;
+  const Reader rd(S(data));
+
+  ScanV2 res;
+  Scan& out = res.scan;
+  using MatKey = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, Bytes, Bytes>;
+  std::map<MatKey, uint32_t> matkeys;
+  std::vector<const MatKey*> matkey_of;
+
+  std::vector<uint32_t> vstamp(0x10000, 0), vcache(0x10000, 0), bstamp(0x10000, 0);
+  std::vector<std::vector<int64_t>> bcache(0x10000);
+  uint32_t stamp = 0;
+
+  std::vector<std::array<double, 3>> vpos, vnrm, vnrm_unit;
+  std::vector<std::array<double, 2>> vuv;
+  std::vector<std::pair<uint8_t, uint8_t>> vn;
+  std::vector<std::vector<int64_t>> vbones;
+
+  // Per-(vid, tex, pass) surface vertices (uvid) for covered-vertex detection.
+  std::vector<uint32_t> uv_vid, uv_tex, uv_pass;
+  std::vector<std::array<double, 3>> uv_pos, uv_nrm_unit;
+  std::vector<RawTriV2> raw_tris;
+
+  const std::set<int64_t> state_only = StateOnlyObjects(suit);
+
+  for (size_t oid = 0; oid < suit.geo.size(); ++oid) {
+    if (state_only.count(static_cast<int64_t>(oid))) continue;
+    const tpr::ObjGeo& g = suit.geo[oid];
+    const tpr::ObjInfo& inf = At(suit.info, static_cast<int64_t>(oid));
+    const auto jo = own.find(static_cast<int64_t>(oid));
+    if (jo == own.end()) Fail(name + ": object " + Dec(static_cast<int64_t>(oid)) + " has no node of that id");
+    const std::array<double, 3> j = jo->second;
+    const auto slots = SlotBones(suit, static_cast<int64_t>(oid), t1, neck);
+    for (size_t k = 0; k < g.decls.size(); ++k) {
+      const tpr::Decl& dc = g.decls[k];
+      std::vector<size_t> meshes;
+      for (size_t mi = 0; mi < g.meshes.size(); ++mi)
+        if (Reader(S(g.meshes[mi])).U32(8) == k) meshes.push_back(mi);
+      if (meshes.empty()) continue;
+      const int64_t vb = tpr::BufSpan(S(suit.x.res[At(vbr, dc.Vb())].blob)).first;
+      const int64_t stride = dc.Stride();
+      const int64_t ib0 = tpr::BufSpan(S(suit.x.res[At(ibr, dc.head[2])].blob)).first;
+      if (static_cast<uint64_t>(ib0) > data.size()) Fail("struct.error: offset out of range for the data");
+      const std::vector<uint16_t> idx = rd.U16s(ib0, dc.head[3]);
+      const tpr::DeclElem *ep = ElemOf(dc, 0), *en = ElemOf(dc, 3), *eu = ElemOf(dc, 5), *ew = ElemOf(dc, 1);
+      const std::unordered_map<uint16_t, std::array<double, 3>> derived =
+          kind == 2 && !en && eu && ep ? DerivedNormals(meshes, g, idx, vb, stride, data, *ep)
+                                       : std::unordered_map<uint16_t, std::array<double, 3>>{};
+      ++stamp;
+      const auto bones_of = [&](uint16_t v) -> const std::vector<int64_t>& {
+        if (bstamp[v] == stamp) return bcache[v];
+        if (!slots || !ew) {
+          bcache[v] = {static_cast<int64_t>(oid)};
+        } else {
+          const tpr::ElemValue ws = tpr::DecodeElem(S(data), vb + static_cast<int64_t>(v) * stride + ew->b, ew->c);
+          bcache[v] = InfluencingBones(*slots, ws);
+        }
+        bstamp[v] = stamp;
+        return bcache[v];
+      };
+      const auto corner = [&](uint16_t v) -> uint32_t {
+        if (vstamp[v] == stamp) return vcache[v];
+        const int64_t o = vb + static_cast<int64_t>(v) * stride;
+        if (!ep) Fail("TypeError: 'NoneType' object is not subscriptable");
+        const tpr::ElemValue p = tpr::DecodeElem(S(data), o + ep->b, ep->c);
+        if (p.n < 3) Fail("IndexError: tuple index out of range");
+        std::array<double, 3> pos;
+        for (int a = 0; a < 3; ++a) pos[a] = p.v[a] + j[a];
+        std::array<double, 3> nrm{};
+        std::array<double, 2> uv{};
+        uint8_t nn = 0, un = 0;
+        if (kind == 2) {
+          if (!eu)
+            Fail(name + ": object " + Dec(static_cast<int64_t>(oid)) + " decl " + Dec(static_cast<int64_t>(k)) +
+                 " has no normal or uv0");
+          const tpr::ElemValue eu_v = tpr::DecodeElem(S(data), o + eu->b, eu->c);
+          un = static_cast<uint8_t>(std::min(eu_v.n, 2));
+          if (en) {
+            const tpr::ElemValue en_v = tpr::DecodeElem(S(data), o + en->b, en->c);
+            nn = static_cast<uint8_t>(std::min(en_v.n, 3));
+            for (int a = 0; a < nn; ++a) nrm[a] = en_v.v[a];
+          } else {
+            const auto dn = derived.find(v);
+            nrm = dn != derived.end() ? dn->second : std::array<double, 3>{0.0, 1.0, 0.0};
+            nn = 3;
+          }
+          for (int a = 0; a < un; ++a) uv[a] = eu_v.v[a];
+        }
+        const uint32_t vid = static_cast<uint32_t>(out.vid_src.size());
+        out.vid_src.push_back({static_cast<uint32_t>(oid), static_cast<uint32_t>(k), v});
+        vpos.push_back(pos);
+        vnrm.push_back(nrm);
+        vnrm_unit.push_back(UnitNrm(nrm, nn));
+        vuv.push_back(uv);
+        vn.emplace_back(nn, un);
+        vbones.push_back(bones_of(v));
+        vstamp[v] = stamp;
+        vcache[v] = vid;
+        return vid;
+      };
+      std::map<std::tuple<uint16_t, uint32_t, uint32_t>, uint32_t> ucache;
+      for (size_t mi : meshes) {
+        const Bytes& m = g.meshes[mi];
+        const auto texs = tpr::MeshTextures(S(m));
+        if (texs.empty()) Fail("IndexError: list index out of range");
+        const uint32_t tex = texs[0].texture;
+        if (mi >= inf.infos.size()) Fail("IndexError: list index out of range");
+        const auto mf = Reader(S(inf.infos[mi])).U32s(0, 8);
+        uint32_t mk = 0;
+        uint32_t lp = 2;
+        if (kind == 2) {
+          if (tex == kNotTex) continue;
+          if (mf[2] != 2 && mf[2] != 4 && mf[2] != 8)
+            Fail(name + ": object " + Dec(static_cast<int64_t>(oid)) + " mesh " + Dec(static_cast<int64_t>(mi)) +
+                 " draw pass " + Dec(mf[2]));
+          lp = mf[2];
+          MatKey key{tex, mf[2], mf[4], Reader(S(m)).U32(4), SliceBytes(S(m), 0x70, 0x74), SliceBytes(S(m), 0x80, 0xC0)};
+          const auto it = matkeys.find(key);
+          if (it == matkeys.end()) {
+            mk = static_cast<uint32_t>(matkeys.size());
+            matkey_of.push_back(&matkeys.emplace(std::move(key), mk).first->first);
+          } else {
+            mk = it->second;
+          }
+        }
+        const Reader rm(S(m));
+        const uint64_t st = rm.U32(0x10), cnt = rm.U32(0x14);
+        const uint64_t a = std::min<uint64_t>(st, idx.size()), b = std::min<uint64_t>(st + cnt, idx.size());
+        const std::span<const uint16_t> run(idx.data() + a, b > a ? static_cast<size_t>(b - a) : 0);
+        for (const auto& tri : core::StripTris(run)) {
+          std::array<uint32_t, 3> uvids{};
+          for (int ci = 0; ci < 3; ++ci) {
+            const uint32_t vid = corner(tri[ci]);
+            const auto uk = std::make_tuple(tri[ci], kind == 2 ? tex : 0u, kind == 2 ? lp : 2u);
+            auto uit = ucache.find(uk);
+            if (uit == ucache.end()) {
+              const uint32_t uvid = static_cast<uint32_t>(uv_vid.size());
+              uv_vid.push_back(vid);
+              uv_tex.push_back(kind == 2 ? tex : 0u);
+              uv_pass.push_back(kind == 2 ? lp : 2u);
+              uv_pos.push_back(vpos[vid]);
+              uv_nrm_unit.push_back(vnrm_unit[vid]);
+              uit = ucache.emplace(uk, uvid).first;
+            }
+            uvids[ci] = uit->second;
+          }
+          raw_tris.push_back({uvids, mk, kind == 2 ? tex : 0u, kind == 2 ? lp : 2u, &m});
+        }
+      }
+    }
+  }
+
+  std::vector<uint8_t> covered;
+  std::vector<std::array<double, 3>> adj_pos = uv_pos;
+  if (kind == 2) {
+    covered = DetectCoveredV2(uv_pos, uv_nrm_unit, uv_tex, uv_pass, raw_tris);
+    for (size_t i = 0; i < uv_pos.size(); ++i) {
+      if (covered[i]) {
+        adj_pos[i] = {uv_pos[i][0] - kV2TuckDist * uv_nrm_unit[i][0], uv_pos[i][1] - kV2TuckDist * uv_nrm_unit[i][1],
+                      uv_pos[i][2] - kV2TuckDist * uv_nrm_unit[i][2]};
+      }
+    }
+  } else {
+    covered.assign(uv_pos.size(), 0);
+  }
+
+  std::map<std::pair<int64_t, uint32_t>, uint32_t> key_ids;
+  std::vector<int64_t> tri_nodes;
+  uint32_t t = 0;
+  for (const RawTriV2& rt : raw_tris) {
+    tri_nodes.clear();
+    for (int ci = 0; ci < 3; ++ci) {
+      const uint32_t vid = uv_vid[rt.uvid[ci]];
+      for (int64_t b : vbones[vid]) {
+        const int64_t nd = target(b);
+        if (std::find(tri_nodes.begin(), tri_nodes.end(), nd) == tri_nodes.end()) tri_nodes.push_back(nd);
+      }
+    }
+    const size_t base_n = tri_nodes.size();
+    for (size_t ni = 0; ni < base_n; ++ni) {
+      const auto ait = adj.find(tri_nodes[ni]);
+      if (ait == adj.end()) continue;
+      for (const JointEdge& edge : ait->second) {
+        if (std::find(tri_nodes.begin(), tri_nodes.end(), edge.nb) != tri_nodes.end()) continue;
+        bool near_joint = false;
+        for (int ci = 0; ci < 3; ++ci) {
+          const auto& p = uv_pos[rt.uvid[ci]];
+          const double dx = p[0] - edge.jpos[0], dy = p[1] - edge.jpos[1], dz = p[2] - edge.jpos[2];
+          if (dx * dx + dy * dy + dz * dz <= kV2JointBand2) {
+            near_joint = true;
+            break;
+          }
+        }
+        if (near_joint) tri_nodes.push_back(edge.nb);
+      }
+    }
+    std::sort(tri_nodes.begin(), tri_nodes.end());
+    for (int64_t nd : tri_nodes) {
+      const auto kk = std::make_pair(nd, rt.mk);
+      auto ki = key_ids.find(kk);
+      if (ki == key_ids.end()) {
+        ki = key_ids.emplace(kk, static_cast<uint32_t>(out.keys.size())).first;
+        ScanKey sk;
+        sk.node = nd;
+        if (kind == 2) {
+          const MatKey* mkp = matkey_of[rt.mk];
+          sk.tex = std::get<0>(*mkp);
+          sk.pass = std::get<1>(*mkp);
+          sk.flag = std::get<2>(*mkp);
+          sk.word4 = std::get<3>(*mkp);
+          sk.m70 = std::get<4>(*mkp);
+          sk.m80 = std::get<5>(*mkp);
+          sk.matsrc = *rt.mesh_ptr;
+        }
+        out.keys.push_back(std::move(sk));
+      }
+      Tri tr;
+      tr.key = ki->second;
+      std::array<uint8_t, 3> lay_tri{};
+      for (int ci = 0; ci < 3; ++ci) {
+        const uint32_t uvid = rt.uvid[ci];
+        const uint32_t vid = uv_vid[uvid];
+        tr.vid[ci] = vid;
+        tr.pos[ci] = adj_pos[uvid];
+        tr.payload[ci] = 3 * t + static_cast<uint32_t>(ci);
+        lay_tri[ci] = covered[uvid];
+        ScanPayload pl;
+        pl.vid = vid;
+        pl.tri = t;
+        pl.corner = static_cast<uint8_t>(ci);
+        pl.nrm_n = vn[vid].first;
+        pl.uv_n = vn[vid].second;
+        pl.nrm = vnrm[vid];
+        pl.uv = vuv[vid];
+        out.payload.push_back(pl);
+      }
+      out.tris.push_back(tr);
+      res.layers.push_back(lay_tri);
+      ++t;
+    }
+  }
+  return res;
+}
+
 }  // namespace doa4::suitconv::slim

@@ -222,7 +222,7 @@ static void TestRecipeMatchesPicks() {
         s.design);
   }
   CK(n_port == 5 && n_gen == 2 && n_unstick == 3 && n_fit == 3);  // the sets above are all present among the 58
-  CK(kConverterWord == "proto-3b");  // X042 Task 6: Stage 2 fixes (Kokoro sarong, Lei/Ayane retail sheets), so proto-3a and older imports are told to re-import
+  CK(kConverterWord == "proto-3c");  // X043: seamless kSlimV2 reflection/shadow copies, so proto-3b and older imports are told to re-import
 }
 
 static void TestEntryTablesComplete() {

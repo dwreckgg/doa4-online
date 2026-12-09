@@ -568,7 +568,7 @@ static void TestBytesNeeded() {
   // space an import needs is 654,751,361 (the 116 reference sizes, 587,632,640, that manifest once, and 64 MiB). Counting the
   // manifest twice gives 654,761,218.
   CKF(manifest.size() == 9857, "manifest %zu", manifest.size());
-  CKF(BytesNeeded() == 654751361ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
+  CKF(BytesNeeded() == 657434241ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
   CK(BytesNeeded() == refs + manifest.size() + (uint64_t(64) << 20));
   CK(BytesNeeded() != 654761218ull);
   // The table overload follows the table it is given (a fake table has other sizes, hence another manifest length).
@@ -585,8 +585,8 @@ static void TestBytesNeeded() {
 static void TestDefaultsAreProduction() {
   Group("defaults_are_production");
   {
-    // X042 Task 6: the import checks the recipe entries plus the 0.4.0/0.4.2 fix entries (3 disc + 8 game),
-    // and converts at kX042 (proto-3b).
+    // X043: the import checks the recipe entries plus the 0.4.0/0.4.2 fix entries (3 disc + 8 game),
+    // and converts at kX043 (proto-3c, CopyMode::kSlimV2).
     const Hooks d;
     CKF(d.disc.size() == 137 && d.game.size() == 29, "default tables %zu / %zu", d.disc.size(), d.game.size());
     CK(d.disc.data() == CheckedDiscEntries().data() && d.game.data() == CheckedGameEntries().data());
@@ -601,7 +601,7 @@ static void TestDefaultsAreProduction() {
     for (size_t i = 0; head && i < 134; ++i) head = same(d.disc[i], DiscEntries()[i]);
     for (size_t i = 0; head && i < 21; ++i) head = same(d.game[i], GameEntries()[i]);
     CK(head);
-    CK(kImportLevel == Level::kX042);
+    CK(kImportLevel == Level::kX043);
   }
   World w("defaults_are_production");
   // 1. Everything defaulted, through Start: the real tables, the real disk, InputSet::Open over paths that do not exist.
@@ -611,7 +611,7 @@ static void TestDefaultsAreProduction() {
   const ImportResult r = job->result();
   CKF(Is(r, Outcome::kWrongDisc), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
   CK(!r.detail.empty());
-  CKF(r.bytes_needed == 654751361ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
+  CKF(r.bytes_needed == 657434241ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
   CK(r.bytes_free > 0);  // the production free_bytes ran
   CK_SAME(before, SnapTree(w.root), "the root after a refused default import");
   // 2. The fake tables with the production read and convert hooks: the real ReadSuitInputs cannot read the real entries out of

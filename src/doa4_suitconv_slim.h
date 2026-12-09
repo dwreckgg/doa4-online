@@ -39,7 +39,7 @@ using Bytes = tpr::Bytes;
 // file name without its extension): every SlimError text starts with it (it is passed to ReadSuit). The reference is
 // core::LoadModel over ref_tpr / ref_cat (slim_addon.load_ref). (The plan's Interfaces had no name: Task 6 ruling R2.)
 // The Python tool's report lines are not ported.
-enum class CopyMode { kSlim, kFull };
+enum class CopyMode { kSlim, kFull, kSlimV2 };
 struct Result {
   Bytes tpr;
   Bytes cat;
@@ -94,6 +94,13 @@ struct Chosen {
   double lo;
 };
 Chosen ChooseH(std::span<const Tri>, size_t target);  // Fail when the count at H_HI exceeds the target
+
+// CopyMode::kSlimV2 (Level::kX043): global spatial cell averaging per (cell, layer) across all nodes and materials so
+// rigid bone seams and multi-material seams stay welded shut while each bucket keeps its own first-member UV/normal
+// payload. `layers` is aligned 1-to-1 with `tris` (0 = outer surface, 1 = tucked covered inner surface).
+Merged MergeGlobal(std::span<const Tri> tris, std::span<const std::array<uint8_t, 3>> layers, double h,
+                   const std::array<double, 3>& org);
+Chosen ChooseHGlobal(std::span<const Tri> tris, std::span<const std::array<uint8_t, 3>> layers, size_t target);
 
 // ---------------------------------------------------------------- container layer (Task 3)
 // One group of the type-2 map in convert.py's CURRENT grammar (parse_t2 / t2_bytes): the main group, a group opened
@@ -218,6 +225,14 @@ struct Scan {
 // Throws the four _scan SlimErrors; every other raise of the Python (a read past the data, an index past a list, a
 // missing key) is a ConvertError naming the Python exception type. Never reads out of bounds.
 Scan ScanKind(const Suit& suit, const core::Model& ref, const Layout& lay, int kind);
+
+// CopyMode::kSlimV2 (Level::kX043): scans a copy group with multi-bone + joint-band overlap and (for kind 2) purely
+// geometric covered-vertex tucking along -normal to eliminate inner-skin poke-through while keeping all triangles.
+struct ScanV2 {
+  Scan scan;
+  std::vector<std::array<uint8_t, 3>> layers;  // per triangle corner: 0 = outer, 1 = tucked covered
+};
+ScanV2 ScanKindV2(const Suit& suit, const core::Model& ref, const Layout& lay, int kind);
 
 // ---------------------------------------------------------------- writers (Task 6, doa4_suitconv_slimwrite.cpp)
 // slim_addon._set_user0(x): USER0's ntex, nvb, first VBUF, nib, first IBUF recomputed from the resource list (body in

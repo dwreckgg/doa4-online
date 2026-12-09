@@ -810,12 +810,13 @@ static void TestFinalSnapshotDecidesCount() {
 }
 
 static void TestReimportNote() {
-  // X042 Task 6: proto-3b (Stage 2 fixes) is current; proto-3a and older imports are told to re-import.
+  // X043: proto-3c (seamless kSlimV2 reflection/shadow copies) is current; proto-3b and older imports are told to re-import.
   CHECK(!ReimportNote("proto-1e").empty());
   CHECK(ReimportNote("proto-2a") == std::string(kReimportLine));
   CHECK(ReimportNote("proto-2b") == std::string(kReimportLine));
   CHECK(ReimportNote("proto-3a") == std::string(kReimportLine));
-  CHECK(ReimportNote("proto-3b").empty());
+  CHECK(ReimportNote("proto-3b") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-3c").empty());
   CHECK(ReimportNote(sc::kConverterWord).empty());
   // Task 6c: imports made before the Helena map fix carry proto-1d and are told to re-import.
   CHECK(ReimportNote("proto-1d") == std::string(kReimportLine));

@@ -771,8 +771,9 @@ void RunConvert(Job& job) {
     if (job.level >= Level::kX041 && fix.slim) {
       step("slim");
       const std::string stem = std::string(sr.design) + "_" + std::to_string(sr.colour);
+      const slim::CopyMode copy_mode = job.level >= Level::kX043 ? slim::CopyMode::kSlimV2 : slim::CopyMode::kSlim;
       slim::Result sr_out = slim::AddCopies(stem, out.tpr, out.cat, Need(in.ref_tpr, "reference .tpr"),
-                                            Need(in.ref_cat, "reference .cat"), slim::CopyMode::kSlim);
+                                            Need(in.ref_cat, "reference .cat"), copy_mode);
       out.tpr = std::move(sr_out.tpr);
       out.cat = std::move(sr_out.cat);
       tr.B("slim_tpr", out.tpr);
