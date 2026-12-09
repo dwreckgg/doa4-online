@@ -1,8 +1,7 @@
-// Suit converter (Plan 2): the recipe tables. What to convert (the 58 swimsuits, in picks order), from which archive
+// Suit converter (Plan 2): the recipe tables. What to convert (the 286 Wave 1 swimsuits, in picks order), from which archive
 // entries (DOAX2 disc, DOA4 game files), with which checksums, budgets and options. Data only: every number here is
-// copied from the per-suit and per-girl tables and the options, and from the Python converter's
-// outputs (the Stage 2 (0.4.2 / oracle_042) oracle's manifest for the output sizes and SHA-1s, its bust strengths file for
-// the bust strengths, written as the shortest decimal that round-trips, Python's repr). No game bytes. Pure C++.
+// copied from the per-suit and per-girl tables and the options, and from the cross-platform verified Level::kX044 outputs
+// (sizes and SHA-1s, plus bust strengths written as the shortest decimal that round-trips, Python's repr). No game bytes. Pure C++.
 //
 // "Entry" means the AFS entry index; a .cat is the entry after its .tpr. The Python file names are in comments in
 // doa4_suitconv_recipe.cpp.
@@ -17,15 +16,16 @@
 
 namespace doa4::suitconv {
 
-// The importer's version word, written into the manifest ("converter proto-3c"). A build marker, not converter output: an
+// The importer's version word, written into the manifest ("converter proto-4w1"). A build marker, not converter output: an
 // installed manifest with another word gets the re-import line (suits_import::ReimportNote). proto-1e (Task 6c) marked the
 // Helena type-2 map fix of Task 6b; proto-2a (X040 Task 2) marks the 0.4.0 fixes level (Level::kX040); proto-2b (X040 Task
 // 10c) the 24 extra suits; proto-3a (X041 Task 2) the Stage 1 fixes level (Level::kX041); proto-3b (X042 Task 6) the Stage 2
-// fixes level (Level::kX042); proto-3c (X043) the seamless reflection/shadow copy pass (CopyMode::kSlimV2), so older
-// imports get the re-import prompt too.
+// fixes level (Level::kX042); proto-3c (X043) the seamless reflection/shadow copy pass (CopyMode::kSlimV2); proto-4w1
+// (Wave 1, Level::kX044) expands to 286 swimsuits with core-joint SelectCopy fallback, so proto-3c and older imports get
+// the re-import prompt too.
 // The oracles' manifests carry their own word (oracle_042's says "converter x042-oracle"), so the gated oracle comparisons
 // treat the converter line as their one exception. The online checksum (suits::ImportChecksum) never reads it.
-inline constexpr std::string_view kConverterWord = "proto-3c";
+inline constexpr std::string_view kConverterWord = "proto-4w1";
 
 // A cooperative cancel flag, shared by the caller and the converter's worker threads.
 class CancelToken {
@@ -142,8 +142,8 @@ struct SuitFix {
   bool chain_head_on_neck;  // --chain-head-on-neck (vks_cs_a)
   HeadFit head_fit;         // --head-fit (vks_cs_a kVks, vcr_cs_g kVcr)
   bool chain_rest_pull;     // --chain-rest-pull 0 0.10 -0.02 (vco_cs_i)
-  bool hair_shapes;         // --port-hair-shapes vleAA.cat (Lei's 7)
-  bool slim;                // kX041: slim::AddCopies after T1 (all 58 suits)
+  bool hair_shapes;         // --port-hair-shapes vleAA.cat (Lei's 24)
+  bool slim;                // kX041: slim::AddCopies after T1 (all 286 suits)
   bool soft_hem;            // kX041: cloth_gen --soft-hem 0.05 (vks_on_o c0)
   bool skirt_k1;            // kX041: skirt::FitChunk + unstick_cloth (vks_on_o c0)
   bool bust_cover;          // kX041: bustcover::FollowTop (vks_on_o c0)

@@ -810,13 +810,14 @@ static void TestFinalSnapshotDecidesCount() {
 }
 
 static void TestReimportNote() {
-  // X043: proto-3c (seamless kSlimV2 reflection/shadow copies) is current; proto-3b and older imports are told to re-import.
+  // Wave 1: proto-4w1 (286 suits, Level::kX044) is current; proto-3c and older imports are told to re-import.
   CHECK(!ReimportNote("proto-1e").empty());
   CHECK(ReimportNote("proto-2a") == std::string(kReimportLine));
   CHECK(ReimportNote("proto-2b") == std::string(kReimportLine));
   CHECK(ReimportNote("proto-3a") == std::string(kReimportLine));
   CHECK(ReimportNote("proto-3b") == std::string(kReimportLine));
-  CHECK(ReimportNote("proto-3c").empty());
+  CHECK(ReimportNote("proto-3c") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-4w1").empty());
   CHECK(ReimportNote(sc::kConverterWord).empty());
   // Task 6c: imports made before the Helena map fix carry proto-1d and are told to re-import.
   CHECK(ReimportNote("proto-1d") == std::string(kReimportLine));

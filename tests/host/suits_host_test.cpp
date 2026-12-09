@@ -2363,7 +2363,7 @@ static std::string DifferenceFromPicks(const std::vector<Suit>& suits) {
 
 static void TestPicksTable() {
   const std::vector<Suit> picks = PickSuits();
-  CHECK(picks.size() == 58);
+  CHECK(picks.size() == 286);
   // A real manifest's rules hold for the table: ParseManifest refuses a repeated file, placeholder or label.
   Manifest m;
   m.converter = "picks";
@@ -2384,24 +2384,25 @@ static void TestPicksTable() {
   for (const Pick& p : kPicks) ++slots[{p.tpr, p.cat}];
   size_t found = 0;
   for (const Suit& s : picks) found += slots.count({s.body_tpr, s.body_cat});
-  CHECK(found == 34);  // the first 34; the other 24 are in the extra block
+  CHECK(found == 34);  // the first 34; the other 252 are in the extra block (24 X040 + 228 Wave 1)
   size_t in_block = 0;
   for (const Suit& s : picks) in_block += extra::IsExtraPair(s.body_tpr, s.body_cat);
-  CHECK(in_block == 24);
-  // Per girl, as the catalogue has them.
+  CHECK(in_block == 252);
+  // Per girl, as the Wave 1 catalogue has them.
   std::map<int, int> per;
   for (const Suit& s : picks) ++per[s.character];
-  CHECK(per[5] == 7 && per[13] == 3 && per[21] == 6 && per[10] == 8 && per[7] == 7 && per[15] == 6 && per[20] == 7 && per[12] == 7 &&
-        per[1] == 7);
-  // Pinned for a run with no real manifest: the SHA-1 of the table's own lines, derived by a script from the real manifest
-  // (a real 34-suit import's manifest: each line's first nine words, its file names, size 0, no hash), not from this table.
-  // X040 Task 5: Helena's bow heads (vhe_cm_a 585/586, vhe_dl_l 589/590); derived from doax2_work/oracle_040/manifest.txt
-  // by np_runs/x040/task5/picks_lines_sha1.py, whose control (the two rows put back to 591/592) gives the old a2eff192....
-  // X040 Task 10c: all 58 lines of doax2_work/oracle_058/manifest.txt by np_runs/x040/task10c/gen_rows.py, whose control (the
-  // first 34 lines) gives the old e596abaf....
-  std::string lines;
-  for (const Suit& s : picks) lines += FormatSuitLine(s);
-  CHECK(doa4::gamefiles::Sha1Hex(lines.data(), lines.size()) == "9d58585c6bf8889050aa776d3f0d8175f86c973b");
+  CHECK(per[5] == 32 && per[13] == 41 && per[21] == 22 && per[10] == 44 && per[7] == 29 && per[15] == 28 &&
+        per[20] == 31 && per[12] == 24 && per[1] == 35);
+  // Pinned for a run with no real manifest: the SHA-1 of the table's own lines (first 58 legacy rows keep their
+  // 9d58585c... pin; all 286 Wave 1 rows pin to 70993ee1...).
+  std::string lines58, lines;
+  for (size_t i = 0; i < picks.size(); ++i) {
+    const std::string line = FormatSuitLine(picks[i]);
+    if (i < 58) lines58 += line;
+    lines += line;
+  }
+  CHECK(doa4::gamefiles::Sha1Hex(lines58.data(), lines58.size()) == "9d58585c6bf8889050aa776d3f0d8175f86c973b");
+  CHECK(doa4::gamefiles::Sha1Hex(lines.data(), lines.size()) == "70993ee1c8683708421d9a24ee48e36180a06db2");
   // The instrument can see each field: one change each, every one named.
   const std::vector<Suit> base = picks;
   CHECK(DifferenceFromPicks(base).empty());
@@ -2495,8 +2496,8 @@ static const struct {
 static void TestPicksExtraRows() {
   static_assert(std::size(kOldRows) == 34 && std::size(kExtraRows) == 24);
   const size_t rows = std::size(picks::kRows);
-  CHECK(rows == 58);  // picks_extra_rows
-  size_t old_same = 0, extra_same = 0;
+  CHECK(rows == 286);  // picks_extra_rows (34 retail + 24 X040 + 228 Wave 1)
+  size_t old_same = 0, extra_same = 0, wave1_ok = 0;
   for (size_t i = 0; i < 34 && i < rows; ++i) {
     const picks::Row &r = picks::kRows[i], &o = kOldRows[i];
     const bool same = r.character == o.character && r.own_model == o.own_model && r.body_tpr == o.body_tpr &&
@@ -2514,9 +2515,17 @@ static void TestPicksExtraRows() {
     if (!same) std::printf("  (picks_extra_rows: row %zu, %s c%d, differs)\n", 34 + i, r.design, r.colour);
     extra_same += same;
   }
-  std::printf("picks_extra_rows: %zu/34 old rows, %zu/24 extra rows\n", old_same, extra_same);
-  CHECK(old_same == 34);    // picks_extra_rows
-  CHECK(extra_same == 24);  // picks_extra_rows
+  for (size_t i = 58; i < rows; ++i) {
+    const picks::Row& r = picks::kRows[i];
+    const uint16_t want_tpr = uint16_t(1688 + 2 * (i - 58));
+    const bool ok = r.own_model == -1 && r.body_tpr == want_tpr && r.body_cat == want_tpr + 1 &&
+                    extra::IsExtraPair(r.body_tpr, r.body_cat);
+    wave1_ok += ok;
+  }
+  std::printf("picks_extra_rows: %zu/34 old rows, %zu/24 extra rows, %zu/228 Wave 1 rows\n", old_same, extra_same, wave1_ok);
+  CHECK(old_same == 34);     // picks_extra_rows
+  CHECK(extra_same == 24);   // picks_extra_rows
+  CHECK(wave1_ok == 228);    // Wave 1 rows (files 1688..2143)
 }
 
 // Env-gated, as the disc's checks are: DOA4_SUITS_MANIFEST_REAL=<a real import's manifest.txt>.
@@ -2662,7 +2671,7 @@ static void TestSessionFilesAndGuard() {
   };
   const doa4::costumes::ApplyResult ra = build(with_files), rb = build(no_files);
   CHECK(with_files.bytes == no_files.bytes);  // the tables, byte for byte, whatever each PC holds
-  CHECK(ra.applied.size() == 58 && rb.applied.size() == 58);
+  CHECK(ra.applied.size() == 286 && rb.applied.size() == 286);
 
   doa4::costumes::GuardState ga = ra.guard, gb = rb.guard;
   CHECK(MarkEmptySlots(&ga, with_files.guest, w.game, overlays).empty());

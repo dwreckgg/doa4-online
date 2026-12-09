@@ -126,8 +126,8 @@ struct ExpectGirl {
 static void TestRecipeMatchesPicks() {
   Group("recipe_matches_picks");
   const auto suits = Suits();
-  CK(suits.size() == 58);
-  CK(std::size(pk::kRows) == 58);
+  CK(suits.size() == 286);
+  CK(std::size(pk::kRows) == 286);
   CK(suits.size() == std::size(pk::kRows));
   for (size_t i = 0; i < suits.size() && i < std::size(pk::kRows); ++i) {
     const SuitRecipe& s = suits[i];
@@ -138,14 +138,21 @@ static void TestRecipeMatchesPicks() {
     CKF(std::string(s.girl) == GirlOfChar(r.character), "row %zu girl %s vs char %d", i, s.girl, r.character);
   }
   // Prefix is not the girl: three of the first 34 suits are worn by another girl than their design's prefix says, and four
-  // of the 24 extra ones (found by design and colour: a missing row fails its check).
+  // of the 24 extra ones (found by design and colour: a missing row fails its check). Wave 1 also adds Helena's own
+  // vhe_on_l c0/c1 alongside Kokoro's vhe_on_l c0.
   const auto girl_of = [&](const char* design, int colour) -> std::string {
     for (const SuitRecipe& s : suits)
       if (std::string(s.design) == design && s.colour == colour) return s.girl;
     return "(no row)";
   };
+  const auto has_row = [&](const char* girl, const char* design, int colour) -> bool {
+    for (const SuitRecipe& s : suits)
+      if (std::string(s.girl) == girl && std::string(s.design) == design && s.colour == colour) return true;
+    return false;
+  };
   CK(girl_of("vle_hn_a", 0) == "vks" && girl_of("vay_wi_c", 1) == "vls" && girl_of("vtn_on_m", 1) == "vcr");
-  CK(girl_of("vhe_on_l", 0) == "vco" && girl_of("vhe_on_l", 2) == "vhe" && girl_of("vhe_on_l", 1) == "(no row)");
+  CK(girl_of("vhe_on_l", 0) == "vco" && has_row("vhe", "vhe_on_l", 0) && has_row("vhe", "vhe_on_l", 1) &&
+     has_row("vhe", "vhe_on_l", 2) && girl_of("vhe_on_l", 99) == "(no row)");
   CK(std::string(suits[10].design) == "vks_wi_b" && std::string(suits[10].girl) == "vht");
   CK(std::string(suits[13].design) == "vhe_on_c" && std::string(suits[13].girl) == "vco");
   CK(std::string(suits[33].design) == "vls_on_b" && std::string(suits[33].girl) == "vtn");
@@ -156,13 +163,13 @@ static void TestRecipeMatchesPicks() {
   // The girls: nine, with the per-girl table's budgets and options.
   static const ExpectGirl kGirls[] = {
       {"vks", 5, 2, ArcId::kChrone, 51, ArcId::kChrone, 51, 0xB00000, 0x200000, false, false, false, true},
-      {"vay", 13, 10, ArcId::kChrtwo, 116, ArcId::kChrtwo, 116, 0x900000, 0x200000, false, false, false, false},
+      {"vay", 13, 10, ArcId::kChrtwo, 116, ArcId::kChrtwo, 116, 0xA00000, 0x200000, false, false, false, false},
       {"vht", 21, 16, ArcId::kChrthree, 72, ArcId::kChrthree, 72, 0xC00000, 0x200000, false, false, false, false},
       {"vco", 10, 6, ArcId::kChrtwo, 40, ArcId::kChrtwo, 40, 0xCB0000, 0x300000, false, false, false, true},
       {"vhe", 7, 4, ArcId::kChrtwo, 20, ArcId::kChrtwo, 20, 0xFA0000, 0x200000, false, false, false, false},
       {"vls", 15, 12, ArcId::kChrthree, 10, ArcId::kChrthree, 10, 0xC00000, 0x200000, false, false, false, false},
       {"vcr", 20, 14, ArcId::kChrthree, 54, ArcId::kChrthree, 54, 0xC40000, 0x200000, false, false, false, false},
-      {"vle", 12, 8, ArcId::kChrtwo, 102, ArcId::kChrtwo, 102, 0xC00000, 0x200000, true, false, false, true},
+      {"vle", 12, 8, ArcId::kChrtwo, 102, ArcId::kChrtwo, 102, 0xE00000, 0x200000, true, false, false, true},
       {"vtn", 1, 0, ArcId::kChrone, 11, ArcId::kChrone, 13, 0x1400000, 0x400000, false, true, true, false},
   };
   const auto girls = Girls();
@@ -198,7 +205,7 @@ static void TestRecipeMatchesPicks() {
     CKF(g && g->character == pk::kRows[i].character, "row %zu girl's charId", i);
   }
 
-  // Per-design options (the plan's paragraph), each suit checked against its design's rule.
+  // Per-design options (Wave 1: vco_sk_c and vhe_sk_a alternate cover-up on even colours vs bikini-only on odd colours).
   const std::set<std::string> port = {"vhe_sk_a", "vco_sk_c", "vle_on_i", "vcr_cm_c", "vtn_sh_c"};
   const std::set<std::string> gen = {"vks_on_o", "vle_sk_h"};
   const std::set<std::string> unstick = {"vle_on_i", "vle_sk_h", "vcr_cm_c"};
@@ -206,10 +213,11 @@ static void TestRecipeMatchesPicks() {
   int n_port = 0, n_gen = 0, n_unstick = 0, n_fit = 0;
   for (const SuitRecipe& s : suits) {
     const std::string d = s.design;
-    CKF(s.port_cloth == (port.count(d) != 0), "%s port_cloth", s.design);
-    CKF(s.gen_cloth == (gen.count(d) != 0), "%s gen_cloth", s.design);
-    CKF(s.unstick_cloth == (unstick.count(d) != 0), "%s unstick_cloth", s.design);
-    CKF(s.fit_leg_colliders == (fit.count(d) != 0), "%s fit_leg_colliders", s.design);
+    const bool has_coverup = (d != "vco_sk_c" && d != "vhe_sk_a") || (s.colour % 2 == 0);
+    CKF(s.port_cloth == (port.count(d) != 0 && has_coverup), "%s c%d port_cloth", s.design, s.colour);
+    CKF(s.gen_cloth == (gen.count(d) != 0), "%s c%d gen_cloth", s.design, s.colour);
+    CKF(s.unstick_cloth == (unstick.count(d) != 0), "%s c%d unstick_cloth", s.design, s.colour);
+    CKF(s.fit_leg_colliders == (fit.count(d) != 0 && has_coverup), "%s c%d fit_leg_colliders", s.design, s.colour);
     CKF(SameBits(s.back_margin, d == "vle_on_i" ? 0.012 : 0.0), "%s back_margin", s.design);
     CKF(SameBits(s.sink_hamstrings, d == "vle_on_i" ? 0.008 : 0.0), "%s sink_hamstrings", s.design);
     CKF(SameBits(s.strap_fade, d == "vcr_cm_c" ? 0.035 : 0.0), "%s strap_fade", s.design);
@@ -221,16 +229,16 @@ static void TestRecipeMatchesPicks() {
     CKF(s.out_tpr_size > 0 && s.out_cat_size > 0 && IsSha1(s.out_tpr_sha1) && IsSha1(s.out_cat_sha1), "%s outputs",
         s.design);
   }
-  CK(n_port == 5 && n_gen == 2 && n_unstick == 3 && n_fit == 3);  // the sets above are all present among the 58
-  CK(kConverterWord == "proto-3c");  // X043: seamless kSlimV2 reflection/shadow copies, so proto-3b and older imports are told to re-import
+  CK(n_port == 18 && n_gen == 8 && n_unstick == 11 && n_fit == 12);  // the sets above across all 286 Wave 1 suits
+  CK(kConverterWord == "proto-4w1");  // Wave 1 (Level::kX044, 286 suits), so proto-3c and older imports are told to re-import
 }
 
 static void TestEntryTablesComplete() {
   Group("entry_tables_complete");
   const auto disc = DiscEntries();
   const auto game = GameEntries();
-  CK(disc.size() == 134);
-  CK(CheckedDiscEntries().size() == 137);
+  CK(disc.size() == 576);
+  CK(CheckedDiscEntries().size() == 579);
   CK(game.size() == 21);
   std::set<std::pair<int, uint32_t>> seen;
   uint64_t bytes = 0;
@@ -240,8 +248,8 @@ static void TestEntryTablesComplete() {
     CKF(IsSha1(e.sha1), "%s sha1", EntryLabel(e).c_str());
     bytes += e.size;
   }
-  CK(seen.size() == 134);
-  CKF(bytes == 425675768u, "disc bytes %llu", (unsigned long long)bytes);
+  CK(seen.size() == 576);
+  CKF(bytes == 1994125276u, "disc bytes %llu", (unsigned long long)bytes);
   seen.clear();
   bytes = 0;
   for (const EntryRef& e : game) {
@@ -253,15 +261,24 @@ static void TestEntryTablesComplete() {
   CK(seen.size() == 21);
   CKF(bytes == 111611696u, "game bytes %llu", (unsigned long long)bytes);
 
-  // The tables agree with each other: the 18 bodies, then the suits' .tpr and .cat in picks order.
+  // The tables agree with each other: 18 bodies, then 279 deduplicated suit .tpr/.cat pairs (576 total; the first 58
+  // suits sit in picks order at 18 + 2*i, and every one of the 286 suits has its .tpr/.cat pair present in disc).
   const auto suits = Suits();
   const auto girls = Girls();
-  CK(disc.size() == 18 + 2 * suits.size());
-  for (size_t i = 0; i < suits.size() && 18 + 2 * i + 1 < disc.size(); ++i) {
+  std::set<std::pair<int, uint32_t>> unique_suit_tprs;
+  for (const SuitRecipe& s : suits) unique_suit_tprs.insert({int(s.arc), s.tpr_index});
+  CK(unique_suit_tprs.size() == 279);
+  CK(disc.size() == 18 + 2 * unique_suit_tprs.size());
+  for (size_t i = 0; i < 58 && i < suits.size() && 18 + 2 * i + 1 < disc.size(); ++i) {
     const EntryRef& t = disc[18 + 2 * i];
     const EntryRef& c = disc[18 + 2 * i + 1];
     CKF(t.arc == suits[i].arc && t.index == suits[i].tpr_index && c.arc == t.arc && c.index == t.index + 1,
-        "suit %s entries", suits[i].design);
+        "legacy suit %s entries", suits[i].design);
+  }
+  for (const SuitRecipe& s : suits) {
+    const EntryRef* t = FindIn(disc, s.arc, s.tpr_index);
+    const EntryRef* c = FindIn(disc, s.arc, s.tpr_index + 1);
+    CKF(t && c, "suit %s %d entries in the disc table", s.design, s.colour);
   }
   for (const GirlRecipe& g : girls) {
     const EntryRef* t = FindIn(disc, ArcId::kChr, g.body_index);
@@ -920,8 +937,8 @@ static void TestRealDisc() {
   for (const std::string& m : c.mismatched) std::printf("  mismatched: %s\n", m.c_str());
   CKF(c.status == InputStatus::kOk, "status %d (%s)", int(c.status), c.detail.c_str());
   CK(c.mismatched.empty());
-  CK(n == 134);
-  CKF(c.bytes_checked == 425675768u, "bytes %llu", (unsigned long long)c.bytes_checked);
+  CK(n == 576);
+  CKF(c.bytes_checked == 1994125276u, "bytes %llu", (unsigned long long)c.bytes_checked);
   CK(monotonic && last == c.bytes_checked);
   // Read of one entry (re-hashed) and of the donor of the generated cloth.
   const auto d = TryRead(*set, GenDonor());

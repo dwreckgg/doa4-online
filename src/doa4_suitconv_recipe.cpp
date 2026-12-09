@@ -1,6 +1,6 @@
 // Suit converter (Plan 2): the recipe tables. See doa4_suitconv_recipe.h. The rows hold the per-suit and per-girl
-// tables, the reference converter's bust strengths, and the verified cross-platform Level::kX043 (proto-3c / kSlimV2)
-// output sizes and SHA-1s (58/58 bit-identical on Windows clang-cl and Linux g++). Python's file names are in comments.
+// tables, the reference converter's bust strengths, and the verified cross-platform Level::kX044 (proto-4w1 / Wave 1)
+// output sizes and SHA-1s (286/286 bit-identical on Windows clang-cl and Linux g++). Python's file names are in comments.
 
 #include "doa4_suitconv_fp.h"
 

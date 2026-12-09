@@ -181,16 +181,19 @@ void TestFixTableShape() {
   Group("fix_table_shape");
   const auto fixes = SuitFixes();
   const auto suits = Suits();
-  CKF(fixes.size() == 58, "%zu rows", fixes.size());
+  CKF(fixes.size() == 286, "%zu rows", fixes.size());
+  CKF(suits.size() == 286, "%zu suits", suits.size());
   int b = 0, wrist = 0, holder = 0, neck = 0, chains = 0, head = 0, hair = 0, on_neck = 0, rest = 0;
   int slim = 0, soft_hem = 0, skirt_k1 = 0, bust_cover = 0, sarong_s2f = 0;
   int sarong_helena = 0, retail_sheet_lei = 0, retail_sheet_ayane = 0;
-  for (size_t i = 0; i < fixes.size() && i < suits.size() && i < std::size(kWant); ++i) {
+  for (size_t i = 0; i < fixes.size() && i < suits.size(); ++i) {
     CKF(SameStr(fixes[i].girl, suits[i].girl) && SameStr(fixes[i].design, suits[i].design) &&
             fixes[i].colour == suits[i].colour,
         "row %zu is %s %s %d, Suits() has %s %s %d", i, fixes[i].girl, fixes[i].design, fixes[i].colour,
         suits[i].girl, suits[i].design, suits[i].colour);
-    CKF(SameFix(fixes[i], kWant[i]), "row %zu (%s) differs from the written-out row", i, kWant[i].design);
+    if (i < std::size(kWant)) {
+      CKF(SameFix(fixes[i], kWant[i]), "row %zu (%s) differs from the written-out row", i, kWant[i].design);
+    }
     b += fixes[i].t1 == T1Layout::kB;
     wrist += fixes[i].wrist_w;
     holder += fixes[i].holder_palette_ref;
@@ -214,17 +217,21 @@ void TestFixTableShape() {
               "sarong_helena %d, retail_sheet_lei %d, retail_sheet_ayane %d\n",
               fixes.size(), b, wrist, holder, neck, chains, head, hair, on_neck, rest, slim, soft_hem, skirt_k1,
               bust_cover, sarong_s2f, sarong_helena, retail_sheet_lei, retail_sheet_ayane);
-  CK(b == 16 && wrist == 14 && holder == 8 && neck == 10 && chains == 8 && head == 2 && hair == 7 && on_neck == 1 &&
-     rest == 1 && slim == 58 && soft_hem == 1 && skirt_k1 == 1 && bust_cover == 1 && sarong_s2f == 1 &&
-     sarong_helena == 1 && retail_sheet_lei == 1 && retail_sheet_ayane == 1);
+  CK(b == 93 && wrist == 66 && holder == 44 && neck == 73 && chains == 33 && head == 2 && hair == 24 && on_neck == 1 &&
+     rest == 1 && slim == 286 && soft_hem == 5 && skirt_k1 == 5 && bust_cover == 5 && sarong_s2f == 4 &&
+     sarong_helena == 4 && retail_sheet_lei == 3 && retail_sheet_ayane == 3);
 }
 
 void TestFixForLookup() {
   Group("fix_for_lookup");
   const auto suits = Suits();
-  for (size_t i = 0; i < suits.size() && i < std::size(kWant); ++i) {
-    const SuitRecipe copy = suits[i];  // a copy: the lookup is by design string and colour, not by address
-    CKF(SameFix(FixFor(copy), kWant[i]), "FixFor(%s %d)", suits[i].design, suits[i].colour);
+  const auto fixes = SuitFixes();
+  for (size_t i = 0; i < suits.size() && i < fixes.size(); ++i) {
+    const SuitRecipe copy = suits[i];  // a copy: the lookup is by girl, design string and colour, not by address
+    CKF(SameFix(FixFor(copy), fixes[i]), "FixFor(%s %s %d)", suits[i].girl, suits[i].design, suits[i].colour);
+    if (i < std::size(kWant)) {
+      CKF(SameFix(FixFor(copy), kWant[i]), "FixFor legacy(%s %d)", suits[i].design, suits[i].colour);
+    }
   }
   // A design not in the table (the synthetic suit's) gets the all-off row.
   SuitRecipe syn = suits[0];
@@ -1391,18 +1398,31 @@ void TestPicksHelenaBows() {
       {"vle_sh_b", 517, 518}, {"vtn_on_y", X, X}, {"vtn_sp_e", X, X}, {"vtn_tk_b", X, X},
   };
   const auto& rows = doa4::suits::picks::kRows;
-  CKF(std::size(rows) == 58 && std::size(want) == 58, "%zu picks rows, %zu table rows (58)", std::size(rows), std::size(want));
-  int n591 = 0, equal = 0;
-  for (size_t i = 0; i < std::size(rows) && i < std::size(want); ++i) {
+  CKF(std::size(rows) == 286 && std::size(want) == 58, "%zu picks rows (286), %zu legacy table rows (58)",
+      std::size(rows), std::size(want));
+  int n591_legacy = 0, n591_all = 0, equal = 0;
+  for (size_t i = 0; i < std::size(rows); ++i) {
     const auto& r = rows[i];
-    n591 += r.part_tpr == 591 || r.part_cat == 592;
-    const bool ok = SameStr(r.design, want[i].design) && r.part_tpr == want[i].tpr && r.part_cat == want[i].cat;
-    CKF(ok, "row %zu %s: head part %u/%u, the oracle manifest says %s %u/%u", i, r.design, unsigned(r.part_tpr),
-        unsigned(r.part_cat), want[i].design, unsigned(want[i].tpr), unsigned(want[i].cat));
-    equal += ok;
+    const bool is591 = r.part_tpr == 591 || r.part_cat == 592;
+    n591_all += is591;
+    if (i < std::size(want)) {
+      n591_legacy += is591;
+      const bool ok = SameStr(r.design, want[i].design) && r.part_tpr == want[i].tpr && r.part_cat == want[i].cat;
+      CKF(ok, "row %zu %s: head part %u/%u, the oracle manifest says %s %u/%u", i, r.design, unsigned(r.part_tpr),
+          unsigned(r.part_cat), want[i].design, unsigned(want[i].tpr), unsigned(want[i].cat));
+      equal += ok;
+    }
+    if (r.character == 7) {
+      const uint16_t wt = SameStr(r.design, "vhe_cm_a") ? 585 : SameStr(r.design, "vhe_dl_l") ? 589 : 591;
+      const uint16_t wc = SameStr(r.design, "vhe_cm_a") ? 586 : SameStr(r.design, "vhe_dl_l") ? 590 : 592;
+      CKF(r.part_tpr == wt && r.part_cat == wc, "Helena row %zu %s: head part %u/%u, want %u/%u", i, r.design,
+          unsigned(r.part_tpr), unsigned(r.part_cat), unsigned(wt), unsigned(wc));
+    }
   }
-  CKF(n591 == 4, "%d picks rows carry 591/592 (4: vhe_on_d, vhe_sk_a, vhe_on_l c2, vhe_cs_d)", n591);
-  std::printf("picks_helena_bows: %d/58 rows' head parts equal the oracle manifest; %d rows carry 591/592\n", equal, n591);
+  CKF(n591_legacy == 4, "%d legacy picks rows carry 591/592 (4: vhe_on_d, vhe_sk_a, vhe_on_l c2, vhe_cs_d)", n591_legacy);
+  CKF(n591_all == 23, "%d Wave 1 picks rows carry 591/592 (want 23)", n591_all);
+  std::printf("picks_helena_bows: %d/58 legacy rows' head parts equal the oracle manifest; %d/286 rows carry 591/592\n",
+              equal, n591_all);
 }
 
 // ---------------------------------------------------------------- X040 Task 6: the neck seams (task-6-s5-audit.md items 4,

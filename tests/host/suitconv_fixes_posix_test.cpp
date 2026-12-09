@@ -1,15 +1,15 @@
-// Portable whole-suit test of the suit converter (X043, originally X040 Task 10 / X041 Task 8 / X042 Task 6): the same
-// bytes on every PC. It includes no Windows header on any platform, so clang-cl builds it on Windows
-// (run_suitconv_fixes_posix_test.bat) and clang++ builds it on Linux from the same sources; every suit the converter
-// makes must have the sizes and SHA-1s of the recipe table's kSuits pins (out_tpr_* / out_cat_*, the approved 0.4.3 /
-// kX043 files) on both.
+// Portable whole-suit test of the suit converter (Wave 1 / kX044, originally X040 Task 10 / X041 Task 8 / X042 Task 6 /
+// X043): the same bytes on every PC. It includes no Windows header on any platform, so clang-cl builds it on Windows
+// (run_suitconv_fixes_posix_test.bat) and g++ / clang++ builds it on Linux from the same sources; every suit the converter
+// makes must have the sizes and SHA-1s of the recipe table's kSuits pins (out_tpr_* / out_cat_*, the approved Wave 1 /
+// kX044 files) on both.
 //
 // Environment variables, both optional and read-only: DOA4_SUITCONV_DISC (the DOAX2 image or an extracted folder) and
 // DOA4_SUITCONV_GAME_DIR (the DOA4 game folder). With both set: the inputs are opened with the import's own tables
 // (CheckedDiscEntries / CheckedGameEntries, the 0.4.0/0.4.2 fix entries included), CheckDisc and CheckGame must say kOk
-// with nothing mismatched, and all 58 suits are converted at Level::kX043 in table order. Each converted suit prints
-//   <design> <colour> <tpr sha1> <cat sha1>
-// (the SHA-1s are those of the converted bytes, never the pins), then a line "time <design>_<colour> <seconds>"; the
+// with nothing mismatched, and all 286 suits are converted at Level::kX044 in table order. Each converted suit prints
+//   <girl> <design> <colour> <tpr sha1> <cat sha1>
+// (the SHA-1s are those of the converted bytes, never the pins), then a line "time <stem> <seconds>"; the
 // first form is the same text on every PC, so two logs can be compared. With neither set the section is skipped; with
 // only one set (an empty value counts as set) the run FAILS. The table checks run always.
 // Last lines: "skipped sections: K", then "PASSED: N checks, 0 failures" or "FAILED: N checks, M failures" (exit 1).
@@ -18,6 +18,7 @@
 #include "../../src/doa4_suitconv.h"
 #include "../../src/doa4_suitconv_inputs.h"
 #include "../../src/doa4_suitconv_recipe.h"
+#include "../../src/doa4_suits_picks.h"
 
 #include <chrono>
 #include <cstdarg>
@@ -54,18 +55,31 @@ static bool Check(bool ok, const char* fmt, ...) {
   return false;
 }
 
-static std::string Stem(const SuitRecipe& s) { return std::string(s.design) + "_" + std::to_string(s.colour); }
+static std::string Stem(size_t i, const SuitRecipe& s) {
+  std::string stem = std::string(s.design) + "_" + std::to_string(s.colour);
+  if (i < std::size(doa4::suits::picks::kRows)) {
+    const char* tag = doa4::suits::picks::kRows[i].file_tag;
+    if (tag && tag[0] != '\0') {
+      stem += '_';
+      stem += tag;
+    }
+  }
+  return stem;
+}
 
 static bool IsSha1Hex(const char* s) {
   return s && std::strlen(s) == 40 && std::strspn(s, "0123456789abcdef") == 40;
 }
 
-// The table itself: 58 rows, 58 different names, every row with a girl and with usable pins.
+// The table itself: 286 rows, 286 different disambiguated stems, every row with a girl and with usable pins.
 static void TestTable() {
-  Check(Suits().size() == 58, "table: %zu suits, want 58", Suits().size());
+  Check(Suits().size() == 286, "table: %zu suits, want 286", Suits().size());
+  Check(std::size(doa4::suits::picks::kRows) == 286, "table: %zu picks rows, want 286",
+        std::size(doa4::suits::picks::kRows));
   std::set<std::string> stems;
-  for (const SuitRecipe& s : Suits()) {
-    const std::string stem = Stem(s);
+  for (size_t i = 0; i < Suits().size(); ++i) {
+    const SuitRecipe& s = Suits()[i];
+    const std::string stem = Stem(i, s);
     stems.insert(stem);
     Check(FindGirl(s.girl) != nullptr, "table %s: no girl '%s'", stem.c_str(), s.girl);
     Check(s.out_tpr_size > 0 && IsSha1Hex(s.out_tpr_sha1), "table %s: the .tpr pin is not a size and 40 hex digits",
@@ -73,7 +87,7 @@ static void TestTable() {
     Check(s.out_cat_size > 0 && IsSha1Hex(s.out_cat_sha1), "table %s: the .cat pin is not a size and 40 hex digits",
           stem.c_str());
   }
-  Check(stems.size() == 58, "table: %zu different <design>_<colour> names, want 58", stems.size());
+  Check(stems.size() == 286, "table: %zu different file stems, want 286", stems.size());
 }
 
 static bool CheckSide(const char* side, const InputCheck& c) {
@@ -91,8 +105,8 @@ static void CheckFile(const std::string& name, size_t size, const std::string& s
 }
 
 // One suit: converts, prints its line and checks both files. False (with one failed check) when it does not convert.
-static bool ConvertOne(InputSet& set, const SuitRecipe& suit) {
-  const std::string stem = Stem(suit);
+static bool ConvertOne(InputSet& set, size_t i, const SuitRecipe& suit) {
+  const std::string stem = Stem(i, suit);
   const auto start = std::chrono::steady_clock::now();
   ConvertFailure failure;
   std::optional<SuitOutput> out;
@@ -100,7 +114,7 @@ static bool ConvertOne(InputSet& set, const SuitRecipe& suit) {
   if (!girl) return Check(false, "suit %s: no girl '%s'", stem.c_str(), suit.girl);
   try {
     const SuitInputs in = ReadSuitInputs(set, suit, *girl);
-    out = ConvertSuit(suit, *girl, in, Level::kX043, nullptr, nullptr, &failure);
+    out = ConvertSuit(suit, *girl, in, Level::kX044, nullptr, nullptr, &failure);
   } catch (const std::exception& e) {
     return Check(false, "suit %s: did not convert, exception: %s", stem.c_str(), e.what());
   }
@@ -111,7 +125,7 @@ static bool ConvertOne(InputSet& set, const SuitRecipe& suit) {
   const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   const std::string tpr = doa4::gamefiles::Sha1Hex(out->tpr.data(), out->tpr.size());
   const std::string cat = doa4::gamefiles::Sha1Hex(out->cat.data(), out->cat.size());
-  std::printf("%s %d %s %s\n", suit.design, suit.colour, tpr.c_str(), cat.c_str());
+  std::printf("%s %s %d %s %s\n", suit.girl, suit.design, suit.colour, tpr.c_str(), cat.c_str());
   std::printf("time %s %.2f\n", stem.c_str(), seconds);
   std::fflush(stdout);
   Check(out->tpr.size() <= girl->budget_tpr, "suit %s.tpr: %zu bytes exceeds budget %llu", stem.c_str(),
@@ -127,7 +141,7 @@ static void TestAllSuits() {
   const char* disc = std::getenv("DOA4_SUITCONV_DISC");
   const char* game = std::getenv("DOA4_SUITCONV_GAME_DIR");
   if (!disc && !game) {
-    std::printf("all_suits_x043: SKIPPED (DOA4_SUITCONV_DISC and DOA4_SUITCONV_GAME_DIR unset)\n");
+    std::printf("all_suits_x044: SKIPPED (DOA4_SUITCONV_DISC and DOA4_SUITCONV_GAME_DIR unset)\n");
     ++g_skipped;
     return;
   }
@@ -145,10 +159,10 @@ static void TestAllSuits() {
   if (!disc_ok || !game_ok) return;
   int converted = 0;
   for (size_t i = 0; i < Suits().size(); ++i) {
-    if (ConvertOne(*set, Suits()[i])) ++converted;
+    if (ConvertOne(*set, i, Suits()[i])) ++converted;
   }
   // the literal, not the table's size or the loop's bound: a loop that stops early must not end green
-  Check(converted == 58, "count: %d suits converted, want 58", converted);
+  Check(converted == 286, "count: %d suits converted, want 286", converted);
 }
 
 int main() {
