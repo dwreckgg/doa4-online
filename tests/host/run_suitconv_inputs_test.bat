@@ -6,7 +6,7 @@ rem suitconv_fp_scan.py scans them before the test runs; the test's own object a
 rem (afs overlay, xdvdfs, gamefiles) go to ...\testobj\.
 rem DOA4_SUITCONV_OUT, if set, replaces that output folder (the mutation probes build their copies elsewhere).
 rem Environment variables read by the test (all optional, all read-only): DOA4_SUITCONV_DISC (the DOAX2 ISO or an
-rem extracted folder), DOA4_SUITCONV_GAME_DIR (the DOA4 game folder), DOA4_SUITCONV_ORACLE041_DIR (the 0.4.1 oracle's folder), and optionally
+rem extracted folder), DOA4_SUITCONV_GAME_DIR (the DOA4 game folder), DOA4_SUITCONV_ORACLE042_DIR (the 0.4.2 oracle's folder), and optionally
 rem DOA4_SUITCONV_BUST_FILE (the reference converter's bust strengths, a JSON file).
 rem Prints "skipped sections: K" and "PASSED: N checks, 0 failures" (or FAILED) as its last lines.
 setlocal

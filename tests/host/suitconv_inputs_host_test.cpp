@@ -6,7 +6,7 @@
 // gated by environment variables (each prints "<group>: SKIPPED (<VAR> unset)" when its variable is unset):
 //   real_disc    DOA4_SUITCONV_DISC      one path: the DOAX2 USA ISO, or the folder it was extracted to; 134/134 entries
 //   real_game    DOA4_SUITCONV_GAME_DIR  the DOA4 game folder (chrone.afs, chrtwo.afs, chrthree.afs); 21/21 entries
-//   real_oracle  DOA4_SUITCONV_ORACLE041_DIR  the 0.4.1 oracle's folder (its SHA1SUMS.txt, pinned, and its manifest.txt,
+//   real_oracle  DOA4_SUITCONV_ORACLE042_DIR  the 0.4.2 oracle's folder (its SHA1SUMS.txt, pinned, and its manifest.txt,
 //                                          checked against it): the reference sizes and SHA-1s of the 58 suits equal it;
 //                                          with DOA4_SUITCONV_BUST_FILE (the reference converter's bust strengths, a JSON
 //                                          file of <design>_<colour> -> [down, up]) also the bust strengths equal it
@@ -222,7 +222,7 @@ static void TestRecipeMatchesPicks() {
         s.design);
   }
   CK(n_port == 5 && n_gen == 2 && n_unstick == 3 && n_fit == 3);  // the sets above are all present among the 58
-  CK(kConverterWord == "proto-3a");  // X041 Task 2: Stage 1 fixes (slim, K1, B2/B3, S2F), so proto-2b and older imports are told to re-import
+  CK(kConverterWord == "proto-3b");  // X042 Task 6: Stage 2 fixes (Kokoro sarong, Lei/Ayane retail sheets), so proto-3a and older imports are told to re-import
 }
 
 static void TestEntryTablesComplete() {
@@ -1026,8 +1026,8 @@ static bool ParseBust(const std::string& text, std::map<std::string, std::pair<d
   }
 }
 
-static constexpr const char* kOracle041Sums =
-    "99ef45086c6f4670dc7805a7bcd3615d1f5ab725";  // oracle_041: 58 suits at kX041 (Stage 1)
+static constexpr const char* kOracle042Sums =
+    "d29d9db07ffa8d09bf9dc9d53318dc2dc9bcce23";  // oracle_042: 58 suits at kX042 (Stage 2)
 
 // name -> SHA-1 of <dir>/SHA1SUMS.txt ("<sha1> *<name>" lines), after its own SHA-1 is checked against `pinned`. Empty on a
 // miss.
@@ -1048,12 +1048,12 @@ static std::map<std::string, std::string> ReadSums(const fs::path& dir, const ch
 }
 
 static void TestRealOracle() {
-  const char* dir = Env("DOA4_SUITCONV_ORACLE041_DIR");
-  if (!dir) return SkipGroup("real_oracle", "DOA4_SUITCONV_ORACLE041_DIR");
+  const char* dir = Env("DOA4_SUITCONV_ORACLE042_DIR");
+  if (!dir) return SkipGroup("real_oracle", "DOA4_SUITCONV_ORACLE042_DIR");
   Group("real_oracle");
   std::printf("oracle: %s\n", dir);
   const fs::path oracle(dir);
-  const std::map<std::string, std::string> sums = ReadSums(oracle, kOracle041Sums);
+  const std::map<std::string, std::string> sums = ReadSums(oracle, kOracle042Sums);
   const auto sum_of = [&](const std::string& name) {
     const auto it = sums.find(name);
     return it == sums.end() ? std::string() : it->second;
@@ -1094,7 +1094,7 @@ static void TestRealOracle() {
   CK(line == "doax2-suits 1");
   std::getline(in, line);
   // The converter line is the one line not compared with the importer (Task 6c): the word is a build marker, not converter
-  // output, and the oracle's word (x041-oracle) is not kConverterWord. It must still be one well-formed
+  // output, and the oracle's word (x042-oracle) is not kConverterWord. It must still be one well-formed
   // "converter <word>" line; every suit line below is compared field by field.
   CKF(line.rfind("converter ", 0) == 0 && line.size() > 10 && line.find_first_of(" \t\r", 10) == std::string::npos,
       "oracle converter line '%s'", line.c_str());

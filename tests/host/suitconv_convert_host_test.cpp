@@ -3883,6 +3883,98 @@ static void TestOracle041All() {
   if (!Env("DOA4_SUITCONV_ONLY")) CK(n == 58 && eq == 58 && budget_ok == 58 && checked_vks_sp_d && checked_vco_sk_c);
 }
 
+// ---- X042 Task 6: Stage 2 (kX042) on ALL 58/58 suits against oracle_042 + kSuits[] pins ----
+static constexpr const char* kOracle042Sums =
+    "d29d9db07ffa8d09bf9dc9d53318dc2dc9bcce23";  // oracle_042/SHA1SUMS.txt (117 lines: 116 suit files + manifest.txt)
+
+static std::map<std::string, std::string> LoadOracle042Sums(const char* dir) {
+  return LoadSums(dir, kOracle042Sums, 117);
+}
+
+static void TestOracle042All() {
+  const char* group = "oracle042_all";
+  OracleEnv env;
+  if (!DiscGameEnvOrSkip(group, &env)) return;
+  const char* o42 = Env("DOA4_SUITCONV_ORACLE042_DIR");
+  if (!o42) return SkipGroup(group, "DOA4_SUITCONV_ORACLE042_DIR");
+  Group(group);
+  const auto s42 = LoadOracle042Sums(o42);
+  if (s42.empty()) return;
+  InputSet* set = OpenSet(env);
+  if (!set) return;
+  int n = 0, eq = 0, budget_ok = 0, pin_ok = 0;
+  bool checked_vks_sp_d = false, checked_vco_sk_c = false, checked_vle_sk_h = false, checked_vay_sk_d = false;
+  for (const SuitRecipe& s : Suits()) {
+    if (!OnlyAllows(s)) continue;
+    const std::string stem = Stem(s);
+    const GirlRecipe* girl = FindGirl(s.girl);
+    CKF(girl != nullptr, "%s: no girl", stem.c_str());
+    if (!girl) continue;
+    SuitInputs in;
+    try {
+      in = ReadSuitInputs(*set, s, *girl);
+    } catch (const std::exception& e) {
+      CKF(false, "%s: ReadSuitInputs: %s", stem.c_str(), e.what());
+      continue;
+    }
+    n += 1;
+    ConvertFailure f;
+    const auto x = ConvertSuit(s, *girl, in, Level::kX042, nullptr, nullptr, &f);
+    CKF(x.has_value(), "%s: x042 converted (%s: %s)", stem.c_str(), f.stage.c_str(), f.what.c_str());
+    if (!x) continue;
+    bool all = true;
+    for (const auto& [ext, b] : {std::pair{".tpr", &x->tpr}, std::pair{".cat", &x->cat}}) {
+      const std::string name = stem + ext, sha = Sha1Of(*b);
+      const auto r = s42.find(name);
+      const bool ok = r != s42.end() && r->second == sha;
+      const std::string note = ok ? "" : MismatchNote(o42, s42, name, *b);
+      CKF(ok, "oracle042_all: %s equals oracle_042 (%s)", name.c_str(), note.c_str());
+      std::printf("  oracle_042 %s: %s\n", name.c_str(), ok ? "equal" : note.c_str());
+      all = all && ok;
+    }
+    const std::string tpr_sha = Sha1Of(x->tpr), cat_sha = Sha1Of(x->cat);
+    const bool matches_pin = x->tpr.size() == s.out_tpr_size && tpr_sha == s.out_tpr_sha1 &&
+                             x->cat.size() == s.out_cat_size && cat_sha == s.out_cat_sha1;
+    CKF(matches_pin, "oracle042_all: %s matches kSuits[] pin (.tpr %zu/%llu %s/%s, .cat %zu/%llu %s/%s)", stem.c_str(),
+        x->tpr.size(), static_cast<unsigned long long>(s.out_tpr_size), tpr_sha.c_str(), s.out_tpr_sha1, x->cat.size(),
+        static_cast<unsigned long long>(s.out_cat_size), cat_sha.c_str(), s.out_cat_sha1);
+    const bool fits = x->tpr.size() <= girl->budget_tpr && x->cat.size() <= girl->budget_cat;
+    CKF(fits, "%s: sizes (%zu, %zu) within budgets (0x%x, 0x%x)", stem.c_str(), x->tpr.size(), x->cat.size(),
+        girl->budget_tpr, girl->budget_cat);
+    if (stem == "vks_sp_d_0") {
+      checked_vks_sp_d = true;
+      CKF(girl->budget_tpr == 0xB00000u && x->tpr.size() == 10686464u && x->tpr.size() <= girl->budget_tpr,
+          "vks_sp_d_0: .tpr %zu bytes (want 10686464 <= budget 0x%x)", x->tpr.size(), girl->budget_tpr);
+    }
+    if (stem == "vco_sk_c_0") {
+      checked_vco_sk_c = true;
+      CKF(x->tpr.size() == 8781824u && tpr_sha == "39a3ad948934e6099b622f32437c54f7f4d4e14b" &&
+              x->cat.size() == 1248800u && cat_sha == "c59f39493587d669cb6c63be067933f0aeb1fcd5",
+          "vco_sk_c_0 kX042 pin mismatch");
+    }
+    if (stem == "vle_sk_h_0") {
+      checked_vle_sk_h = true;
+      CKF(x->tpr.size() == 9297920u && tpr_sha == "c3bd41d0fa6e5367030e1ef2a113fe8c82d02b89" &&
+              x->cat.size() == 862976u && cat_sha == "6555eda10a60b1a61c178ea40d80a643d5399e15",
+          "vle_sk_h_0 kX042 pin mismatch");
+    }
+    if (stem == "vay_sk_d_0") {
+      checked_vay_sk_d = true;
+      CKF(x->tpr.size() == 8638464u && tpr_sha == "2528c8db652ec7858d66f84b60068b7aee8d17e9" &&
+              x->cat.size() == 942544u && cat_sha == "1d1030bcef535439919551c1ce9a04484f294e73",
+          "vay_sk_d_0 kX042 pin mismatch");
+    }
+    eq += all;
+    pin_ok += matches_pin;
+    budget_ok += fits;
+  }
+  std::printf("%s: %d/%d suits equal oracle_042 (both files each); %d/%d match kSuits[] pins; %d/%d within budgets\n",
+              group, eq, n, pin_ok, n, budget_ok, n);
+  if (!Env("DOA4_SUITCONV_ONLY"))
+    CK(n == 58 && eq == 58 && pin_ok == 58 && budget_ok == 58 && checked_vks_sp_d && checked_vco_sk_c &&
+       checked_vle_sk_h && checked_vay_sk_d);
+}
+
 // X041 Task 3: a slim refusal fails a kX041 suit at stage "slim" with a non-empty reason (prefixed with <design>_<colour>),
 // while kX040 is untouched by the same corrupted ref_cat, and the kX041 trace keeps kX040's trace as an exact prefix.
 static void TestSlimRefusalConvert() {
@@ -4075,6 +4167,7 @@ int main() {
   RunGroup(TestHairRefusalConvert, "hair_refusal_convert");
   RunGroup(TestE1GateByTable, "e1_gate_by_table");
   RunGroup(TestOracle041All, "oracle041_all");
+  RunGroup(TestOracle042All, "oracle042_all");
   RunGroup(TestOracle041Kasumi, "oracle041_kasumi");
   RunGroup(TestSlimRefusalConvert, "slim_refusal_convert");
   RunGroup(TestArgsortIsWhatMatters, "argsort_is_what_matters");

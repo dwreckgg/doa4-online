@@ -1,8 +1,8 @@
 // Suit converter (Plan 2): the recipe tables. See doa4_suitconv_recipe.h. The rows were built from the per-suit
-// and per-girl tables, from the 0.4.1 oracle's output manifest (<doax2_work>/oracle_041/manifest.txt, SHA-1
-// 97ce1284aa772c9216d543349af9e7545c5526b0, listed in its SHA1SUMS.txt, SHA-1 99ef45086c6f4670dc7805a7bcd3615d1f5ab725)
+// and per-girl tables, from the 0.4.2 oracle's output manifest (<doax2_work>/oracle_042/manifest.txt, SHA-1
+// d03b9c0077e9e964540230c5d663974ed79d074a, listed in its SHA1SUMS.txt, SHA-1 d29d9db07ffa8d09bf9dc9d53318dc2dc9bcce23)
 // and from the reference converter's bust strengths file, and are checked against them again by
-// tests/host/suitconv_inputs_host_test.cpp (DOA4_SUITCONV_ORACLE041_DIR, DOA4_SUITCONV_BUST_FILE) and against the picks
+// tests/host/suitconv_inputs_host_test.cpp (DOA4_SUITCONV_ORACLE042_DIR, DOA4_SUITCONV_BUST_FILE) and against the picks
 // table (doa4_suits_picks.h). Python's file names are in comments.
 
 #include "doa4_suitconv_fp.h"
@@ -225,7 +225,7 @@ static_assert(std::size(kGirls) == 9);
 
 // The 58 suits in picks order: design, colour, girl, DOAX2 archive, .tpr entry, bust strengths [down, up] from
 // the reference converter's bust strengths file, the four cloth options, back margin, hamstring sink, strap fade, and the
-// output .tpr and .cat size and SHA-1 from the 0.4.1 oracle's manifest.
+// output .tpr and .cat size and SHA-1 from the 0.4.2 oracle's manifest.
 constexpr SuitRecipe kSuits[] = {
     {"vks_ch_d", 0, "vks", ArcId::kWertwo, 26, 0.562, 0.704, false, false, false, false, 0.0, 0.0, 0.0,
      8998912, "47725d37ef4c0392d7a19c69793bf8da9f5c09b5", 1032128, "714f9e60895faf513c58aa09012f06d5b4016b18"},
@@ -240,7 +240,7 @@ constexpr SuitRecipe kSuits[] = {
     {"vay_on_k", 0, "vay", ArcId::kWerone, 50, 0.552, 0.416, false, false, false, false, 0.0, 0.0, 0.0,
      8896512, "2bc5220db2844e46a0e37d54c623c24d139f4575", 877648, "28072b6fc8130053fcf52eebf0dabbc36d852d78"},
     {"vay_sk_d", 0, "vay", ArcId::kWerone, 56, 0.563, 0.427, false, false, false, false, 0.0, 0.0, 0.0,
-     8491008, "5eb212fb2caf3f5586050dabb3294f75df188e12", 853696, "001c3ab0f4ca0f0f94dee9b0797343ddea46d0f2"},
+     8638464, "2528c8db652ec7858d66f84b60068b7aee8d17e9", 942544, "1d1030bcef535439919551c1ce9a04484f294e73"},
     {"vht_cs_f", 0, "vht", ArcId::kWerone, 300, 0.417, 0.343, false, false, false, false, 0.0, 0.0, 0.0,
      7983104, "4344788389cc980785533720f00a13d700d96715", 834048, "e1f9d2231c41abda85bf8c0172262cbc31edf05c"},
     {"vht_sp_h", 0, "vht", ArcId::kWertwo, 20, 0.418, 0.342, false, false, false, false, 0.0, 0.0, 0.0,
@@ -252,7 +252,7 @@ constexpr SuitRecipe kSuits[] = {
     {"vco_cs_i", 0, "vco", ArcId::kWerone, 104, 0.606, 0.408, false, false, false, false, 0.0, 0.0, 0.0,
      8368128, "9a47279e8dbe8c6a5bef32d31e05ac4ad6a69841", 1081312, "742146fb8ca8d4e39b63df37bd9aa3450c04f9b8"},
     {"vco_sk_c", 0, "vco", ArcId::kWerone, 148, 0.601, 0.403, true, false, true, false, 0.0, 0.0, 0.0,
-     8790016, "a80cc72a3fec90165072c0a5272677caf2f1fb19", 1248800, "cc6b602eb32657a69af72e4f4095a7595d9ab00b"},
+     8781824, "39a3ad948934e6099b622f32437c54f7f4d4e14b", 1248800, "c59f39493587d669cb6c63be067933f0aeb1fcd5"},
     {"vhe_on_c", 0, "vco", ArcId::kWerone, 256, 0.525, 0.425, false, false, false, false, 0.0, 0.0, 0.0,
      8458240, "30b5a339c13959018f53c3a40627255637822454", 1234832, "7e6492847c98762781fb8a14b8d59ec54cee2d74"},
     {"vco_ch_f", 0, "vco", ArcId::kWerone, 98, 0.606, 0.407, false, false, false, false, 0.0, 0.0, 0.0,
@@ -284,7 +284,7 @@ constexpr SuitRecipe kSuits[] = {
     {"vle_on_i", 2, "vle", ArcId::kWertwo, 168, 0.495, 0.46, true, false, true, true, 0.012, 0.008, 0.0,
      10240000, "b4676a22fea50efb8fe05abc9dd73062e7df8231", 890320, "8a69e08dbc90a112118ba976905f37c30980f17d"},
     {"vle_sk_h", 0, "vle", ArcId::kWertwo, 202, 0.497, 0.464, false, true, false, true, 0.0, 0.0, 0.0,
-     9297920, "9ececd0979c6a4526e497dbfa19f8111c36879dd", 851872, "9e1f30a0e384236f43d97e9a2f4dc4681376ed68"},
+     9297920, "c3bd41d0fa6e5367030e1ef2a113fe8c82d02b89", 862976, "6555eda10a60b1a61c178ea40d80a643d5399e15"},
     {"vle_dl_a", 0, "vle", ArcId::kWertwo, 122, 0.484, 0.444, false, false, false, false, 0.0, 0.0, 0.0,
      8986624, "deb1fa0b0f0cb8aa5cd52f5799ca3f27c324082e", 823536, "a1c65c45d58c1422f5cf6a9b352c5852acd5370a"},
     {"vtn_cs_e", 0, "vtn", ArcId::kWertwo, 290, 0.75, 0.527, false, false, false, false, 0.0, 0.0, 0.0,

@@ -13,7 +13,7 @@
 // swap_second_rename_fails_undone, each_swap_state, new_without_marker_refused, python_import_kept,
 // second_import_over_kept_python_old, writes_only_under_user_data, manifest_order_independent_of_finish, workers,
 // verify_import_folder; and the real sections, gated by DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR and
-// DOA4_SUITCONV_ORACLE041_DIR ("<group>: SKIPPED (...)" when unset), which use the player's disc and game files and the 0.4.1
+// DOA4_SUITCONV_ORACLE042_DIR ("<group>: SKIPPED (...)" when unset), which use the player's disc and game files and the 0.4.2
 // oracle (see LoadOracle): real_import_equals_oracle (one production import, the 116 suit files equal the oracle's by size and
 // SHA-1, manifest.txt equals the oracle's with the importer's word on line 2, no suit listed or logged as differing from the
 // recipe's hashes), real_import_worker_counts (1, 4 and 8 workers, equal folders), real_reverse_order_one_process
@@ -564,13 +564,13 @@ static void TestBytesNeeded() {
   uint64_t refs = 0;
   for (const SuitRecipe& s : Suits()) refs += s.out_tpr_size + s.out_cat_size;
   const std::string manifest = ReferenceManifestText(Suits());
-  // The two pins: the reference manifest is 9,857 bytes (oracle_041's 9,860, its converter word 3 characters longer), and the
-  // space an import needs is 654,512,145 (the 116 reference sizes, 587,393,424, that manifest once, and 64 MiB). Counting the
-  // manifest twice gives 654,522,002. (From the oracle's files by oracle_041/tools/print_repins.py.)
+  // The two pins: the reference manifest is 9,857 bytes (oracle_042's 9,860, its converter word 3 characters longer), and the
+  // space an import needs is 654,751,361 (the 116 reference sizes, 587,632,640, that manifest once, and 64 MiB). Counting the
+  // manifest twice gives 654,761,218.
   CKF(manifest.size() == 9857, "manifest %zu", manifest.size());
-  CKF(BytesNeeded() == 654512145ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
+  CKF(BytesNeeded() == 654751361ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
   CK(BytesNeeded() == refs + manifest.size() + (uint64_t(64) << 20));
-  CK(BytesNeeded() != 654522002ull);
+  CK(BytesNeeded() != 654761218ull);
   // The table overload follows the table it is given (a fake table has other sizes, hence another manifest length).
   World w("bytes_needed");
   uint64_t fake_refs = 0;
@@ -585,8 +585,8 @@ static void TestBytesNeeded() {
 static void TestDefaultsAreProduction() {
   Group("defaults_are_production");
   {
-    // X041 + X042 scaffolding: the import checks the recipe entries plus the 0.4.0/0.4.2 fix entries (3 disc + 8 game),
-    // and still converts at kX041 until Task 6 flips kImportLevel to kX042.
+    // X042 Task 6: the import checks the recipe entries plus the 0.4.0/0.4.2 fix entries (3 disc + 8 game),
+    // and converts at kX042 (proto-3b).
     const Hooks d;
     CKF(d.disc.size() == 137 && d.game.size() == 29, "default tables %zu / %zu", d.disc.size(), d.game.size());
     CK(d.disc.data() == CheckedDiscEntries().data() && d.game.data() == CheckedGameEntries().data());
@@ -601,7 +601,7 @@ static void TestDefaultsAreProduction() {
     for (size_t i = 0; head && i < 134; ++i) head = same(d.disc[i], DiscEntries()[i]);
     for (size_t i = 0; head && i < 21; ++i) head = same(d.game[i], GameEntries()[i]);
     CK(head);
-    CK(kImportLevel == Level::kX041);
+    CK(kImportLevel == Level::kX042);
   }
   World w("defaults_are_production");
   // 1. Everything defaulted, through Start: the real tables, the real disk, InputSet::Open over paths that do not exist.
@@ -611,7 +611,7 @@ static void TestDefaultsAreProduction() {
   const ImportResult r = job->result();
   CKF(Is(r, Outcome::kWrongDisc), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
   CK(!r.detail.empty());
-  CKF(r.bytes_needed == 654512145ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
+  CKF(r.bytes_needed == 654751361ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
   CK(r.bytes_free > 0);  // the production free_bytes ran
   CK_SAME(before, SnapTree(w.root), "the root after a refused default import");
   // 2. The fake tables with the production read and convert hooks: the real ReadSuitInputs cannot read the real entries out of
@@ -2393,10 +2393,10 @@ static void TestVerifyImportFolder() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The real sections (gated by DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR and DOA4_SUITCONV_ORACLE041_DIR)
+// The real sections (gated by DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR and DOA4_SUITCONV_ORACLE042_DIR)
 // ---------------------------------------------------------------------------------------------------------------
 // They run the production job and the converter on the player's own disc and DOA4 game files and compare the files with the
-// Stage 1 oracle (ORACLE041_DIR: the 116 suit files and manifest.txt), by size and SHA-1. Every import goes to
+// Stage 2 oracle (ORACLE042_DIR: the 116 suit files and manifest.txt), by size and SHA-1. Every import goes to
 // %TEMP%\doa4_suitconv_real\<case>\ud, deleted when its case starts. Nothing under the disc, the game folder or the oracle
 // folder is written. A section whose variables are unset prints "<group>: SKIPPED (...)" and counts as skipped.
 // DOA4_SUITCONV_ONLY=real runs only these sections (a measurement that must not share the process with the fake-world groups),
@@ -2410,7 +2410,7 @@ struct FileInfo {
 using Files = std::map<std::string, FileInfo>;
 
 struct RealEnv {
-  std::string disc, game, oracle041;
+  std::string disc, game, oracle042;
 };
 
 // DOA4_SUITCONV_ONLY: unset runs everything; otherwise a comma separated list of "real" (every real section), "fake" (every
@@ -2426,17 +2426,16 @@ static bool GetRealEnv(const char* group, RealEnv* e) {
   if (!OnlyHas("real") && !OnlyHas(group)) return false;
   const char* d = std::getenv("DOA4_SUITCONV_DISC");
   const char* g = std::getenv("DOA4_SUITCONV_GAME_DIR");
-  const char* o = std::getenv("DOA4_SUITCONV_ORACLE041_DIR");
-  // X040 Tasks 7a / 7b / 8 (audit item 6 of 7a and 7b, item 8 of Task 8): R34E, R34N and R34 have no member left (every
-  // suit is on oracle_041), so DOA4_SUITCONV_EREF_DIR, DOA4_SUITCONV_NREF_DIR and DOA4_SUITCONV_T1REF_DIR are read nowhere.
+  const char* o = std::getenv("DOA4_SUITCONV_ORACLE042_DIR");
+  // X042 Task 6: every suit is on oracle_042, so DOA4_SUITCONV_EREF_DIR, DOA4_SUITCONV_NREF_DIR and DOA4_SUITCONV_T1REF_DIR are read nowhere.
   if (!d || !*d || !g || !*g || !o || !*o) {
-    std::printf("%s: SKIPPED (DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR or DOA4_SUITCONV_ORACLE041_DIR unset)\n", group);
+    std::printf("%s: SKIPPED (DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR or DOA4_SUITCONV_ORACLE042_DIR unset)\n", group);
     ++g_skipped;
     return false;
   }
   e->disc = d;
   e->game = g;
-  e->oracle041 = o;
+  e->oracle042 = o;
   Group(group);
   std::printf("%s: disc %s\n", group, e->disc.c_str());
   return true;
@@ -2496,12 +2495,12 @@ static void TestOracleWordException() {
     CKF(WithImporterWord(bad).empty(), "accepted '%s'", bad);
 }
 
-// The reference of the real sections is the 0.4.1 oracle (DOA4_SUITCONV_ORACLE041_DIR, doax2_work/oracle_041): the job
-// converts at kImportLevel (kX041), and all 58 suits equal it (X041 Stage 1 moved them there; the references that stood in
+// The reference of the real sections is the 0.4.2 oracle (DOA4_SUITCONV_ORACLE042_DIR, doax2_work/oracle_042): the job
+// converts at kImportLevel (kX042), and all 58 suits equal it (X042 Stage 2 moved them there; the references that stood in
 // for it on the way are read nowhere). Its SHA1SUMS.txt is pinned by its own SHA-1 and checked before any other file of the
 // folder is read; every file is then checked against its line.
-static constexpr const char* kOracle041Sums =
-    "99ef45086c6f4670dc7805a7bcd3615d1f5ab725";  // oracle_041: 58 suits at kX041 (Stage 1)
+static constexpr const char* kOracle042Sums =
+    "d29d9db07ffa8d09bf9dc9d53318dc2dc9bcce23";  // oracle_042: 58 suits at kX042 (Stage 2)
 
 // name -> SHA-1 of <dir>/SHA1SUMS.txt, after its own SHA-1 is checked against `pinned`.
 static std::map<std::string, std::string> ReadSums(const std::string& dir, const char* pinned) {
@@ -2535,26 +2534,26 @@ struct Oracle {
 // exception (WithImporterWord); every other byte of it is compared. Loaded once.
 static const Oracle& LoadOracle(const RealEnv& env) {
   static std::map<std::string, Oracle> cache;
-  if (const auto it = cache.find(env.oracle041); it != cache.end()) return it->second;
+  if (const auto it = cache.find(env.oracle042); it != cache.end()) return it->second;
   Oracle o;
-  const auto s41 = ReadSums(env.oracle041, kOracle041Sums);
-  CKF(s41.size() == 117 && s41.count("manifest.txt") == 1, "SHA1SUMS lines: oracle_041 %zu (117: 116 suit files + manifest.txt)",
-      s41.size());
+  const auto s42 = ReadSums(env.oracle042, kOracle042Sums);
+  CKF(s42.size() == 117 && s42.count("manifest.txt") == 1, "SHA1SUMS lines: oracle_042 %zu (117: 116 suit files + manifest.txt)",
+      s42.size());
   std::set<std::string> names;
   for (const dsuits::Suit& s : dsuits::PickSuits()) {
     names.insert(s.tpr.name);
     names.insert(s.cat.name);
   }
   int n[2] = {0, 0};
-  for (const auto& [name, sha] : s41) {
+  for (const auto& [name, sha] : s42) {
     std::vector<uint8_t> b;
-    const bool read = ReadAll(fs::path(env.oracle041) / name, &b);
+    const bool read = ReadAll(fs::path(env.oracle042) / name, &b);
     const std::string got = doa4::gamefiles::Sha1Hex(b.data(), b.size());
-    CKF(read && got == sha, "reference %s/%s: %s, SHA1SUMS says %s", env.oracle041.c_str(), name.c_str(), got.c_str(),
+    CKF(read && got == sha, "reference %s/%s: %s, SHA1SUMS says %s", env.oracle042.c_str(), name.c_str(), got.c_str(),
         sha.c_str());
     if (name == "manifest.txt") {
       const std::string want = WithImporterWord(std::string(b.begin(), b.end()));
-      CKF(!want.empty(), "%s/manifest.txt: line 2 is not one \"converter <word>\" line", env.oracle041.c_str());
+      CKF(!want.empty(), "%s/manifest.txt: line 2 is not one \"converter <word>\" line", env.oracle042.c_str());
       o.manifest = FileInfo{uint64_t(want.size()), doa4::gamefiles::Sha1Hex(want.data(), want.size())};
       continue;
     }
@@ -2564,7 +2563,7 @@ static const Oracle& LoadOracle(const RealEnv& env) {
   // n[1] (files of no pick) is printed, not tested: with the 117-line check above and n[0] == 116 it can only be 0
   // (ledger 146: the old `&& n[1] == 0` conjunct could never fail on its own).
   CKF(n[0] == 116, "reference files: %d of the 58 picks (116), %d of no pick (0)", n[0], n[1]);
-  return cache[env.oracle041] = o;
+  return cache[env.oracle042] = o;
 }
 
 // `got` equals `want` file by file (size and SHA-1), plus `extra` names in got only, and nothing else: the first differences
@@ -2902,8 +2901,9 @@ static void TestRealDirtyMxcsr() {
 
 // ---- timing and memory ----
 // The Python converter's time per suit at m1 (convert.main only, seconds, one suit at a time, below-normal priority, no trace)
-// on the author's PC: the C++ must not be slower on any suit. The first 34 rows of Suits() only: the 24 extra suits have no
-// m1 Python time (and some repeat one of these designs), so they are timed but not compared.
+// on the author's PC: the C++ must not be slower on any suit that does not add a Stage 2 retail-sheet optimizer. The first 34
+// rows of Suits() only (the 24 extra suits have no m1 Python time, and vle_sk_h / vay_sk_d add Stage 2 Nelder-Mead retail-sheet
+// fitting at kX042 not present in m1 convert.main, so those are timed against kRetailSheetGateSeconds instead).
 struct PyTime {
   const char* design;
   double seconds;
@@ -2917,8 +2917,9 @@ static const PyTime kPythonSeconds[] = {
     {"vls_sp_a", 0.803}, {"vcr_cs_g", 1.077}, {"vcr_on_n", 0.751}, {"vcr_ch_e", 0.796}, {"vcr_cm_c", 2.067},
     {"vtn_cs_e", 2.974}, {"vtn_ch_i", 0.83},  {"vtn_sh_c", 2.048}, {"vls_on_b", 0.889},
 };
-static constexpr double kTotalGateSeconds = 60.0;  // an import (default workers) over this fails
-static constexpr double kPhaseReportSeconds = 30.0;  // over this the report names the phase that holds the time
+static constexpr double kTotalGateSeconds = 60.0;       // an import (default workers) over this fails
+static constexpr double kRetailSheetGateSeconds = 20.0;  // Stage 2 retail-sheet suits (vle_sk_h, vay_sk_d) on 1 worker
+static constexpr double kPhaseReportSeconds = 30.0;      // over this the report names the phase that holds the time
 static constexpr double kMemoryTargetMiB = 1024.0;   // reported against, not gated
 
 static const char* PhaseName(int p) {
@@ -2991,20 +2992,24 @@ static void TestRealTimeAndMemory() {
   int slower = 0, found = 0;
   for (size_t i = 0; i < Suits().size(); ++i) {
     const double cpp = one.suit_ms[i] / 1000.0;
-    const bool timed = i < std::size(kPythonSeconds);
+    const SuitFix& fix = FixFor(Suits()[i]);
+    const bool retail_sheet = fix.retail_sheet_lei || fix.retail_sheet_ayane;
+    const bool timed = i < std::size(kPythonSeconds) && !retail_sheet;
     double py = -1;
     for (const PyTime& t : kPythonSeconds)
       if (timed && std::string(t.design) == Suits()[i].design) py = t.seconds;
     found += py > 0;
     cpp_total += timed ? cpp : 0;
     py_total += py > 0 ? py : 0;
-    const bool bad = py > 0 && cpp > py;
+    const bool bad = (py > 0 && cpp > py) || (retail_sheet && cpp > kRetailSheetGateSeconds);
     slower += bad;
-    std::printf("  %-10s %9.3f %9.3f %7.2f%s\n", Suits()[i].design, cpp, py, py > 0 ? cpp / py : 0.0, bad ? "  SLOWER" : "");
+    std::printf("  %-10s %9.3f %9.3f %7.2f%s\n", Suits()[i].design, cpp, py, py > 0 ? cpp / py : 0.0,
+                bad ? "  SLOWER" : (retail_sheet ? "  (kX042 sheet)" : ""));
     CKF((py > 0 || !timed) && cpp > 0 && !bad, "%s: C++ %.3f s against Python %.3f s", Suits()[i].design, cpp, py);
   }
-  CKF(found == 34, "%d of the first 34 suits have a Python time", found);
-  std::printf("  total conversion of the first 34: C++ %.2f s, Python %.2f s; %d suit(s) slower than Python\n", cpp_total, py_total, slower);
+  CKF(found == 32, "%d of the 32 non-retail-sheet m1 suits have a Python time", found);
+  std::printf("  total conversion of the 32 non-sheet m1 suits: C++ %.2f s, Python %.2f s; %d suit(s) over gate\n", cpp_total,
+              py_total, slower);
   if (def.wall_s > kPhaseReportSeconds)
     std::printf("  the import takes %.1f s (over %.0f s): the longest phase is '%s' with %.1f s\n", def.wall_s, kPhaseReportSeconds,
                 longest_def.first.c_str(), longest_def.second);
