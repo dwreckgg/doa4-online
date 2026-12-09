@@ -578,5 +578,88 @@ constexpr EntryRef kDiscEntries[] = {
     {ArcId::kWertwo, 341, 376228, "042b1857c8251696d37fbf5206d84164f332549e"},
     {ArcId::kWertwo, 342, 7911424, "31bb877daedbb4ed845528c5cc1148afeee0e944"},  // vtn_tk_e c2
     {ArcId::kWertwo, 343, 376228, "042b1857c8251696d37fbf5206d84164f332549e"},
+    // Wave 2 deduplicated raw suit entries (41 unique new pairs across 13 authored-cloth designs).
+    {ArcId::kWertwo, 146, 3831808, "fce0bc98955b43a9034e273cd4e3c3e5d0450ca1"},  // vks_on_p c0
+    {ArcId::kWertwo, 147, 201840, "bad6e27771fe4bc54b33291522076b0ec7654210"},
+    {ArcId::kWertwo, 156, 3835904, "2159cc6d208738597fdd2ac97b5d8ced2da29727"},  // vks_on_p c1
+    {ArcId::kWertwo, 157, 201840, "4ee6ed41c55f27df14d7264b79898685cbf5a139"},
+    {ArcId::kWertwo, 166, 3737600, "8a6dbd6a864d75e1d338cd6b4cba8ab502d49c2c"},  // vks_on_p c2
+    {ArcId::kWertwo, 167, 201840, "a9feb7d44760a52bef7e718fc59dcd6d518103ff"},
+    {ArcId::kWertwo, 176, 3344384, "9a7f0ac53f61a4ec34d74ba9c237e8df05c7f268"},  // vks_on_p c3
+    {ArcId::kWertwo, 177, 201840, "a9feb7d44760a52bef7e718fc59dcd6d518103ff"},
+    {ArcId::kWertwo, 186, 7407616, "16aad6adaef5a01eb2e8988b255ea1ab1346e939"},  // vks_on_p c4
+    {ArcId::kWertwo, 187, 201840, "a9feb7d44760a52bef7e718fc59dcd6d518103ff"},
+    {ArcId::kWertwo, 80, 2557952, "fd362e685eb853f7d72e7e674e7fbe314a15b3f8"},  // vks_sk_f c0
+    {ArcId::kWertwo, 81, 137312, "a4d48c201e7bdf3d55857ea77d49dabcfcea4f65"},
+    {ArcId::kWertwo, 90, 2557952, "f80a5dfa12dbb27a8e36470b8fadd0b43780188e"},  // vks_sk_f c1
+    {ArcId::kWertwo, 91, 137312, "f2cc63dd0ce46609f5d2bf87a81684860c9c7afc"},
+    {ArcId::kWertwo, 82, 2562048, "e2fd77c770829befe45bd65030f2fdbd597e014d"},  // vht_sk_k c0
+    {ArcId::kWertwo, 83, 137424, "02d009d7e3abc3fc608cd9961518b0062a81f3d5"},
+    {ArcId::kWertwo, 92, 2562048, "fd71fa51b30608fd1ca2f765f23b4a880f4ee39c"},  // vht_sk_k c1
+    {ArcId::kWertwo, 93, 137424, "e436662b116e62022284568e15e294cb0de978aa"},
+    {ArcId::kWertwo, 14, 6043648, "b993810cba0be0e9e088e6eb0fd0697e8c6fda59"},  // vht_sp_g c0
+    {ArcId::kWertwo, 15, 518304, "f1b2617a48c1fa509d073ec17ec0ac8af38dc0ec"},
+    {ArcId::kWertwo, 16, 5445632, "aa6f77267cd847a50825fc7dc348eb37668cea10"},  // vht_sp_g c1
+    {ArcId::kWertwo, 17, 518304, "99edec2be10652cbc9053a352361f37d9c65a989"},
+    {ArcId::kWertwo, 18, 5273600, "acd99321c188e84b910d367858e23fbb2fc7f978"},  // vht_sp_g c2
+    {ArcId::kWertwo, 19, 518304, "99edec2be10652cbc9053a352361f37d9c65a989"},
+    {ArcId::kWerone, 106, 6574080, "12cbad1345eeea07bb437a0371c195a8d6f0a440"},  // vco_cs_j c0
+    {ArcId::kWerone, 107, 177328, "1bd8d4cd3e71d4b54d251d543e17f7b530ffcad1"},
+    {ArcId::kWerone, 108, 6930432, "638bc03bf73107733077d3c41270c95a140fe210"},  // vco_cs_j c1
+    {ArcId::kWerone, 109, 177328, "41cecaec27fa328ddf849d3f2057588015795d21"},
+    {ArcId::kWertwo, 150, 3872768, "2f3172c81e93f0f64998182bfd09005c0314ab1f"},  // vhe_on_r c0
+    {ArcId::kWertwo, 151, 201568, "7207e3602f9582c7c257825b759b866909ed64f0"},
+    {ArcId::kWertwo, 160, 3872768, "b7aa63019055bcbbc4a5232414dcc55e4f2df4a6"},  // vhe_on_r c1
+    {ArcId::kWertwo, 161, 201568, "3dc1f6079d301c5ac7f62a0159563cceb6239ce1"},
+    {ArcId::kWertwo, 170, 3774464, "16daab8125742c09a78ea6ff9d21b46c7aad6ac3"},  // vhe_on_r c2
+    {ArcId::kWertwo, 171, 201568, "a78efb76d432dabaf125b4f1827dca5fc6c4c3af"},
+    {ArcId::kWertwo, 180, 3381248, "d80ea90cd8a81483470a7a199ca9dbdde9ec7824"},  // vhe_on_r c3
+    {ArcId::kWertwo, 181, 201568, "a78efb76d432dabaf125b4f1827dca5fc6c4c3af"},
+    {ArcId::kWertwo, 190, 7444480, "410931ee14c1f7a86fa3f9f15b65dea2c3d9232e"},  // vhe_on_r c4
+    {ArcId::kWertwo, 191, 201568, "a78efb76d432dabaf125b4f1827dca5fc6c4c3af"},
+    {ArcId::kWerone, 276, 7272448, "436c2d162671d4bd769c13140db88fe58e940ca0"},  // vhe_sh_a c0
+    {ArcId::kWerone, 277, 730256, "1cd2e77b42ac3bffd084fe1933271f3ee3771368"},
+    {ArcId::kWerone, 278, 8013824, "43a1c2cedffe121d7414c01779312473b8263a1c"},  // vhe_sh_a c1
+    {ArcId::kWerone, 279, 730256, "fb9dddc9ba0b5cc9e4dbfe4ccb5ddcb5b240a702"},
+    {ArcId::kWerone, 280, 7407616, "044b89a3d9e98517dc8cd1412ac28c3be697cd2f"},  // vhe_sh_a c2
+    {ArcId::kWerone, 281, 730256, "388711fb4becefd056e549388189e57cab787df2"},
+    {ArcId::kWertwo, 84, 2557952, "bd5ad23c8816983934a4b9a271b5538b374b8f3c"},  // vhe_sk_i c0
+    {ArcId::kWertwo, 85, 137296, "faae91e61e2938380a7a74c1cf045379408a3fef"},
+    {ArcId::kWertwo, 94, 2557952, "472bcf9f64274439d572a7521800f996275203a3"},  // vhe_sk_i c1
+    {ArcId::kWertwo, 95, 137296, "d3c870d43e70fb31eafa554fdb6dbcb6702d5f4a"},
+    {ArcId::kWertwo, 154, 3864576, "a89ec034583cc8a7da1cbeccc4648b434337eae1"},  // vcr_on_u c0
+    {ArcId::kWertwo, 155, 201456, "d1f36fbd28ec42bf892943a0861a39bdb43c5c3d"},
+    {ArcId::kWertwo, 164, 3864576, "62ed330e567ce6e9ed964c53987ad801b2548254"},  // vcr_on_u c1
+    {ArcId::kWertwo, 165, 201456, "99939eb9b6b490f0464342cc8f760bfc7d0b0711"},
+    {ArcId::kWertwo, 174, 3766272, "6dfa1e14a8bfee5ce038934979d6346d43cb24aa"},  // vcr_on_u c2
+    {ArcId::kWertwo, 175, 201456, "b1246cf3edbe77b933df2c7a695ef9a292d44faf"},
+    {ArcId::kWertwo, 184, 3373056, "defd50dfda83a5126d2eab9f5afd119cbb8f6a28"},  // vcr_on_u c3
+    {ArcId::kWertwo, 185, 201456, "b1246cf3edbe77b933df2c7a695ef9a292d44faf"},
+    {ArcId::kWertwo, 194, 7436288, "771d964d718053b8a9a1b983e23ceb776cf64c4b"},  // vcr_on_u c4
+    {ArcId::kWertwo, 195, 201456, "b1246cf3edbe77b933df2c7a695ef9a292d44faf"},
+    {ArcId::kWertwo, 88, 2533376, "a6296efd91d1bd53c445f0c125a8fa4f97c9190a"},  // vcr_sk_l c0
+    {ArcId::kWertwo, 89, 133712, "e00a9aed29e4b53965255cc31af9d07955ab34f0"},
+    {ArcId::kWertwo, 98, 2533376, "aef5bf035b073e0a5316d8c2c06b39fa1198ff2f"},  // vcr_sk_l c1
+    {ArcId::kWertwo, 99, 133712, "8670f3d4e64ad81f50a719523e953101c0349479"},
+    {ArcId::kWertwo, 214, 5933056, "c3240464c34ad39bed2f122bf866f4e7429edcb0"},  // vle_tk_d c0
+    {ArcId::kWertwo, 215, 830048, "07ba828b5c657ac0f32441643ca882ae4b3a6564"},
+    {ArcId::kWertwo, 216, 6223872, "c241e8fb2fe2e71ea21bd01bf65d4fb128233c09"},  // vle_tk_d c1
+    {ArcId::kWertwo, 217, 807088, "aa3877b2fbcf003b6f1f0c334ef387c2f4018b55"},
+    {ArcId::kWertwo, 218, 6449152, "e38961dfd42f8cb7d5e3da53d3b3819976ea821f"},  // vle_tk_d c2
+    {ArcId::kWertwo, 219, 807088, "05d7b2771d0ad91094f5dad78ec87413b3981483"},
+    {ArcId::kWertwo, 152, 3893248, "ad1e0e20725e7fbca1d10872d608a15847bfb203"},  // vtn_on_s c0
+    {ArcId::kWertwo, 153, 201568, "353e531c25532b93a949359fcf0c364603587c90"},
+    {ArcId::kWertwo, 162, 3893248, "3df73aad7604cd0af3e8f33cac5f5fb5c7ed35e9"},  // vtn_on_s c1
+    {ArcId::kWertwo, 163, 201568, "af41318ce09adc84efe5b5f9c8dd93e5e6e58d61"},
+    {ArcId::kWertwo, 172, 3794944, "c67ea6dae3b966473fe1420c1da15e4eed40dc85"},  // vtn_on_s c2
+    {ArcId::kWertwo, 173, 201568, "aa7d7232c041f7c85b1919e8e8eaee65778f0c59"},
+    {ArcId::kWertwo, 182, 3401728, "599c32aa3546bb6b1304e18f0106510785d616be"},  // vtn_on_s c3
+    {ArcId::kWertwo, 183, 201568, "353e531c25532b93a949359fcf0c364603587c90"},
+    {ArcId::kWertwo, 192, 7464960, "867f355ef68539371081037fc53a05feaeb551b6"},  // vtn_on_s c4
+    {ArcId::kWertwo, 193, 201568, "353e531c25532b93a949359fcf0c364603587c90"},
+    {ArcId::kWertwo, 86, 2529280, "bc712c353798eb37ccb5d43ad2481c55f515232e"},  // vtn_sk_j c0
+    {ArcId::kWertwo, 87, 137632, "559ed5f5d3619a8524d7f281e7781803fea120fe"},
+    {ArcId::kWertwo, 96, 2529280, "60ab14e422524f918e92615b82afb0f015cb41e1"},  // vtn_sk_j c1
+    {ArcId::kWertwo, 97, 137632, "559ed5f5d3619a8524d7f281e7781803fea120fe"},
 };
-static_assert(std::size(kDiscEntries) == 576);
+static_assert(std::size(kDiscEntries) == 658);

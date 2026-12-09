@@ -350,6 +350,55 @@ inline constexpr Row kRows[] = {
     {1, kAppend, 2138, 2139, kNoPart, kNoPart, "vtn_tk_e", 0},
     {1, kAppend, 2140, 2141, kNoPart, kNoPart, "vtn_tk_e", 1},
     {1, kAppend, 2142, 2143, kNoPart, kNoPart, "vtn_tk_e", 2},
+    // Wave 2 suits (rows 286-326, files 2144-2225): 41 authored-cloth variants across 13 designs.
+    // Kasumi
+    {5, kAppend, 2144, 2145, 509, 510, "vks_on_p", 0},
+    {5, kAppend, 2146, 2147, 509, 510, "vks_on_p", 1},
+    {5, kAppend, 2148, 2149, 509, 510, "vks_on_p", 2},
+    {5, kAppend, 2150, 2151, 509, 510, "vks_on_p", 3},
+    {5, kAppend, 2152, 2153, 509, 510, "vks_on_p", 4},
+    {5, kAppend, 2154, 2155, 509, 510, "vks_sk_f", 0},
+    {5, kAppend, 2156, 2157, 509, 510, "vks_sk_f", 1},
+    // Hitomi
+    {21, kAppend, 2158, 2159, 559, 560, "vht_sk_k", 0},
+    {21, kAppend, 2160, 2161, 559, 560, "vht_sk_k", 1},
+    {21, kAppend, 2162, 2163, 559, 560, "vht_sp_g", 0},
+    {21, kAppend, 2164, 2165, 559, 560, "vht_sp_g", 1},
+    {21, kAppend, 2166, 2167, 559, 560, "vht_sp_g", 2},
+    // Kokoro
+    {10, kAppend, 2168, 2169, 569, 570, "vco_cs_j", 0},
+    {10, kAppend, 2170, 2171, 569, 570, "vco_cs_j", 1},
+    // Helena
+    {7, kAppend, 2172, 2173, 591, 592, "vhe_on_r", 0},
+    {7, kAppend, 2174, 2175, 591, 592, "vhe_on_r", 1},
+    {7, kAppend, 2176, 2177, 591, 592, "vhe_on_r", 2},
+    {7, kAppend, 2178, 2179, 591, 592, "vhe_on_r", 3},
+    {7, kAppend, 2180, 2181, 591, 592, "vhe_on_r", 4},
+    {7, kAppend, 2182, 2183, 591, 592, "vhe_sh_a", 0},
+    {7, kAppend, 2184, 2185, 591, 592, "vhe_sh_a", 1},
+    {7, kAppend, 2186, 2187, 591, 592, "vhe_sh_a", 2},
+    {7, kAppend, 2188, 2189, 591, 592, "vhe_sk_i", 0},
+    {7, kAppend, 2190, 2191, 591, 592, "vhe_sk_i", 1},
+    // Christie
+    {20, kAppend, 2192, 2193, 557, 558, "vcr_on_u", 0},
+    {20, kAppend, 2194, 2195, 557, 558, "vcr_on_u", 1},
+    {20, kAppend, 2196, 2197, 557, 558, "vcr_on_u", 2},
+    {20, kAppend, 2198, 2199, 557, 558, "vcr_on_u", 3},
+    {20, kAppend, 2200, 2201, 557, 558, "vcr_on_u", 4},
+    {20, kAppend, 2202, 2203, 557, 558, "vcr_sk_l", 0},
+    {20, kAppend, 2204, 2205, 557, 558, "vcr_sk_l", 1},
+    // Leifang
+    {12, kAppend, 2206, 2207, 517, 518, "vle_tk_d", 0},
+    {12, kAppend, 2208, 2209, 517, 518, "vle_tk_d", 1},
+    {12, kAppend, 2210, 2211, 517, 518, "vle_tk_d", 2},
+    // Tina: the head is in the body
+    {1, kAppend, 2212, 2213, kNoPart, kNoPart, "vtn_on_s", 0},
+    {1, kAppend, 2214, 2215, kNoPart, kNoPart, "vtn_on_s", 1},
+    {1, kAppend, 2216, 2217, kNoPart, kNoPart, "vtn_on_s", 2},
+    {1, kAppend, 2218, 2219, kNoPart, kNoPart, "vtn_on_s", 3},
+    {1, kAppend, 2220, 2221, kNoPart, kNoPart, "vtn_on_s", 4},
+    {1, kAppend, 2222, 2223, kNoPart, kNoPart, "vtn_sk_j", 0},
+    {1, kAppend, 2224, 2225, kNoPart, kNoPart, "vtn_sk_j", 1},
 };
 
 inline bool MatchesFileName(std::string_view name, std::string_view design, int colour, const char* file_tag,
