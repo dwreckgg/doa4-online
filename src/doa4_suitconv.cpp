@@ -757,6 +757,12 @@ void RunConvert(Job& job) {
     wrist::TwistPass(fix, out.tpr, out.cat);
     tr.B("t1_tpr", out.tpr);
     tr.B("t1_cat", out.cat);
+    if (job.level >= Level::kX042 && fix.sarong_helena) {
+      step("sarong_helena");
+      sarong::ApplyHelenaStyle(&out.tpr, &out.cat);
+      tr.B("sarong_helena_tpr", out.tpr);
+      tr.B("sarong_helena_cat", out.cat);
+    }
     if (job.level >= Level::kX041 && fix.slim) {
       step("slim");
       const std::string stem = std::string(sr.design) + "_" + std::to_string(sr.colour);

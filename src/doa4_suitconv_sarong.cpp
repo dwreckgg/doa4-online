@@ -19,6 +19,7 @@
 #include "doa4_suitconv_cloth.h"
 #include "doa4_suitconv_num.h"
 #include "doa4_suitconv_sort.h"
+#include "doa4_suitconv_tpr.h"
 
 namespace doa4::suitconv::sarong {
 
@@ -801,6 +802,509 @@ std::vector<uint8_t> RelaxFree(const std::vector<uint8_t>& chunk) {
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// X042 Stage 2 (Task 2): Kokoro COS. 11 (vco_sk_c) Helena-style smooth sarong (k2_helena_v2).
+// Port of oracle_042/scripts_snapshot/{gen_kokoro_k2v2.py, kokoro_helena_style.py, kokoro_sheet.py}.
+
+namespace {
+
+constexpr size_t kHelenaSheetObj = 5;
+constexpr uint32_t kHelenaMapDecl = 2;
+constexpr size_t kHelenaCols = 21;
+constexpr size_t kHelenaRows = 16;
+
+// retail_sheet.py:decl_positions (lines 455-468): decoded position + object's own joint - H_v.
+std::pair<std::vector<Vec3>, uint32_t> HelenaDeclPositions(const core::Model& mv, size_t obj_idx, size_t decl_idx,
+                                                           const Vec3& H_v) {
+  Assert(obj_idx < mv.geo.size(), "sarong helena: object index out of bounds");
+  const tpr::ObjGeo& og = mv.geo[obj_idx];
+  Assert(decl_idx < og.decls.size(), "sarong helena: decl index out of bounds");
+  const tpr::Decl& dc = og.decls[decl_idx];
+  const uint32_t vb_idx = dc.Vb();
+  Assert(vb_idx < mv.vbs.size(), "sarong helena: VBUF index out of bounds");
+  const auto [base, vb_size] = tpr::BufSpan(mv.vbs[vb_idx]);
+  (void)vb_size;
+  const tpr::DeclElem* pe = nullptr;
+  for (const tpr::DeclElem& e : dc.elems) {
+    if (e.a == 0 && e.e == 0 && e.f == 0) {
+      pe = &e;
+      break;
+    }
+  }
+  Assert(pe != nullptr, "sarong helena: decl has no position element");
+  const uint32_t stride = dc.Stride();
+  const uint32_t nverts = dc.head[5];
+  if (nverts > 0u) {
+    Assert(stride == 0u || static_cast<uint64_t>(nverts - 1u) <= mv.x.data.size() / static_cast<uint64_t>(stride),
+           "sarong helena: decl vertex count exceeds XPR data size");
+  }
+  Vec3 own{0.0, 0.0, 0.0};
+  if (const Vec3* j = mv.joint.Find(static_cast<int64_t>(obj_idx))) own = *j;
+  std::vector<Vec3> pts(nverts);
+  for (uint32_t j = 0; j < nverts; ++j) {
+    const uint64_t off_u =
+        static_cast<uint64_t>(base) + static_cast<uint64_t>(j) * static_cast<uint64_t>(stride) + static_cast<uint64_t>(pe->b);
+    Assert(off_u <= mv.x.data.size(), "sarong helena: vertex offset out of bounds");
+    const tpr::ElemValue ev = tpr::DecodeElem(mv.x.data, static_cast<int64_t>(off_u), pe->c);
+    Assert(ev.n >= 3, "sarong helena: position element has fewer than 3 components");
+    pts[j] = Vec3{(ev.v[0] + own[0]) - H_v[0], (ev.v[1] + own[1]) - H_v[1], (ev.v[2] + own[2]) - H_v[2]};
+  }
+  return {std::move(pts), stride};
+}
+
+struct SubmeshEntry {
+  int64_t tex_id = -1;
+  std::vector<uint32_t> verts;
+};
+
+// kokoro_sheet.py:submesh_verts (lines 97-115): meshes targeting (obj_idx, decl_idx) in mesh order.
+std::vector<SubmeshEntry> HelenaSubmeshVerts(const core::Model& mv, size_t obj_idx, uint32_t decl_idx) {
+  Assert(obj_idx < mv.geo.size(), "sarong helena: submesh object index out of bounds");
+  const tpr::ObjGeo& og = mv.geo[obj_idx];
+  Assert(decl_idx < og.decls.size(), "sarong helena: submesh decl index out of bounds");
+  const tpr::Decl& dc = og.decls[decl_idx];
+  const uint32_t ib_idx = dc.head[2];
+  Assert(ib_idx < mv.ibs.size(), "sarong helena: IBUF index out of bounds");
+  const auto [base, ib_size] = tpr::BufSpan(mv.ibs[ib_idx]);
+  (void)ib_size;
+  const be::Reader rdata(mv.x.data);
+  std::vector<SubmeshEntry> out;
+  for (const tpr::Bytes& mesh : og.meshes) {
+    const std::vector<uint32_t> w = be::Reader(mesh).U32s(0, 8);
+    if (w[2] != decl_idx) continue;
+    const int64_t idx_off = static_cast<int64_t>(base) + 2LL * static_cast<int64_t>(w[4]);
+    const std::vector<uint16_t> idx = rdata.U16s(idx_off, w[5]);
+    const auto tris = core::StripTris(idx);
+    const auto texs = tpr::MeshTextures(mesh);
+    const int64_t tex_id = texs.empty() ? -1 : static_cast<int64_t>(texs[0].texture);
+    std::set<uint32_t> uniq;
+    for (const auto& t : tris) {
+      uniq.insert(t[0]);
+      uniq.insert(t[1]);
+      uniq.insert(t[2]);
+    }
+    SubmeshEntry entry;
+    entry.tex_id = tex_id;
+    entry.verts.assign(uniq.begin(), uniq.end());
+    out.push_back(std::move(entry));
+  }
+  return out;
+}
+
+// kokoro_sheet.py:cw_az (lines 89-90, 235-236): math.degrees(math.atan2(-x, z)) % 360.0.
+double HelenaCwAz(const Vec3& p) { return num::PyFloorMod(num::NpDegrees(num::Atan2(-p[0], p[2])), 360.0); }
+
+// retail_sheet.py:g1_nodes_and_writes (lines 1571-1593): GRID_WRITE {node -> [(decl, byte_off)]} relative to mc_tail.
+std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> HelenaG1Writes(std::span<const uint8_t> mc_in,
+                                                                              uint64_t C) {
+  const be::Reader rmc(mc_in);
+  Assert(C + 0x34u <= mc_in.size(), "sarong helena: CLOTH_DATA truncated before GRID_WRITE");
+  const uint64_t gw_rel = rmc.U32(static_cast<int64_t>(C + 0x30));
+  Assert(gw_rel <= mc_in.size() && C <= mc_in.size() - gw_rel, "sarong helena: GRID_WRITE offset out of bounds");
+  const uint64_t gw = C + gw_rel;
+  const uint64_t q_rel = rmc.U32(static_cast<int64_t>(gw + 0x1C));
+  Assert(q_rel <= mc_in.size() && gw <= mc_in.size() - q_rel, "sarong helena: GRID_WRITE list offset out of bounds");
+  uint64_t q = gw + q_rel;
+  std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> writes;
+  bool has_cur = false;
+  uint32_t cur = 0;
+  while (true) {
+    const uint32_t w = rmc.U32(static_cast<int64_t>(q));
+    if (w == 0xFFFFFFFFu) break;
+    if ((w & 0x80000000u) != 0u) {
+      has_cur = true;
+      cur = w & 0x7FFFFFFFu;
+    } else {
+      Assert(has_cur, "sarong helena: GRID_WRITE destination before node header");
+      writes[cur].emplace_back(w >> 24, w & 0xFFFFFFu);
+    }
+    q += 4u;
+  }
+  return writes;
+}
+
+using SarongGrid = std::array<std::array<Vec3, kHelenaRows>, kHelenaCols>;
+
+// kokoro_sheet.py:extract_strands (lines 50-94): 21x16 bind sarong grid sorted clockwise by hem azimuth.
+SarongGrid HelenaExtractStrands(std::span<const uint8_t> mc_in, uint64_t C, std::span<const Vec3> pts_mesh,
+                                const std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>>& writes,
+                                uint32_t stride) {
+  Assert(stride != 0u, "sarong helena: zero vertex stride");
+  const be::Reader rmc(mc_in);
+  const uint64_t gd_rel = rmc.U32(static_cast<int64_t>(C + 0x24));
+  const uint64_t td_rel = rmc.U32(static_cast<int64_t>(C + 0x34));
+  Assert(gd_rel <= mc_in.size() && C <= mc_in.size() - gd_rel, "sarong helena: GRID_DATA offset out of bounds");
+  Assert(td_rel <= mc_in.size() && C <= mc_in.size() - td_rel, "sarong helena: THREAD_DATA offset out of bounds");
+  const uint64_t gd = C + gd_rel;
+  const uint64_t td = C + td_rel;
+  const uint32_t nodes_off = rmc.U32(static_cast<int64_t>(gd + 0x20));
+  const uint64_t ta_rel = rmc.U32(static_cast<int64_t>(td + 0x18));
+  Assert(ta_rel <= mc_in.size() && td <= mc_in.size() - ta_rel, "sarong helena: THREAD_DATA Table A out of bounds");
+  const uint64_t ta_off = td + ta_rel;
+  const uint32_t ta_cnt = rmc.U32(static_cast<int64_t>(td + 0x1C));
+  Assert(ta_cnt == kHelenaCols, "sarong helena: expected 21 strands in THREAD_DATA Table A");
+
+  std::map<uint32_t, Vec3> node_pos;
+  for (const auto& [nid, ws] : writes) {
+    std::vector<uint32_t> vs;
+    for (const auto& [k, boff] : ws) {
+      if (k == kHelenaMapDecl) vs.push_back(boff / stride);
+    }
+    Assert(!vs.empty(), "sarong helena: node writes no decl-2 vertices");
+    std::vector<double> flat;
+    flat.reserve(vs.size() * 3u);
+    Assert(vs[0] < pts_mesh.size(), "sarong helena: written vertex index out of bounds");
+    const Vec3& q0 = pts_mesh[vs[0]];
+    double max_spread = 0.0;
+    for (uint32_t v : vs) {
+      Assert(v < pts_mesh.size(), "sarong helena: written vertex index out of bounds");
+      const double sp = NormRow3(Sub(pts_mesh[v], q0));
+      if (sp > max_spread) max_spread = sp;
+      flat.push_back(pts_mesh[v][0]);
+      flat.push_back(pts_mesh[v][1]);
+      flat.push_back(pts_mesh[v][2]);
+    }
+    Assert(max_spread <= 1e-4, "sarong helena: written vertex spread exceeds 0.1 mm");
+    Vec3 mean{};
+    num::NpMeanAxis0(flat, 3u, mean);
+    node_pos.emplace(nid, mean);
+  }
+
+  std::vector<std::array<uint32_t, kHelenaRows>> strands(kHelenaCols);
+  for (size_t si = 0; si < kHelenaCols; ++si) {
+    const uint64_t rec = ta_off + si * 24u;
+    const uint64_t e_rel = rmc.U32(static_cast<int64_t>(rec + 8u));
+    const uint32_t e_cnt = rmc.U32(static_cast<int64_t>(rec + 12u));
+    Assert(e_cnt == kHelenaRows, "sarong helena: expected strand length 16");
+    Assert(e_rel <= mc_in.size() && td <= mc_in.size() - e_rel, "sarong helena: strand entries out of bounds");
+    const uint64_t e_off = td + e_rel;
+    for (size_t ei = 0; ei < kHelenaRows; ++ei) {
+      const uint32_t raw = rmc.U32(static_cast<int64_t>(e_off + ei * 12u));
+      Assert(raw >= nodes_off && (raw - nodes_off) % 48u == 0u, "sarong helena: strand node offset misaligned");
+      const uint32_t nid = (raw - nodes_off) / 48u;
+      Assert(node_pos.count(nid) != 0u, "sarong helena: strand node missing from GRID_WRITE");
+      strands[si][ei] = nid;
+    }
+  }
+
+  std::array<double, kHelenaCols> strand_az{};
+  std::array<size_t, kHelenaCols> order{};
+  for (size_t si = 0; si < kHelenaCols; ++si) {
+    strand_az[si] = HelenaCwAz(node_pos.at(strands[si].back()));
+    Assert(std::isfinite(strand_az[si]), "sarong helena: non-finite strand azimuth");
+    order[si] = si;
+  }
+  std::stable_sort(order.begin(), order.end(),
+                   [&](size_t a, size_t b) { return strand_az[a] < strand_az[b]; });
+
+  SarongGrid G{};
+  for (size_t c = 0; c < kHelenaCols; ++c) {
+    const auto& s = strands[order[c]];
+    for (size_t r = 0; r < kHelenaRows; ++r) {
+      G[c][r] = node_pos.at(s[r]);
+    }
+  }
+  return G;
+}
+
+}  // namespace
+
+void ApplyHelenaStyle(core::Bytes* tpr_bytes, core::Bytes* cat_bytes) {
+  Assert(tpr_bytes != nullptr && cat_bytes != nullptr, "sarong helena: null input buffer");
+
+  // 1. Locate MULTI_CLOTH\0 and validate the 18-shape collider chain before touching any output.
+  static constexpr uint8_t kMcMagic[12] = {'M', 'U', 'L', 'T', 'I', '_', 'C', 'L', 'O', 'T', 'H', '\0'};
+  const auto mc_it = std::search(cat_bytes->begin(), cat_bytes->end(), std::begin(kMcMagic), std::end(kMcMagic));
+  Assert(mc_it != cat_bytes->end(), "sarong helena: MULTI_CLOTH not found");
+  const size_t mc_off = static_cast<size_t>(mc_it - cat_bytes->begin());
+  const std::span<const uint8_t> mc_in(cat_bytes->data() + mc_off, cat_bytes->size() - mc_off);
+
+  const be::Reader rmc(mc_in);
+  Assert(rmc.U32(0x18) >= 1u, "sarong helena: MULTI_CLOTH has zero cloths");
+  const uint64_t tbl_off = rmc.U32(0x1C);
+  const uint64_t C = rmc.U32(static_cast<int64_t>(tbl_off));
+  Assert(C + 0x3Cu <= mc_in.size() && std::memcmp(mc_in.data() + C, "CLOTH_DATA", 10) == 0,
+         "sarong helena: CLOTH_DATA header missing or out of bounds");
+  const uint64_t ch_rel = rmc.U32(static_cast<int64_t>(C + 0x38));
+  Assert(ch_rel <= mc_in.size() && C <= mc_in.size() - ch_rel, "sarong helena: collider chain offset out of bounds");
+  const uint64_t ch = C + ch_rel;
+
+  struct ColliderRec {
+    uint64_t off = 0;
+    int32_t type = 0;
+    int32_t bone = 0;
+    uint32_t bnd = 0;
+  };
+  std::vector<ColliderRec> recs;
+  std::set<uint64_t> seen_offs;
+  uint64_t p = ch;
+  for (int it = 0; it < 64; ++it) {
+    Assert(seen_offs.insert(p).second, "sarong helena: cycle in collider chain");
+    Assert(p + 0x18u <= mc_in.size(), "sarong helena: truncated collider record");
+    const int32_t t = static_cast<int32_t>(rmc.U32(static_cast<int64_t>(p)));
+    const int32_t bone = static_cast<int32_t>(rmc.U32(static_cast<int64_t>(p + 4u)));
+    const uint32_t nxt = rmc.U32(static_cast<int64_t>(p + 8u));
+    const uint32_t bnd = rmc.U32(static_cast<int64_t>(p + 0x14u));
+    recs.push_back(ColliderRec{p, t, bone, bnd});
+    if (nxt == 0u) break;
+    Assert(static_cast<uint64_t>(nxt) <= mc_in.size() - ch, "sarong helena: collider next offset out of bounds");
+    p = ch + static_cast<uint64_t>(nxt);
+  }
+  Assert(recs.size() == 18u, "sarong helena: expected 18 colliders in ht_skirt");
+
+  // Validate expected collider record types and write extents up front.
+  for (size_t idx = 0; idx < recs.size(); ++idx) {
+    const ColliderRec& r = recs[idx];
+    if (idx == 0) {
+      Assert(r.type == 2, "sarong helena: collider [0] expected type 2");
+      Assert(r.off + 0x40u <= mc_in.size(), "sarong helena: collider [0] truncated");
+    } else if (idx == 2 || idx == 3 || idx == 4 || idx == 11) {
+      Assert(r.type == 4, "sarong helena: hip/leg-bound collider expected type 4");
+      Assert(r.off + 0x4Cu <= mc_in.size(), "sarong helena: ellipsoid collider truncated");
+    } else if (idx == 5 || idx == 12) {
+      Assert(r.type == 9, "sarong helena: bridge collider expected type 9");
+      Assert(r.off + 0x68u <= mc_in.size(), "sarong helena: bridge collider truncated");
+    } else if (idx == 6 || idx == 13 || idx == 10 || idx == 17) {
+      Assert(r.type == 1, "sarong helena: capsule collider expected type 1");
+      Assert(r.off + 0x50u <= mc_in.size(), "sarong helena: capsule collider truncated");
+    } else if (idx == 7 || idx == 14 || idx == 8 || idx == 15 || idx == 9 || idx == 16) {
+      Assert(r.type == 2, "sarong helena: sphere collider expected type 2");
+      Assert(r.off + 0x40u <= mc_in.size(), "sarong helena: sphere collider truncated");
+    }
+  }
+
+  // 2. Load un-tucked bind model, bone frames (sheet_bone = 2), and 21x16 bind sarong grid.
+  auto cat_ptr = std::make_shared<const core::Bytes>(*cat_bytes);
+  const core::Model mv = core::LoadModel("vco_sk_c", *tpr_bytes, cat_ptr);
+  const core::ChannelMap cm = core::ChannelMapOf(mv);
+  const auto& c2 = cm.out;
+  for (int64_t b : {0, 2, 3, 6, 7, 9, 12, 13}) {
+    (void)mv.joint.At(c2.At(0x9000 + b));
+  }
+  const Vec3 H_v = mv.joint.At(c2.At(0x9000 + 2));
+  const Vec3 tb13 = Sub(mv.joint.At(c2.At(0x9000 + 13)), H_v);
+
+  const auto [P_sar, sar_stride] = HelenaDeclPositions(mv, kHelenaSheetObj, kHelenaMapDecl, H_v);
+  const auto writes = HelenaG1Writes(mc_in, C);
+  const SarongGrid G = HelenaExtractStrands(mc_in, C, P_sar, writes, sar_stride);
+
+  // 3. Measure un-tucked pelvis + covered bikini bottom (obj 5 decl 0 + decl 1 non-sarong-tex, non-knot).
+  const auto d2_sub = HelenaSubmeshVerts(mv, kHelenaSheetObj, kHelenaMapDecl);
+  Assert(!d2_sub.empty(), "sarong helena: obj 5 decl 2 has no submeshes");
+  const int64_t decl2_tex = d2_sub[0].tex_id;
+  const auto [P_pel, pel_stride] = HelenaDeclPositions(mv, kHelenaSheetObj, 0, H_v);
+  const auto [P_d1, d1_stride] = HelenaDeclPositions(mv, kHelenaSheetObj, 1, H_v);
+  (void)pel_stride;
+  std::set<uint32_t> bik_vs;
+  for (const SubmeshEntry& sub : HelenaSubmeshVerts(mv, kHelenaSheetObj, 1)) {
+    if (sub.tex_id == decl2_tex) continue;
+    Assert(!sub.verts.empty(), "sarong helena: empty bikini submesh");
+    double z_min = 0.0;
+    bool first = true;
+    for (uint32_t v : sub.verts) {
+      Assert(v < P_d1.size(), "sarong helena: submesh vertex index out of bounds");
+      if (first || P_d1[v][2] < z_min) {
+        z_min = P_d1[v][2];
+        first = false;
+      }
+    }
+    if (z_min > 0.04) continue;  // front knot
+    bik_vs.insert(sub.verts.begin(), sub.verts.end());
+  }
+
+  bool has_hip_z = false;
+  double hip_z_min = 0.0;
+  for (const Vec3& pt : P_pel) {
+    if (pt[1] <= 0.02 && (!has_hip_z || pt[2] < hip_z_min)) {
+      hip_z_min = pt[2];
+      has_hip_z = true;
+    }
+  }
+  for (uint32_t v : bik_vs) {
+    const Vec3& pt = P_d1[v];
+    if (pt[1] <= 0.02 && (!has_hip_z || pt[2] < hip_z_min)) {
+      hip_z_min = pt[2];
+      has_hip_z = true;
+    }
+  }
+  Assert(has_hip_z, "sarong helena: no pelvis/bikini vertices with y <= 0.02");
+
+  constexpr double kHipZBackMargin = 0.016;
+  constexpr double kHipFrontCap = 0.090;
+  constexpr double kRxHip = 0.136;
+  constexpr double kRyHip = 0.132;
+  constexpr double kCyHip = -0.015;
+  constexpr double kBridgeR = 0.102;
+  constexpr double kThighR = 0.100;
+  constexpr double kMidThighR = 0.102;
+  constexpr double kHipSphereR = 0.095;
+  constexpr double kKneeR = 0.098;
+  constexpr double kShinR = 0.082;
+
+  const double z_back_target = hip_z_min - kHipZBackMargin;
+  const double cz_hip = 0.5 * (z_back_target + kHipFrontCap);
+  const double rz_hip = 0.5 * (kHipFrontCap - z_back_target);
+
+  // 4. Bind-fit shin/calf centerline from bone-13 (R-shin, x < 0) calf vertices y in [-0.25, -0.05].
+  bool has_calf = false;
+  double calf_xmin = 0.0, calf_xmax = 0.0, calf_zmin = 0.0, calf_zmax = 0.0;
+  const size_t max_oi = std::min<size_t>(mv.geo.size(), 35u);
+  for (size_t oi = 0; oi < max_oi; ++oi) {
+    for (size_t di = 0; di < mv.geo[oi].decls.size(); ++di) {
+      const auto [P, st] = HelenaDeclPositions(mv, oi, di, H_v);
+      (void)st;
+      if (P.empty()) continue;
+      double xmax = P[0][0], ymin = P[0][1], ymax = P[0][1];
+      for (size_t i = 1; i < P.size(); ++i) {
+        if (P[i][0] > xmax) xmax = P[i][0];
+        if (P[i][1] < ymin) ymin = P[i][1];
+        if (P[i][1] > ymax) ymax = P[i][1];
+      }
+      if (xmax < -0.002 && ymin < -0.45 && ymax > -0.80) {
+        for (const Vec3& pt : P) {
+          const Vec3 pl = Sub(pt, tb13);
+          if (pl[1] <= -0.05 && pl[1] >= -0.25) {
+            if (!has_calf) {
+              calf_xmin = calf_xmax = pl[0];
+              calf_zmin = calf_zmax = pl[2];
+              has_calf = true;
+            } else {
+              if (pl[0] < calf_xmin) calf_xmin = pl[0];
+              if (pl[0] > calf_xmax) calf_xmax = pl[0];
+              if (pl[2] < calf_zmin) calf_zmin = pl[2];
+              if (pl[2] > calf_zmax) calf_zmax = pl[2];
+            }
+          }
+        }
+      }
+    }
+  }
+  const double shin_cx_r = has_calf ? 0.5 * (calf_xmin + calf_xmax) : -0.003;
+  const double shin_cz = has_calf ? 0.5 * (calf_zmin + calf_zmax) : -0.028;
+
+  // 5. Patch the 18-shape MULTI_CLOTH collider chain in a working copy of mc_tail.
+  Blob mc_out(mc_in.begin(), mc_in.end());
+  for (size_t idx = 0; idx < recs.size(); ++idx) {
+    const int64_t off = static_cast<int64_t>(recs[idx].off);
+    if (idx == 0) {
+      PutF(mc_out, off + 0x3C, 0.45);
+    } else if (idx == 2 || idx == 3) {
+      const double sx = (idx == 2) ? 0.035 : -0.035;
+      PutF3(mc_out, off + 0x30, Vec3{sx, kCyHip, cz_hip});
+      PutF3(mc_out, off + 0x40, Vec3{kRxHip, kRyHip, rz_hip});
+    } else if (idx == 4 || idx == 11) {
+      const double sx = (idx == 4) ? -0.015 : 0.015;
+      PutF3(mc_out, off + 0x30, Vec3{sx, -0.360, -0.100});
+      PutF3(mc_out, off + 0x40, Vec3{0.400, 0.800, 0.700});
+    } else if (idx == 5 || idx == 12) {
+      const double sx = (idx == 5) ? 1.0 : -1.0;
+      PutF3(mc_out, off + 0x30, Vec3{-0.002 * sx, -0.195, -0.004});
+      PutF3(mc_out, off + 0x50, Vec3{0.075 * sx, -0.032, -0.014});
+      PutF(mc_out, off + 0x64, kBridgeR);
+    } else if (idx == 6 || idx == 13) {
+      const double sx = (idx == 6) ? 1.0 : -1.0;
+      PutF3(mc_out, off + 0x30, Vec3{-0.002 * sx, -0.188, -0.001});
+      PutF3(mc_out, off + 0x40, Vec3{-0.015 * sx, -0.212, -0.019});
+      PutF(mc_out, off + 0x4C, kThighR);
+    } else if (idx == 7 || idx == 14) {
+      const double sx = (idx == 7) ? 1.0 : -1.0;
+      PutF3(mc_out, off + 0x30, Vec3{0.075 * sx, -0.032, -0.014});
+      PutF(mc_out, off + 0x3C, kHipSphereR);
+    } else if (idx == 8 || idx == 15) {
+      const double sx = (idx == 8) ? 1.0 : -1.0;
+      PutF3(mc_out, off + 0x30, Vec3{-0.002 * sx, -0.190, -0.001});
+      PutF(mc_out, off + 0x3C, kMidThighR);
+    } else if (idx == 9 || idx == 16) {
+      const double sx = (idx == 9) ? 1.0 : -1.0;
+      PutF3(mc_out, off + 0x30, Vec3{-0.017 * sx, -0.398, -0.018});
+      PutF(mc_out, off + 0x3C, kKneeR);
+    } else if (idx == 10 || idx == 17) {
+      const double cx = (idx == 10) ? -shin_cx_r : shin_cx_r;
+      const double vx = (idx == 10) ? -0.004 : 0.004;
+      PutF3(mc_out, off + 0x30, Vec3{cx, -0.020, shin_cz});
+      PutF3(mc_out, off + 0x40, Vec3{vx, -0.520, -0.006});
+      PutF(mc_out, off + 0x4C, kShinR);
+    }
+  }
+
+  // 6. Smoothly tuck covered back/side bikini bottom vertices beneath the 21x16 bind sarong grid (min_gap = 0.006 m).
+  Assert(mv.x.hs.has_value(), "sarong helena: XPR header size missing");
+  const tpr::Decl& dc1 = mv.geo[kHelenaSheetObj].decls[1];
+  const auto f3_dt = tpr::DtByName("F3");
+  Assert(f3_dt.has_value(), "sarong helena: F3 data type missing");
+  bool pos_f3_at_0 = false;
+  for (const tpr::DeclElem& e : dc1.elems) {
+    if (e.a == 0 && e.e == 0 && e.f == 0) {
+      pos_f3_at_0 = (e.b == 0 && e.c == *f3_dt);
+      break;
+    }
+  }
+  Assert(pos_f3_at_0, "sarong helena: obj 5 decl 1 position must be F3 at offset 0");
+  const uint32_t vb1_idx = dc1.Vb();
+  Assert(vb1_idx < mv.vbs.size(), "sarong helena: decl 1 VBUF index out of bounds");
+  const auto [vbase, vb1_size] = tpr::BufSpan(mv.vbs[vb1_idx]);
+  (void)vb1_size;
+  const int64_t vo0 = 12 + static_cast<int64_t>(*mv.x.hs) + static_cast<int64_t>(vbase);
+
+  std::array<double, kHelenaCols> col_az{};
+  double g_top_max = G[0][0][1];
+  double g_row7_min = G[0][7][1];
+  for (size_t c = 0; c < kHelenaCols; ++c) {
+    col_az[c] = HelenaCwAz(G[c][3]);
+    if (G[c][0][1] > g_top_max) g_top_max = G[c][0][1];
+    if (G[c][7][1] < g_row7_min) g_row7_min = G[c][7][1];
+  }
+
+  constexpr double kMinGap = 0.006;
+  Blob tpr_out = *tpr_bytes;
+  for (uint32_t vi : bik_vs) {
+    const Vec3& pt = P_d1[vi];
+    const double a = HelenaCwAz(pt);
+    const double y = pt[1];
+    const double r = num::Hypot2(pt[0], pt[2]);
+    if (a < 28.0 || a > 332.0 || r < 1e-4) continue;
+    if (y > g_top_max || y < g_row7_min) continue;
+    const int c1_raw = static_cast<int>(std::lower_bound(col_az.begin(), col_az.end(), a) - col_az.begin());
+    const int c0 = std::max(0, std::min(static_cast<int>(kHelenaCols) - 2, c1_raw - 1));
+    const int c1 = c0 + 1;
+    const double tc_raw = (a - col_az[static_cast<size_t>(c0)]) /
+                          std::max(col_az[static_cast<size_t>(c1)] - col_az[static_cast<size_t>(c0)], 1e-6);
+    const double tc = (tc_raw <= 0.0) ? 0.0 : ((tc_raw >= 1.0) ? 1.0 : tc_raw);
+    std::array<Vec3, kHelenaRows> col_pts{};
+    std::array<double, kHelenaRows> neg_col_y{};
+    for (size_t ri = 0; ri < kHelenaRows; ++ri) {
+      for (int k = 0; k < 3; ++k) {
+        col_pts[ri][k] = (1.0 - tc) * G[static_cast<size_t>(c0)][ri][k] + tc * G[static_cast<size_t>(c1)][ri][k];
+      }
+      neg_col_y[ri] = -col_pts[ri][1];
+    }
+    if (y > col_pts[0][1] || y < col_pts[kHelenaRows - 1][1]) continue;
+    const int r1_raw = static_cast<int>(std::lower_bound(neg_col_y.begin(), neg_col_y.end(), -y) - neg_col_y.begin());
+    const int r0 = std::max(0, std::min(static_cast<int>(kHelenaRows) - 2, r1_raw - 1));
+    const int r1 = r0 + 1;
+    const double tr_raw = (col_pts[static_cast<size_t>(r0)][1] - y) /
+                          std::max(col_pts[static_cast<size_t>(r0)][1] - col_pts[static_cast<size_t>(r1)][1], 1e-6);
+    const double tr = (tr_raw <= 0.0) ? 0.0 : ((tr_raw >= 1.0) ? 1.0 : tr_raw);
+    Vec3 sp{};
+    for (int k = 0; k < 3; ++k) {
+      sp[k] = (1.0 - tr) * col_pts[static_cast<size_t>(r0)][k] + tr * col_pts[static_cast<size_t>(r1)][k];
+    }
+    const double sr = num::Hypot2(sp[0], sp[2]);
+    const double gap = sr - r;
+    if (gap < kMinGap) {
+      const double target_r = std::max(0.01, sr - kMinGap);
+      const double scale = target_r / r;
+      const Vec3 world_p{pt[0] * scale + H_v[0], pt[1] + H_v[1], pt[2] * scale + H_v[2]};
+      const int64_t pos_off = vo0 + static_cast<int64_t>(vi) * static_cast<int64_t>(d1_stride);
+      PutF3(tpr_out, pos_off, world_p);
+    }
+  }
+
+  // Commit both patched buffers atomically.
+  std::copy(mc_out.begin(), mc_out.end(), cat_bytes->begin() + static_cast<ptrdiff_t>(mc_off));
+  *tpr_bytes = std::move(tpr_out);
 }
 
 }  // namespace doa4::suitconv::sarong

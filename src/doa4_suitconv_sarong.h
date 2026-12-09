@@ -32,4 +32,13 @@ std::vector<uint8_t> ApplyChunk(const std::vector<uint8_t>& chunk,
                                 bool unstick);
 std::vector<uint8_t> RelaxFree(const std::vector<uint8_t>& chunk);
 
+// X042 Stage 2 (Task 2): Kokoro COS. 11 (vco_sk_c) Helena-style smooth sarong (k2_helena_v2).
+// Runs on post-T1, pre-slim .tpr and .cat bytes:
+//  1. Patches the 18-shape MULTI_CLOTH collider chain in *cat_bytes from un-tucked bind geometry.
+//  2. Smoothly tucks covered back/side bikini bottom vertices beneath the 21x16 bind sarong grid
+//     (min_gap = 0.006 m) in-place in *tpr_bytes before slim::AddCopies.
+// Throws ConvertError on missing MULTI_CLOTH, wrong collider count (!= 18), unexpected collider record types,
+// or truncated/OOB offsets; inputs are left unchanged on error.
+void ApplyHelenaStyle(core::Bytes* tpr_bytes, core::Bytes* cat_bytes);
+
 }  // namespace doa4::suitconv::sarong

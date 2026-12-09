@@ -22,6 +22,7 @@
 
 #include "../../src/doa4_gamefiles.h"
 #include "../../src/doa4_suits_picks.h"
+#include "../../src/doa4_suitconv.h"
 #include "../../src/doa4_suitconv_bustcover.h"
 #include "../../src/doa4_suitconv_catx.h"
 #include "../../src/doa4_suitconv_chains.h"
@@ -29,6 +30,7 @@
 #include "../../src/doa4_suitconv_gencloth.h"
 #include "../../src/doa4_suitconv_hair.h"
 #include "../../src/doa4_suitconv_hands.h"
+#include "../../src/doa4_suitconv_inputs.h"
 #include "../../src/doa4_suitconv_neck.h"
 #include "../../src/doa4_suitconv_num.h"
 #include "../../src/doa4_suitconv_recipe.h"
@@ -4041,6 +4043,200 @@ void TestS2fRelaxFree() {
   std::printf("s2f_relax_free: %zu B, sha1 %s\n", rel_got.size(), Sha1(rel_got).c_str());
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// X042 Task 2: Helena-style smooth sarong (k2_helena_v2) for Kokoro COS. 11 (vco_sk_c c0).
+
+std::vector<uint8_t> MakeSyntheticMcChain(const std::vector<int32_t>& rec_types, bool truncate_tail, bool oob_next) {
+  // Build a minimal synthetic .cat containing a MULTI_CLOTH\0 chunk at offset 0x20 with a CLOTH_DATA record at +0x40
+  // and a collider chain starting at C + 0x60 (= mc + 0xA0), each record 0x80 bytes.
+  auto put_u32 = [](std::vector<uint8_t>& b, size_t o, uint32_t v) {
+    b[o] = static_cast<uint8_t>(v >> 24);
+    b[o + 1] = static_cast<uint8_t>(v >> 16);
+    b[o + 2] = static_cast<uint8_t>(v >> 8);
+    b[o + 3] = static_cast<uint8_t>(v);
+  };
+  const size_t mc = 0x20;
+  const size_t cloth_rel = 0x40;
+  const size_t chain_rel_to_c = 0x60;
+  const size_t chain_rel_to_mc = cloth_rel + chain_rel_to_c;
+  const size_t rec_stride = 0x80;
+  const size_t total = mc + chain_rel_to_mc + std::max<size_t>(1, rec_types.size()) * rec_stride;
+  std::vector<uint8_t> cat(total, 0);
+  put_u32(cat, 0x14, static_cast<uint32_t>(mc));
+  static constexpr char kMagic[12] = "MULTI_CLOTH";
+  std::memcpy(cat.data() + mc, kMagic, 12);
+  put_u32(cat, mc + 0x18, 1u);
+  put_u32(cat, mc + 0x1C, 0x20u);
+  put_u32(cat, mc + 0x20, static_cast<uint32_t>(cloth_rel));
+  static constexpr char kCloth[10] = {'C', 'L', 'O', 'T', 'H', '_', 'D', 'A', 'T', 'A'};
+  std::memcpy(cat.data() + mc + cloth_rel, kCloth, 10);
+  put_u32(cat, mc + cloth_rel + 0x38, static_cast<uint32_t>(chain_rel_to_c));
+  for (size_t i = 0; i < rec_types.size(); ++i) {
+    const size_t p = mc + chain_rel_to_mc + i * rec_stride;
+    put_u32(cat, p, static_cast<uint32_t>(rec_types[i]));
+    put_u32(cat, p + 4, 2u);
+    const uint32_t nxt = (i + 1 < rec_types.size()) ? static_cast<uint32_t>((i + 1) * rec_stride) : 0u;
+    put_u32(cat, p + 8, oob_next && i == 0 ? 0x00100000u : nxt);
+    put_u32(cat, p + 0x14, (i == 0 || i == 4 || i == 11) ? 1u : 0u);
+  }
+  if (truncate_tail && cat.size() > mc + chain_rel_to_mc + 0x10) {
+    cat.resize(mc + chain_rel_to_mc + 0x10);
+  }
+  return cat;
+}
+
+void TestSarongHelenaGuards() {
+  Group("sarong_helena_guards");
+  const num::FpEnvGuard fp;
+
+  auto expect_throws = [&](const char* label, std::vector<uint8_t> tpr, std::vector<uint8_t> cat) {
+    const std::vector<uint8_t> tpr_orig = tpr, cat_orig = cat;
+    bool threw = false;
+    std::string msg;
+    try {
+      sarong::ApplyHelenaStyle(&tpr, &cat);
+    } catch (const ConvertError& e) {
+      threw = true;
+      msg = e.what();
+    }
+    CKF(threw, "%s: expected ConvertError", label);
+    CKF(tpr == tpr_orig && cat == cat_orig, "%s: buffers unchanged on error (%s)", label, msg.c_str());
+  };
+
+  // 1. Null pointers throw ConvertError
+  {
+    std::vector<uint8_t> dummy(64, 0);
+    bool t1 = false, t2 = false;
+    try { sarong::ApplyHelenaStyle(nullptr, &dummy); } catch (const ConvertError&) { t1 = true; }
+    try { sarong::ApplyHelenaStyle(&dummy, nullptr); } catch (const ConvertError&) { t2 = true; }
+    CK(t1 && t2);
+  }
+
+  // 2. Missing MULTI_CLOTH\0
+  expect_throws("missing MULTI_CLOTH", std::vector<uint8_t>(64, 0), std::vector<uint8_t>(128, 0));
+
+  // 3. Truncated collider chain
+  const std::vector<int32_t> kGood18 = {2, 8, 4, 4, 4, 9, 1, 2, 2, 2, 1, 4, 9, 1, 2, 2, 2, 1};
+  expect_throws("truncated collider chain", std::vector<uint8_t>(64, 0), MakeSyntheticMcChain(kGood18, true, false));
+
+  // 4. OOB next offset in collider chain
+  expect_throws("oob collider next offset", std::vector<uint8_t>(64, 0), MakeSyntheticMcChain(kGood18, false, true));
+
+  // 5. Wrong collider count (< 18 and > 18)
+  expect_throws("collider count 3 != 18", std::vector<uint8_t>(64, 0), MakeSyntheticMcChain({2, 8, 4}, false, false));
+  std::vector<int32_t> too_many = kGood18;
+  too_many.push_back(1);
+  expect_throws("collider count 19 != 18", std::vector<uint8_t>(64, 0), MakeSyntheticMcChain(too_many, false, false));
+
+  // 6. Unexpected collider record type (rec 5 is type 1 instead of 9)
+  std::vector<int32_t> bad_type = kGood18;
+  bad_type[5] = 1;
+  expect_throws("unexpected rec 5 type != 9", std::vector<uint8_t>(64, 0), MakeSyntheticMcChain(bad_type, false, false));
+
+  std::printf("sarong_helena_guards: null, missing MULTI_CLOTH, truncated, OOB, count!=18, bad record type verified\n");
+}
+
+std::string GetEnvStr(const char* name) {
+  char* buf = nullptr;
+  size_t len = 0;
+  if (_dupenv_s(&buf, &len, name) != 0 || !buf) return {};
+  std::string out(buf);
+  std::free(buf);
+  return out;
+}
+
+void TestSarongHelenaRealKokoro() {
+  const std::string disc = GetEnvStr("DOA4_SUITCONV_DISC");
+  const std::string game = GetEnvStr("DOA4_SUITCONV_GAME_DIR");
+  if (disc.empty() || game.empty()) {
+    std::printf("sarong_helena_kokoro: SKIPPED (DOA4_SUITCONV_DISC / DOA4_SUITCONV_GAME_DIR unset)\n");
+    return;
+  }
+  Group("sarong_helena_kokoro");
+  std::string err;
+  auto set = InputSet::Open(disc, game, CheckedDiscEntries(), CheckedGameEntries(), &err);
+  CKF(set != nullptr, "InputSet::Open failed: %s", err.c_str());
+  if (!set) return;
+
+  const SuitRecipe* sr = nullptr;
+  for (const SuitRecipe& s : Suits()) {
+    if (std::strcmp(s.design, "vco_sk_c") == 0 && s.colour == 0) {
+      sr = &s;
+      break;
+    }
+  }
+  CK(sr != nullptr);
+  if (!sr) return;
+  const GirlRecipe* girl = FindGirl(sr->girl);
+  CK(girl != nullptr);
+  if (!girl) return;
+  const SuitInputs in = ReadSuitInputs(*set, *sr, *girl);
+
+  auto rd_file = [](const std::filesystem::path& p) -> std::optional<std::vector<uint8_t>> {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return std::nullopt;
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  };
+
+  // Convert at Level::kX042 -> exact oracle_042/vco_sk_c_0.{tpr,cat}
+  ConvertFailure f42;
+  const auto r42 = ConvertSuit(*sr, *girl, in, Level::kX042, nullptr, nullptr, &f42);
+  CKF(r42.has_value(), "vco_sk_c c0 kX042 converted (%s: %s)", f42.stage.c_str(), f42.what.c_str());
+  if (r42) {
+    static constexpr size_t kWant42TprSize = 8781824u;
+    static constexpr size_t kWant42CatSize = 1248800u;
+    static constexpr const char* kWant42TprSha1 = "39a3ad948934e6099b622f32437c54f7f4d4e14b";
+    static constexpr const char* kWant42CatSha1 = "c59f39493587d669cb6c63be067933f0aeb1fcd5";
+    const std::string tpr_sha = Sha1(r42->tpr);
+    const std::string cat_sha = Sha1(r42->cat);
+    CKF(r42->tpr.size() == kWant42TprSize && tpr_sha == kWant42TprSha1,
+        "kX042 vco_sk_c_0.tpr: got %zu B (%s), want %zu B (%s)", r42->tpr.size(), tpr_sha.c_str(), kWant42TprSize,
+        kWant42TprSha1);
+    CKF(r42->cat.size() == kWant42CatSize && cat_sha == kWant42CatSha1,
+        "kX042 vco_sk_c_0.cat: got %zu B (%s), want %zu B (%s)", r42->cat.size(), cat_sha.c_str(), kWant42CatSize,
+        kWant42CatSha1);
+    CKF(r42->tpr.size() <= girl->budget_tpr && r42->cat.size() <= girl->budget_cat,
+        "kX042 budgets: (%zu, %zu) <= (0x%llx, 0x%llx)", r42->tpr.size(), r42->cat.size(),
+        static_cast<unsigned long long>(girl->budget_tpr), static_cast<unsigned long long>(girl->budget_cat));
+
+    if (const std::string o42 = GetEnvStr("DOA4_SUITCONV_ORACLE042_DIR"); !o42.empty()) {
+      const auto wt = rd_file(std::filesystem::path(o42) / "vco_sk_c_0.tpr");
+      const auto wc = rd_file(std::filesystem::path(o42) / "vco_sk_c_0.cat");
+      CKF(wt.has_value() && r42->tpr == *wt, "kX042 vco_sk_c_0.tpr byte-exact vs oracle_042 on disk");
+      CKF(wc.has_value() && r42->cat == *wc, "kX042 vco_sk_c_0.cat byte-exact vs oracle_042 on disk");
+    }
+    std::printf("sarong_helena_kokoro kX042: .tpr %zu B (%s), .cat %zu B (%s)\n", r42->tpr.size(), tpr_sha.c_str(),
+                r42->cat.size(), cat_sha.c_str());
+  }
+
+  // Verify Level::kX041 still matches oracle_041 (sarong_s2f intact)
+  ConvertFailure f41;
+  const auto r41 = ConvertSuit(*sr, *girl, in, Level::kX041, nullptr, nullptr, &f41);
+  CKF(r41.has_value(), "vco_sk_c c0 kX041 converted (%s: %s)", f41.stage.c_str(), f41.what.c_str());
+  if (r41) {
+    static constexpr size_t kWant41TprSize = 8790016u;
+    static constexpr size_t kWant41CatSize = 1248800u;
+    static constexpr const char* kWant41TprSha1 = "a80cc72a3fec90165072c0a5272677caf2f1fb19";
+    static constexpr const char* kWant41CatSha1 = "cc6b602eb32657a69af72e4f4095a7595d9ab00b";
+    const std::string tpr_sha = Sha1(r41->tpr);
+    const std::string cat_sha = Sha1(r41->cat);
+    CKF(r41->tpr.size() == kWant41TprSize && tpr_sha == kWant41TprSha1,
+        "kX041 vco_sk_c_0.tpr: got %zu B (%s), want %zu B (%s)", r41->tpr.size(), tpr_sha.c_str(), kWant41TprSize,
+        kWant41TprSha1);
+    CKF(r41->cat.size() == kWant41CatSize && cat_sha == kWant41CatSha1,
+        "kX041 vco_sk_c_0.cat: got %zu B (%s), want %zu B (%s)", r41->cat.size(), cat_sha.c_str(), kWant41CatSize,
+        kWant41CatSha1);
+    if (const std::string o41 = GetEnvStr("DOA4_SUITCONV_ORACLE041_DIR"); !o41.empty()) {
+      const auto wt = rd_file(std::filesystem::path(o41) / "vco_sk_c_0.tpr");
+      const auto wc = rd_file(std::filesystem::path(o41) / "vco_sk_c_0.cat");
+      CKF(wt.has_value() && r41->tpr == *wt, "kX041 vco_sk_c_0.tpr byte-exact vs oracle_041 on disk");
+      CKF(wc.has_value() && r41->cat == *wc, "kX041 vco_sk_c_0.cat byte-exact vs oracle_041 on disk");
+    }
+    std::printf("sarong_helena_kokoro kX041: .tpr %zu B (%s), .cat %zu B (%s)\n", r41->tpr.size(), tpr_sha.c_str(),
+                r41->cat.size(), cat_sha.c_str());
+  }
+}
+
 }  // namespace
 
 // Runs this file's groups; adds their counts to *checks and *failures.
@@ -4096,7 +4292,9 @@ void RunFixesGroups(int* checks, int* failures) {
   TestB3UnflipPins();
   for (const auto& [name, fn] : {std::pair{"s2f_frame8_push_out", &TestS2fFrame8PushOut},
                                  std::pair{"s2f_bend_props", &TestS2fBendProps},
-                                 std::pair{"s2f_relax_free", &TestS2fRelaxFree}}) {
+                                 std::pair{"s2f_relax_free", &TestS2fRelaxFree},
+                                 std::pair{"sarong_helena_guards", &TestSarongHelenaGuards},
+                                 std::pair{"sarong_helena_kokoro", &TestSarongHelenaRealKokoro}}) {
     try {
       fn();
     } catch (const std::exception& e) {
