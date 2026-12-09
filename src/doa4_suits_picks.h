@@ -10,8 +10,11 @@
 
 #pragma once
 
+#include <charconv>
 #include <cstdint>
+#include <iterator>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "doa4_suits_manifest.h"
@@ -29,6 +32,7 @@ struct Row {
   uint16_t part_tpr, part_cat;
   const char* design;
   int colour;
+  const char* file_tag = nullptr;  // non-null for cross-girl shared (design, colour): "<design>_<colour>_<file_tag>"
 };
 
 inline constexpr Row kRows[] = {
@@ -110,11 +114,37 @@ inline constexpr Row kRows[] = {
     {1, kAppend, 1686, 1687, kNoPart, kNoPart, "vtn_tk_b", 1},
 };
 
+inline bool MatchesFileName(std::string_view name, std::string_view design, int colour, const char* file_tag,
+                            std::string_view ext) {
+  char col_buf[16];
+  const auto [end, ec] = std::to_chars(col_buf, col_buf + sizeof(col_buf), colour);
+  if (ec != std::errc()) return false;
+  const std::string_view col(col_buf, size_t(end - col_buf));
+  const std::string_view tag = (file_tag && file_tag[0] != '\0') ? std::string_view(file_tag) : std::string_view();
+  const size_t expected = design.size() + 1 + col.size() + (tag.empty() ? 0 : 1 + tag.size()) + ext.size();
+  if (name.size() != expected) return false;
+  size_t pos = 0;
+  auto consume = [&](std::string_view part) {
+    if (name.substr(pos, part.size()) != part) return false;
+    pos += part.size();
+    return true;
+  };
+  if (!consume(design)) return false;
+  if (name[pos++] != '_') return false;
+  if (!consume(col)) return false;
+  if (!tag.empty()) {
+    if (name[pos++] != '_') return false;
+    if (!consume(tag)) return false;
+  }
+  return consume(ext);
+}
+
 }  // namespace picks
 
 // The table as suits: file names as the importer writes them, sizes and hashes unknown (0 and empty, which every budget allows).
 inline std::vector<Suit> PickSuits() {
   std::vector<Suit> out;
+  out.reserve(std::size(picks::kRows));
   for (const picks::Row& r : picks::kRows) {
     Suit s;
     s.character = r.character;
@@ -125,7 +155,11 @@ inline std::vector<Suit> PickSuits() {
     s.part_cat = r.part_cat;
     s.design = r.design;
     s.colour = r.colour;
-    const std::string stem = s.design + "_" + std::to_string(s.colour);
+    std::string stem = s.design + "_" + std::to_string(s.colour);
+    if (r.file_tag && r.file_tag[0] != '\0') {
+      stem += '_';
+      stem += r.file_tag;
+    }
     s.tpr.name = stem + ".tpr";
     s.cat.name = stem + ".cat";
     out.push_back(std::move(s));
@@ -136,10 +170,11 @@ inline std::vector<Suit> PickSuits() {
 // Whether a manifest's suit is that pick: every number and name the tables use, and the file names. Sizes and hashes are the
 // import's own.
 inline bool IsPick(const Suit& s) {
-  for (const Suit& p : PickSuits()) {
-    if (s.design == p.design && s.colour == p.colour && s.character == p.character && s.own_model == p.own_model &&
-        s.body_tpr == p.body_tpr && s.body_cat == p.body_cat && s.part_tpr == p.part_tpr && s.part_cat == p.part_cat &&
-        s.tpr.name == p.tpr.name && s.cat.name == p.cat.name) {
+  for (const picks::Row& r : picks::kRows) {
+    if (s.character == r.character && s.own_model == r.own_model && s.body_tpr == r.body_tpr &&
+        s.body_cat == r.body_cat && s.part_tpr == r.part_tpr && s.part_cat == r.part_cat && s.colour == r.colour &&
+        s.design == r.design && picks::MatchesFileName(s.tpr.name, r.design, r.colour, r.file_tag, ".tpr") &&
+        picks::MatchesFileName(s.cat.name, r.design, r.colour, r.file_tag, ".cat")) {
       return true;
     }
   }

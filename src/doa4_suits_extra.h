@@ -1,7 +1,7 @@
-// The extra swimsuits' file numbers: the block of 48 numbers past the game's own table (24 suits, the .tpr on the even
-// number and its .cat on the next one). Their files are entries appended to chrone.afs (doa4_suits.h BuildOverlays), and
-// their rows live in the second file table (doa4_file_rows.h), which a match process installs when BlockOn says so.
-// "An extra suit" is a suit whose body pair passes IsExtraPair.
+// The extra swimsuits' file numbers: the block of 624 numbers past the game's own table (312 suits, files 1640-2263,
+// the .tpr on the even number and its .cat on the next one). Their files are entries 73-696 appended to chrone.afs
+// (doa4_suits.h BuildOverlays), and their rows live in the second file table (doa4_file_rows.h), which a match process
+// installs when BlockOn says so. "An extra suit" is a suit whose body pair passes IsExtraPair.
 //
 // Every function here is inline or constexpr and the header has no .cpp: the manifest parser includes it and its host test
 // links nothing else (SecondTable needs doa4_file_rows.cpp, so only a program that calls it does). No Windows header.
@@ -16,7 +16,7 @@
 namespace doa4::suits::extra {
 
 inline constexpr uint32_t kFirst = 1640;        // the first number past the game's table
-inline constexpr uint32_t kFiles = 48;          // 24 suits, tpr then cat
+inline constexpr uint32_t kFiles = 624;         // 312 suits (files 1640..2263, chrone.afs entries 73..696), tpr then cat
 inline constexpr uint32_t kRetailEntries = 73;  // chrone.afs as shipped; its first added entry
 inline constexpr uint8_t kArchiveId = 3;        // chrone.afs's archive byte in the file table
 inline constexpr const char* kArchive = "chrone.afs";

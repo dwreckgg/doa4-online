@@ -1522,7 +1522,7 @@ static void TestClassifySlotExposed() {
   CHECK(ClassifySlot(*source, *toc, 0) == Slot::kWrongSize);
 }
 
-// ---- Task 10b (the DOAX2 converter's extra swimsuits): the block of file numbers 1640-1687 (doa4_suits_extra.h) ----
+// ---- Task 10b (the DOAX2 converter's extra swimsuits): the block of file numbers 1640-2263 (doa4_suits_extra.h) ----
 
 // Puts back "no second table" (ruling C21) when a test that installed one ends, also when a check failed.
 struct PutBackNoSecond {
@@ -1571,34 +1571,38 @@ static std::vector<uint8_t> DistinctChrone(uint32_t count = 73) {
 
 // second_table_rows: the block's numbers and its rows in the second file table.
 static void TestSecondTableRows() {
-  CHECK(extra::kFirst == 1640 && extra::kFiles == 48 && extra::kRetailEntries == 73 && extra::kArchiveId == 3);
+  CHECK(extra::kFirst == 1640 && extra::kFiles == 624 && extra::kRetailEntries == 73 && extra::kArchiveId == 3);
   CHECK(std::string(extra::kArchive) == "chrone.afs");
-  CHECK(!extra::IsExtraFile(0) && !extra::IsExtraFile(1639) && extra::IsExtraFile(1640) && extra::IsExtraFile(1687));
-  CHECK(!extra::IsExtraFile(1688) && !extra::IsExtraFile(0xFFFF) && !extra::IsExtraFile(65536 + 1640));
-  CHECK(extra::EntryOf(1640) == 73 && extra::EntryOf(1641) == 74 && extra::EntryOf(1687) == 120);
+  CHECK(!extra::IsExtraFile(0) && !extra::IsExtraFile(1639) && extra::IsExtraFile(1640) && extra::IsExtraFile(2263));
+  CHECK(!extra::IsExtraFile(2264) && !extra::IsExtraFile(0xFFFF) && !extra::IsExtraFile(65536 + 1640));
+  CHECK(extra::EntryOf(1640) == 73 && extra::EntryOf(1641) == 74 && extra::EntryOf(2263) == 696);
   const std::vector<uint8_t> table = extra::SecondTable();
-  CHECK(table.size() == 48 * 4);
+  CHECK(table.size() == 624 * 4);
   const auto row = [&table](size_t i) {
     return table.size() >= 4 * i + 4 ? std::vector<uint8_t>(table.begin() + 4 * i, table.begin() + 4 * i + 4)
                                      : std::vector<uint8_t>();
   };
   CHECK((row(0) == std::vector<uint8_t>{3, 0, 0x00, 0x49}));
-  CHECK((row(47) == std::vector<uint8_t>{3, 0, 0x00, 0x78}));
+  CHECK((row(623) == std::vector<uint8_t>{3, 0, 0x02, 0xB8}));
   size_t right = 0;
-  for (size_t i = 0; i < 48; ++i) right += row(i) == std::vector<uint8_t>{3, 0, 0, uint8_t(0x49 + i)} ? 1 : 0;
-  CHECK(right == 48);
+  for (size_t i = 0; i < 624; ++i) {
+    const uint32_t entry = 73 + uint32_t(i);
+    right += row(i) == std::vector<uint8_t>{3, 0, uint8_t(entry >> 8), uint8_t(entry & 0xFFu)} ? 1 : 0;
+  }
+  CHECK(right == 624);
 }
 
 // is_extra_pair: both numbers in the block, the first even, the second the next one.
 static void TestIsExtraPair() {
-  CHECK(extra::IsExtraPair(1640, 1641) && extra::IsExtraPair(1642, 1643) && extra::IsExtraPair(1686, 1687));
+  CHECK(extra::IsExtraPair(1640, 1641) && extra::IsExtraPair(1642, 1643) && extra::IsExtraPair(1688, 1689) &&
+        extra::IsExtraPair(2262, 2263));
   CHECK(!extra::IsExtraPair(1641, 1642));  // the first one odd
   CHECK(!extra::IsExtraPair(1640, 1640));
   CHECK(!extra::IsExtraPair(1641, 1641));
   CHECK(!extra::IsExtraPair(1641, 1640));
   CHECK(!extra::IsExtraPair(1640, 1643));
-  CHECK(!extra::IsExtraPair(1687, 1688));
-  CHECK(!extra::IsExtraPair(1688, 1689));
+  CHECK(!extra::IsExtraPair(2263, 2264));
+  CHECK(!extra::IsExtraPair(2264, 2265));
   CHECK(!extra::IsExtraPair(1639, 1640));
   CHECK(!extra::IsExtraPair(1638, 1639));
   CHECK(!extra::IsExtraPair(270, 1640));
@@ -1641,18 +1645,18 @@ static void TestExtraSuitsHeld() {
   CHECK(doa4::suits::ExtraSuitsHeld(empty) == 0 && !doa4::suits::AnyExtraSuit(empty));
   const ImportStatus last = status_of({{269, 270}, {271, 272}, {1640, 1641}});
   CHECK(doa4::suits::ExtraSuitsHeld(last) == 1 && doa4::suits::AnyExtraSuit(last));
-  const ImportStatus first = status_of({{1686, 1687}, {269, 270}, {271, 272}});
+  const ImportStatus first = status_of({{2262, 2263}, {269, 270}, {271, 272}});
   CHECK(doa4::suits::ExtraSuitsHeld(first) == 1 && doa4::suits::AnyExtraSuit(first));
   std::vector<std::pair<uint16_t, uint16_t>> block;
-  for (uint16_t i = 0; i < 24; ++i) block.push_back({uint16_t(1640 + 2 * i), uint16_t(1641 + 2 * i)});
+  for (uint16_t i = 0; i < 312; ++i) block.push_back({uint16_t(1640 + 2 * i), uint16_t(1641 + 2 * i)});
   block.push_back({269, 270});
   const ImportStatus all = status_of(block);
-  CHECK(doa4::suits::ExtraSuitsHeld(all) == 24 && doa4::suits::AnyExtraSuit(all));
-  const ImportStatus not_pairs = status_of({{1641, 1642}, {1640, 270}, {1688, 1689}, {269, 1641}});
+  CHECK(doa4::suits::ExtraSuitsHeld(all) == 312 && doa4::suits::AnyExtraSuit(all));
+  const ImportStatus not_pairs = status_of({{1641, 1642}, {1640, 270}, {2264, 2265}, {269, 1641}});
   CHECK(doa4::suits::ExtraSuitsHeld(not_pairs) == 0 && !doa4::suits::AnyExtraSuit(not_pairs));
 }
 
-// block_overlay: one extra suit held and one retail entry replaced (an `extra` start-up replacement) in one overlay of 121
+// block_overlay: one extra suit held and one retail entry replaced (an `extra` start-up replacement) in one overlay of 697
 // entries. Reads no costume table (no retail suit).
 static void TestBlockOverlay() {
   World w;
@@ -1666,15 +1670,15 @@ static void TestBlockOverlay() {
   std::string error;
   const Overlays overlays = BuildOverlays(s, w.game, g.guest, &error, {{"chrone.afs", {{10, Bytes(other)}}}}, true);
   CHECK(error.empty() && overlays.size() == 1 && overlays.count("chrone.afs") == 1);
-  CHECK(BlockEntryCount(overlays) == 121);
+  CHECK(BlockEntryCount(overlays) == 697);
   CHECK(BlockHolds(overlays, 73, tpr) && BlockHolds(overlays, 74, cat));
-  CHECK(PlaceholdersIn(overlays, 75, 121) == 46);
+  CHECK(PlaceholdersIn(overlays, 75, 697) == 622);
   CHECK(BlockHolds(overlays, 10, other));
   CHECK(RetailKept(overlays, chrone, {10}) == 72);
   if (overlays.count("chrone.afs")) {  // the combined archive's own header (what the game reads)
     const doa4::afs::Overlay& o = *overlays.at("chrone.afs");
     std::vector<uint8_t> head(8);
-    CHECK(o.Read(0, head.data(), head.size()) && Get32(head, 4) == 121);
+    CHECK(o.Read(0, head.data(), head.size()) && Get32(head, 4) == 697);
   }
   CHECK(!game_before.empty() && Snapshot(w.game) == game_before);  // the game folder is only read
 }
@@ -1687,16 +1691,16 @@ static void TestBlockOverlayTwoSuits() {
   Write(w.game / "chrone.afs", chrone);
   const std::vector<uint8_t> t0 = Content(81, 6000), c0 = Content(83, 900), t1 = Content(85, 5100), c1 = Content(87, 800);
   ImportStatus s;
-  s.suits.push_back(HandSuit("vxx_cs_a", 1686, 1687, t0, c0));
+  s.suits.push_back(HandSuit("vxx_cs_a", 2262, 2263, t0, c0));
   s.suits.push_back(HandSuit("vxx_cs_b", 1642, 1643, t1, c1));
   std::string error;
   const Overlays overlays = BuildOverlays(s, w.game, g.guest, &error, {}, true);
   CHECK(error.empty() && overlays.size() == 1);
-  CHECK(BlockEntryCount(overlays) == 121);
-  CHECK(BlockHolds(overlays, 119, t0) && BlockHolds(overlays, 120, c0));
+  CHECK(BlockEntryCount(overlays) == 697);
+  CHECK(BlockHolds(overlays, 695, t0) && BlockHolds(overlays, 696, c0));
   CHECK(BlockHolds(overlays, 75, t1) && BlockHolds(overlays, 76, c1));
-  CHECK(PlaceholdersIn(overlays, 73, 121) == 44);
-  CHECK(PlaceholdersIn(overlays, 73, 75) == 2 && PlaceholdersIn(overlays, 77, 119) == 42);
+  CHECK(PlaceholdersIn(overlays, 73, 697) == 620);
+  CHECK(PlaceholdersIn(overlays, 73, 75) == 2 && PlaceholdersIn(overlays, 77, 695) == 618);
   CHECK(RetailKept(overlays, chrone, {}) == 73);
 }
 
@@ -1712,7 +1716,7 @@ static void TestBlockNoSuitsHeld() {
     std::string error;
     const Overlays overlays = BuildOverlays(ImportStatus{}, w.game, g.guest, &error, {}, true);
     CHECK(error.empty() && overlays.size() == 1);
-    CHECK(BlockEntryCount(overlays) == 121 && PlaceholdersIn(overlays, 73, 121) == 48);
+    CHECK(BlockEntryCount(overlays) == 697 && PlaceholdersIn(overlays, 73, 697) == 624);
     CHECK(RetailKept(overlays, chrone, {}) == 73);
   }
   {
@@ -1721,7 +1725,7 @@ static void TestBlockNoSuitsHeld() {
     CHECK(error.empty() && overlays.size() == 2 && overlays.count("chrtwo.afs") == 1);
     CHECK(EntryHolds(overlays, "chrtwo.afs", 5, other));
     CHECK(overlays.count("chrtwo.afs") && overlays.at("chrtwo.afs")->entry_count() == 128);  // only chrone.afs grows
-    CHECK(BlockEntryCount(overlays) == 121 && PlaceholdersIn(overlays, 73, 121) == 48);
+    CHECK(BlockEntryCount(overlays) == 697 && PlaceholdersIn(overlays, 73, 697) == 624);
   }
   std::error_code ec;
   fs::remove(w.game / "chrone.afs", ec);
@@ -1756,7 +1760,7 @@ static void TestBlockWrongEntryCount() {
   Write(w.game / "chrone.afs", DistinctChrone(73));  // the control
   std::string error;
   const Overlays on = BuildOverlays(ImportStatus{}, w.game, g.guest, &error, {{"avt.afs", {{3, Bytes(other)}}}}, true);
-  CHECK(error.empty() && on.size() == 2 && BlockEntryCount(on) == 121);
+  CHECK(error.empty() && on.size() == 2 && BlockEntryCount(on) == 697);
 }
 
 // block_off, an extra suit: an error, with a second table that names its files' rows installed (the library's shape: a
@@ -1785,7 +1789,7 @@ static void TestBlockOffRefused() {
     struct Pair {
       uint16_t tpr, cat;
     };
-    for (const Pair& p : {Pair{1688, 1689}, Pair{1641, 1642}, Pair{1640, 1640}, Pair{1640, 1643}, Pair{1687, 1688},
+    for (const Pair& p : {Pair{2264, 2265}, Pair{1641, 1642}, Pair{1640, 1640}, Pair{1640, 1643}, Pair{2263, 2264},
                           Pair{1640, 270}, Pair{269, 1641}}) {
       ImportStatus bad;
       bad.suits.push_back(HandSuit("vxx_cs_b", p.tpr, p.cat, Content(71, 5000), Content(73, 700)));
@@ -1859,24 +1863,24 @@ static void TestLoadExtra() {
   const std::string text = "doax2-suits 1\nconverter test\n" +
                            w.Line("suit 5 own:7 269 270 509 510 vks_ch_d 0", "ka", 1) +
                            w.Line("suit 13 append 1640 1641 543 544 vay_cs_x 0", "xa", 3) +
-                           w.Line("suit 0 append 1686 1687 - - vti_cs_y 0", "xt", 5);
+                           w.Line("suit 0 append 2262 2263 - - vti_cs_y 0", "xt", 5);
   WriteText(w.import / "manifest.txt", text);
   CHECK(doa4::file_rows::Installed().count == 0);  // precondition
   {
     const ImportStatus s = LoadImport(w.import, w.game, g.guest);
     CHECK(s.problem.empty() && s.suits.size() == 3 && s.skipped.empty());
     if (s.suits.size() == 3) {
-      CHECK(s.suits[0].suit.body_tpr == 269 && s.suits[1].suit.body_tpr == 1640 && s.suits[2].suit.body_tpr == 1686);
+      CHECK(s.suits[0].suit.body_tpr == 269 && s.suits[1].suit.body_tpr == 1640 && s.suits[2].suit.body_tpr == 2262);
       CHECK(SourceHolds(s.suits[1].tpr, w.files["xa.tpr"]) && SourceHolds(s.suits[1].cat, w.files["xa.cat"]));
       CHECK(SourceHolds(s.suits[2].tpr, w.files["xt.tpr"]) && SourceHolds(s.suits[2].cat, w.files["xt.cat"]));
     }
     std::string error;
     const Overlays overlays = BuildOverlays(s, w.game, g.guest, &error, {}, true);
-    CHECK(error.empty() && overlays.size() == 1 && BlockEntryCount(overlays) == 121);
+    CHECK(error.empty() && overlays.size() == 1 && BlockEntryCount(overlays) == 697);
     CHECK(BlockHolds(overlays, 65, w.files["ka.tpr"]) && BlockHolds(overlays, 66, w.files["ka.cat"]));
     CHECK(BlockHolds(overlays, 73, w.files["xa.tpr"]) && BlockHolds(overlays, 74, w.files["xa.cat"]));
-    CHECK(BlockHolds(overlays, 119, w.files["xt.tpr"]) && BlockHolds(overlays, 120, w.files["xt.cat"]));
-    CHECK(PlaceholdersIn(overlays, 73, 121) == 44);
+    CHECK(BlockHolds(overlays, 695, w.files["xt.tpr"]) && BlockHolds(overlays, 696, w.files["xt.cat"]));
+    CHECK(PlaceholdersIn(overlays, 73, 697) == 620);
   }
   {  // the retail suit's entry stopped being an empty slot: the block changes nothing about that recheck
     const ImportStatus s = LoadImport(w.import, w.game, g.guest);
@@ -1889,15 +1893,15 @@ static void TestLoadExtra() {
     const ImportStatus s = LoadImport(w.import, w.game, g.guest);
     CHECK(s.suits.size() == 2 && s.skipped.size() == 1);
     CHECK(SkippedAt(s, 0) == "vks_ch_d c0: file 270 (entry 66 of chrone.afs) is not an empty costume slot (it holds data)");
-    if (s.suits.size() == 2) CHECK(s.suits[0].suit.body_tpr == 1640 && s.suits[1].suit.body_tpr == 1686);
+    if (s.suits.size() == 2) CHECK(s.suits[0].suit.body_tpr == 1640 && s.suits[1].suit.body_tpr == 2262);
   }
   // A second table that puts the extras' files on filled entries, and archives that are not there: an extra suit asks neither.
   const uint32_t table = 0x50000000;
-  for (uint32_t i = 0; i < 48; ++i) {
-    const std::vector<uint8_t> row = doa4::file_rows::RowBytes(4, uint16_t(i));
+  for (uint32_t i = 0; i < extra::kFiles; ++i) {
+    const std::vector<uint8_t> row = doa4::file_rows::RowBytes(4, uint16_t(i % 128));
     for (uint32_t b = 0; b < 4; ++b) g.guest.write(table + 4 * i + b, row[b]);
   }
-  doa4::file_rows::Install({table, 48});
+  doa4::file_rows::Install({table, extra::kFiles});
   Write(w.game / "chrtwo.afs", DistinctArchive(128, {}));
   {
     const ImportStatus s = LoadImport(w.import, w.game, g.guest);
@@ -1974,12 +1978,12 @@ static void TestMarkEmptyExtra() {
     status.suits = held;
     std::string error;
     const Overlays overlays = BuildOverlays(status, w.game, g.guest, &error, {}, true);
-    CHECK(error.empty() && BlockEntryCount(overlays) == 121);
+    CHECK(error.empty() && BlockEntryCount(overlays) == 697);
     doa4::costumes::GuardState state = applied.guard;
     CHECK(MarkEmptySlots(&state, g.guest, w.game, overlays).empty());
     return MarksOf(state);
   };
-  doa4::file_rows::Install({table, 48});
+  doa4::file_rows::Install({table, extra::kFiles});
   CHECK((marks({}) == Marks{{5, 31}, {5, 32}}));  // precondition: neither held, both marked
   CHECK((marks({a}) == Marks{{5, 32}}));
   CHECK((marks({b}) == Marks{{5, 31}}));
@@ -2186,7 +2190,7 @@ static void CheckRealMarksWithImport(const fs::path& game, const fs::path& impor
   std::string error;
   const Overlays overlays = BuildOverlays(s, game, g.guest, &error, {}, block);
   CHECK(error.empty() && overlays.size() == 3);
-  CHECK(BlockEntryCount(overlays) == (block ? 121u : 73u));
+  CHECK(BlockEntryCount(overlays) == (block ? 697u : 73u));
   doa4::costumes::GuardState state = doa4::costumes::ReadGuardState(g.guest);
   CHECK(MarkEmptySlots(&state, g.guest, game, overlays).empty());
   const Marks after = MarksOf(state);
@@ -2301,7 +2305,7 @@ static void TestRealGameFolder() {
     std::string error;
     const Overlays block = BuildOverlays(ImportStatus{}, game, g.guest, &error, {}, true);
     CHECK(error.empty() && block.size() == 1);
-    CHECK(BlockEntryCount(block) == 121 && PlaceholdersIn(block, 73, 121) == 48);
+    CHECK(BlockEntryCount(block) == 697 && PlaceholdersIn(block, 73, 697) == 624);
     std::printf("real chrone.afs: %u entries, %u with the extra block\n", toc ? toc->count : 0u, BlockEntryCount(block));
   }
   // A pair that is real data in the game (Ayane's head-part files, chrthree 138/139) is refused
@@ -2714,6 +2718,126 @@ static void TestLoadImportKasumiSplitOverride() {
   CHECK(retail_no_override.bytes == bytes_before);
 }
 
+// Sparse mock afs::Source returning a constant fill byte without allocating memory.
+class SparseFillSource final : public doa4::afs::Source {
+ public:
+  SparseFillSource(uint64_t size, uint8_t fill) : size_(size), fill_(fill) {}
+  uint64_t size() const override { return size_; }
+  bool Read(uint64_t offset, void* dst, size_t n) const override {
+    if (offset > size_ || n > size_ - offset) return false;
+    if (n) std::memset(dst, fill_, n);
+    return true;
+  }
+
+ private:
+  uint64_t size_;
+  uint8_t fill_;
+};
+
+static void TestExtraBlockRange624() {
+  CHECK(extra::kFiles == 624);
+  CHECK(extra::IsExtraPair(1688, 1689));
+  CHECK(extra::IsExtraPair(2262, 2263));
+  CHECK(!extra::IsExtraPair(2264, 2265));
+  CHECK(extra::SecondTable().size() == 624 * 4);
+}
+
+static void TestPicksFileTag() {
+  const picks::Row untagged{21, picks::kAppend, 245, 246, 559, 560, "vks_wi_b", 0};
+  const picks::Row tagged{5, picks::kAppend, 1688, 1689, 509, 510, "vks_wi_b", 0, "vks"};
+  CHECK(untagged.file_tag == nullptr);
+  CHECK(tagged.file_tag != nullptr && std::string(tagged.file_tag) == "vks");
+  CHECK(picks::MatchesFileName("vks_wi_b_0.tpr", untagged.design, untagged.colour, untagged.file_tag, ".tpr"));
+  CHECK(!picks::MatchesFileName("vks_wi_b_0_vks.tpr", untagged.design, untagged.colour, untagged.file_tag, ".tpr"));
+  CHECK(picks::MatchesFileName("vks_wi_b_0_vks.tpr", tagged.design, tagged.colour, tagged.file_tag, ".tpr"));
+  CHECK(picks::MatchesFileName("vks_wi_b_0_vks.cat", tagged.design, tagged.colour, tagged.file_tag, ".cat"));
+  CHECK(!picks::MatchesFileName("vks_wi_b_0.tpr", tagged.design, tagged.colour, tagged.file_tag, ".tpr"));
+  CHECK(!picks::MatchesFileName("vks_wi_b_0_vks.cat", tagged.design, tagged.colour, tagged.file_tag, ".tpr"));
+  // IsPick rejects a suit whose file name does not match the pick's expected name.
+  Suit s = PickSuits()[0];
+  CHECK(IsPick(s));
+  s.tpr.name = "vks_ch_d_0_vks.tpr";
+  CHECK(!IsPick(s));
+  s = PickSuits()[0];
+  s.cat.name = "vks_ch_d_0_vks.cat";
+  CHECK(!IsPick(s));
+}
+
+// MarkEmptySlots must inspect active overlays through their 64-bit entry table, not through 32-bit afs::ReadToc:
+// past 4 GiB the TOC offset wraps to `entry_offset & 0xFFFFFFFF`, which here points into non-0x77 data.
+static void TestMarkEmptySlotsPast4GiB() {
+  PutBackNoSecond put_back;
+  World w;
+  WriteSlotArchives(w, {});  // all 73 retail entries of chrone.afs are 32 bytes of data
+
+  // Append 40 sparse 128 MiB-minus-1-sector entries filled with 0xAA (> 5 GiB total), followed by a 16-byte 0x77
+  // placeholder pair (entries 113, 114) and a real-data pair (entries 115, 116) past 4 GiB.
+  std::vector<doa4::afs::Appended> appended;
+  const auto filler = std::make_shared<SparseFillSource>(134215680ull, 0xAA);
+  for (int i = 0; i < 40; ++i) appended.push_back({filler});
+  appended.push_back({nullptr});  // entry 113: 16 x 0x77 placeholder past 4 GiB
+  appended.push_back({nullptr});  // entry 114: 16 x 0x77 placeholder past 4 GiB
+  appended.push_back({Bytes(Content(91, 3000))});  // entry 115: real data past 4 GiB
+  appended.push_back({Bytes(Content(92, 700))});   // entry 116: real data past 4 GiB
+
+  std::string error;
+  const auto original = doa4::afs::FileSource::Open(w.game / "chrone.afs");
+  const std::shared_ptr<const doa4::afs::Overlay> grown =
+      original ? doa4::afs::Overlay::Build(original, {}, std::move(appended), &error) : nullptr;
+  CHECK(grown != nullptr && error.empty() && grown->entry_count() == 117);
+  if (!grown) return;
+
+  const uint64_t off113 = grown->entry_offset(113);
+  const uint64_t off114 = grown->entry_offset(114);
+  const uint64_t off115 = grown->entry_offset(115);
+  CHECK(off113 >= 0x100000000ull && off114 >= 0x100000000ull && off115 >= 0x100000000ull);
+
+  // Fixture precondition: the real 64-bit offset holds 16 x 0x77, while the truncated 32-bit offset holds 0xAA.
+  uint8_t real_bytes[16]{}, wrapped_bytes[16]{};
+  CHECK(grown->Read(off113, real_bytes, sizeof real_bytes));
+  CHECK(grown->Read(off113 & 0xFFFFFFFFull, wrapped_bytes, sizeof wrapped_bytes));
+  bool real_is_placeholder = true, wrapped_is_data = true;
+  for (size_t i = 0; i < 16; ++i) {
+    real_is_placeholder = real_is_placeholder && real_bytes[i] == kFiller;
+    wrapped_is_data = wrapped_is_data && wrapped_bytes[i] == 0xAA;
+  }
+  CHECK(real_is_placeholder && wrapped_is_data);
+
+  // Wire a minimal guest with two Kasumi models pointing at files 1640/1641 (entries 113/114) and 1642/1643 (115/116).
+  FakeGuest g;
+  const uint32_t records_addr = 0x40000000;
+  const uint32_t table_addr = 0x50000000;
+  const auto put16 = [&](uint32_t at, uint16_t v) {
+    g.guest.Write(at, uint8_t(v >> 8));
+    g.guest.Write(at + 1, uint8_t(v));
+  };
+  const auto put32 = [&](uint32_t at, uint32_t v) {
+    g.guest.Write(at, uint8_t(v >> 24));
+    g.guest.Write(at + 1, uint8_t(v >> 16));
+    g.guest.Write(at + 2, uint8_t(v >> 8));
+    g.guest.Write(at + 3, uint8_t(v));
+  };
+  put32(doa4::costumes::kModelTable + 8 * 5 + 4, records_addr);
+  put16(records_addr + 0, 1640);
+  put16(records_addr + 2, 1641);
+  put16(records_addr + 8, 1642);
+  put16(records_addr + 10, 1643);
+  for (uint32_t i = 0; i < 4; ++i) {
+    const std::vector<uint8_t> row = doa4::file_rows::RowBytes(3, uint16_t(113 + i));
+    for (uint32_t b = 0; b < 4; ++b) g.guest.Write(table_addr + 4 * i + b, row[b]);
+  }
+  doa4::file_rows::Install({table_addr, 4});
+
+  doa4::costumes::GuardState state{};
+  state.records[5] = 2;
+  const Overlays overlays = {{"chrone.afs", grown}};
+  const std::string note = MarkEmptySlots(&state, g.guest, w.game, overlays);
+  CHECK(note.empty());
+  CHECK(state.empty_slot[5].contains(0));   // >4 GiB placeholder marked empty
+  CHECK(!state.empty_slot[5].contains(1));  // >4 GiB real data not marked
+  CHECK((MarksOf(state) == Marks{{5, 0}}));
+}
+
 int main() {
   // Unbuffered: a run that dies mid-way still shows the FAIL lines printed before it.
   std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -2740,6 +2864,9 @@ int main() {
   TestBlockNoSuitsHeld();
   TestBlockWrongEntryCount();
   TestBlockOffRefused();
+  TestExtraBlockRange624();
+  TestPicksFileTag();
+  TestMarkEmptySlotsPast4GiB();
   std::string why;
   if (const std::optional<doa4_test::CostumeImage> image = doa4_test::LoadCostumeImage(&why)) {
     g_image = &*image;
