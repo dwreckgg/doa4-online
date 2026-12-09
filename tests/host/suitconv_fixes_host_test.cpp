@@ -31,10 +31,12 @@
 #include "../../src/doa4_suitconv_hair.h"
 #include "../../src/doa4_suitconv_hands.h"
 #include "../../src/doa4_suitconv_inputs.h"
+#include "../../src/doa4_suitconv_leisheet.h"
 #include "../../src/doa4_suitconv_neck.h"
 #include "../../src/doa4_suitconv_num.h"
 #include "../../src/doa4_suitconv_recipe.h"
 #include "../../src/doa4_suitconv_sarong.h"
+#include "../../src/doa4_suitconv_sheet.h"
 #include "../../src/doa4_suitconv_skirt.h"
 #include "../../src/doa4_suitconv_sort.h"
 #include "../../src/doa4_suitconv_tpr.h"
@@ -4237,6 +4239,231 @@ void TestSarongHelenaRealKokoro() {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// X042 Task 4: Lei Fang COS. 10 (vle_sk_h c0, rs5) retail kind-2 sheet + post-slim trim.
+
+std::vector<uint8_t> MakeSyntheticKind2Cat(uint8_t ring, uint8_t axis, uint32_t flags) {
+  sheet::Kind2Sheet s;
+  s.ring = ring;
+  s.axis = axis;
+  s.bone = 2;
+  s.obj = 7;
+  s.cols = 2;
+  s.segs = 2;
+  s.flags = flags;
+  s.coeff = {0.04, 0.01, 0.0, 0.5, 0.1, 0.1, 0.9, 0.5, 0.0, 0.0};
+  s.lateral = {0.05, 0.06};
+  s.segment = {0.04, 0.04};
+  s.angle = {-1, -1};
+  s.anchor = {{0.0, 0.1, 0.1}, {0.0, 0.1, -0.1}};
+  s.map_words = {0x01000000u, 0x0100003Cu, 0x01000078u, 0x010000B4u};
+  const core::Bytes rec = sheet::EncodeSheet(s, 0x10);
+  be::Writer w;
+  w.Zeros(8);
+  w.U32(0x20);  // +8 section offset
+  w.Zeros(0x14);
+  w.U8(2);
+  w.U8(0);
+  w.U8(0);
+  w.U8(0);
+  w.U32(0x10);
+  w.U8(0xFF);
+  w.Zeros(7);
+  w.Bytes(rec);
+  const size_t pad = (16u - (w.size() % 16u)) % 16u;
+  w.Zeros(pad);
+  return w.Take();
+}
+
+void TestLeiSheetGuards() {
+  Group("leisheet_guards");
+  const num::FpEnvGuard fp;
+
+  const std::vector<uint8_t> good_ref_cat = MakeSyntheticKind2Cat(/*ring=*/0, /*axis=*/1, /*flags=*/0x11u);
+  const std::vector<uint8_t> dummy_tpr(64, 0);
+
+  auto expect_throws = [&](const char* label, std::span<const uint8_t> ref_tpr, std::span<const uint8_t> ref_cat,
+                           std::span<const uint8_t> coeff_cat) {
+    std::vector<uint8_t> tpr(64, 0xAB);
+    std::vector<uint8_t> cat(64, 0xCD);
+    const std::vector<uint8_t> tpr_orig = tpr, cat_orig = cat;
+    bool threw = false;
+    std::string msg;
+    try {
+      leisheet::Apply(&tpr, &cat, ref_tpr, ref_cat, coeff_cat);
+    } catch (const ConvertError& e) {
+      threw = true;
+      msg = e.what();
+    }
+    CKF(threw, "%s: expected ConvertError", label);
+    CKF(tpr == tpr_orig && cat == cat_orig, "%s: buffers unchanged on error (%s)", label, msg.c_str());
+  };
+
+  // 1. Null pointers throw ConvertError
+  {
+    std::vector<uint8_t> dummy(64, 0);
+    bool t1 = false, t2 = false;
+    try { leisheet::Apply(nullptr, &dummy, dummy_tpr, good_ref_cat, good_ref_cat); } catch (const ConvertError&) { t1 = true; }
+    try { leisheet::Apply(&dummy, nullptr, dummy_tpr, good_ref_cat, good_ref_cat); } catch (const ConvertError&) { t2 = true; }
+    CK(t1 && t2);
+  }
+
+  // 2. Truncated / missing ref_cat or coeff_cat
+  const std::vector<uint8_t> empty;
+  const std::vector<uint8_t> trunc(16, 0);
+  expect_throws("empty ref_cat", dummy_tpr, empty, good_ref_cat);
+  expect_throws("truncated ref_cat", dummy_tpr, trunc, good_ref_cat);
+  expect_throws("empty coeff_cat", dummy_tpr, good_ref_cat, empty);
+  expect_throws("truncated coeff_cat", dummy_tpr, good_ref_cat, trunc);
+
+  // 3. Mismatched (ring, axis, flags) between ref_cat and coeff_cat
+  expect_throws("mismatched ring", dummy_tpr, good_ref_cat, MakeSyntheticKind2Cat(1, 1, 0x11u));
+  expect_throws("mismatched axis", dummy_tpr, good_ref_cat, MakeSyntheticKind2Cat(0, 2, 0x11u));
+  expect_throws("mismatched flags", dummy_tpr, good_ref_cat, MakeSyntheticKind2Cat(0, 1, 0x22u));
+
+  // 4. Open-ring ref_cat refused
+  const std::vector<uint8_t> open_ref = MakeSyntheticKind2Cat(1, 1, 0x11u);
+  expect_throws("open-ring ref_cat", dummy_tpr, open_ref, open_ref);
+
+  std::printf("leisheet_guards: null, empty/truncated ref/coeff, mismatched (ring, axis, flags), open-ring verified\n");
+}
+
+void TestLeiSheetRealVleSkH() {
+  const std::string disc = GetEnvStr("DOA4_SUITCONV_DISC");
+  const std::string game = GetEnvStr("DOA4_SUITCONV_GAME_DIR");
+  if (disc.empty() || game.empty()) {
+    std::printf("leisheet_vle_sk_h: SKIPPED (DOA4_SUITCONV_DISC / DOA4_SUITCONV_GAME_DIR unset)\n");
+    return;
+  }
+  Group("leisheet_vle_sk_h");
+  std::string err;
+  auto set = InputSet::Open(disc, game, CheckedDiscEntries(), CheckedGameEntries(), &err);
+  CKF(set != nullptr, "InputSet::Open failed: %s", err.c_str());
+  if (!set) return;
+
+  const SuitRecipe* sr = nullptr;
+  for (const SuitRecipe& s : Suits()) {
+    if (std::strcmp(s.design, "vle_sk_h") == 0 && s.colour == 0) {
+      sr = &s;
+      break;
+    }
+  }
+  CK(sr != nullptr);
+  if (!sr) return;
+  const GirlRecipe* girl = FindGirl(sr->girl);
+  CK(girl != nullptr);
+  if (!girl) return;
+  const SuitInputs in = ReadSuitInputs(*set, *sr, *girl);
+
+  auto rd_file = [](const std::filesystem::path& p) -> std::optional<std::vector<uint8_t>> {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return std::nullopt;
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  };
+
+  // Convert at Level::kX042 -> exact oracle_042/vle_sk_h_0.{tpr,cat}
+  ConvertFailure f42;
+  const auto r42 = ConvertSuit(*sr, *girl, in, Level::kX042, nullptr, nullptr, &f42);
+  CKF(r42.has_value(), "vle_sk_h c0 kX042 converted (%s: %s)", f42.stage.c_str(), f42.what.c_str());
+
+  // Convert at Level::kX041 -> exact oracle_041/vle_sk_h_0.{tpr,cat}
+  ConvertFailure f41;
+  const auto r41 = ConvertSuit(*sr, *girl, in, Level::kX041, nullptr, nullptr, &f41);
+  CKF(r41.has_value(), "vle_sk_h c0 kX041 converted (%s: %s)", f41.stage.c_str(), f41.what.c_str());
+
+  if (r42) {
+    static constexpr size_t kWant42TprSize = 9297920u;
+    static constexpr size_t kWant42CatSize = 862976u;
+    static constexpr const char* kWant42TprSha1 = "c3bd41d0fa6e5367030e1ef2a113fe8c82d02b89";
+    static constexpr const char* kWant42CatSha1 = "6555eda10a60b1a61c178ea40d80a643d5399e15";
+    const std::string tpr_sha = Sha1(r42->tpr);
+    const std::string cat_sha = Sha1(r42->cat);
+    CKF(r42->tpr.size() == kWant42TprSize && tpr_sha == kWant42TprSha1,
+        "kX042 vle_sk_h_0.tpr: got %zu B (%s), want %zu B (%s)", r42->tpr.size(), tpr_sha.c_str(), kWant42TprSize,
+        kWant42TprSha1);
+    CKF(r42->cat.size() == kWant42CatSize && cat_sha == kWant42CatSha1,
+        "kX042 vle_sk_h_0.cat: got %zu B (%s), want %zu B (%s)", r42->cat.size(), cat_sha.c_str(), kWant42CatSize,
+        kWant42CatSha1);
+    CKF(r42->tpr.size() <= girl->budget_tpr && r42->cat.size() <= girl->budget_cat,
+        "kX042 budgets: (%zu, %zu) <= (0x%llx, 0x%llx)", r42->tpr.size(), r42->cat.size(),
+        static_cast<unsigned long long>(girl->budget_tpr), static_cast<unsigned long long>(girl->budget_cat));
+
+    // Verify MULTI_CLOTH count and entry 0 are zeroed, and kind-2 sheet decodes cleanly
+    const be::Reader crd(r42->cat);
+    const uint32_t mc = crd.U32(0x14);
+    const uint32_t mc_count = crd.U32(static_cast<int64_t>(uint64_t(mc) + 0x18));
+    const uint32_t mc_tab = crd.U32(static_cast<int64_t>(uint64_t(mc) + 0x1C));
+    const uint32_t mc_e0 = crd.U32(static_cast<int64_t>(uint64_t(mc) + uint64_t(mc_tab)));
+    CKF(mc_count == 0u && mc_e0 == 0u, "kX042 MULTI_CLOTH disabled: count=%u entry0=%u", mc_count, mc_e0);
+
+    const sheet::Kind2Sheet dec = sheet::DecodeSheet(r42->cat, 0);
+    size_t total_members = 0;
+    for (const auto& g : dec.offsets) total_members += g.size();
+    CKF(dec.cols == 22 && dec.segs == 6 && dec.shapes.size() == 6 && dec.offsets.size() == 132 &&
+            total_members == 220 && dec.map_words.size() == 1149,
+        "kX042 sheet structure: cols=%u segs=%u shapes=%zu groups=%zu members=%zu map=%zu", dec.cols, dec.segs,
+        dec.shapes.size(), dec.offsets.size(), total_members, dec.map_words.size());
+
+    if (const std::string o42 = GetEnvStr("DOA4_SUITCONV_ORACLE042_DIR"); !o42.empty()) {
+      const auto wt = rd_file(std::filesystem::path(o42) / "vle_sk_h_0.tpr");
+      const auto wc = rd_file(std::filesystem::path(o42) / "vle_sk_h_0.cat");
+      CKF(wt.has_value() && r42->tpr == *wt, "kX042 vle_sk_h_0.tpr byte-exact vs oracle_042 on disk");
+      CKF(wc.has_value() && r42->cat == *wc, "kX042 vle_sk_h_0.cat byte-exact vs oracle_042 on disk");
+    }
+
+    // Verify CopyObjects (reflection/shadow objects) were not modified by TrimUnderBand
+    if (r41) {
+      const std::set<int64_t> copies = sheet::CopyObjects(r41->cat);
+      CKF(!copies.empty(), "CopyObjects non-empty (%zu)", copies.size());
+      const tpr::Xpr x41 = tpr::Xpr::Parse(r41->tpr);
+      const tpr::Xpr x42 = tpr::Xpr::Parse(r42->tpr);
+      const auto g41 = tpr::ParseMdlGeo(x41.res[x41.OfType(tpr::MakeFourcc("USER"))[1]].blob);
+      const auto g42 = tpr::ParseMdlGeo(x42.res[x42.OfType(tpr::MakeFourcc("USER"))[1]].blob);
+      const auto vb41 = x41.OfType(tpr::MakeFourcc("VBUF"));
+      const auto vb42 = x42.OfType(tpr::MakeFourcc("VBUF"));
+      bool copies_untouched = true;
+      for (int64_t cid : copies) {
+        if (cid < 0 || static_cast<size_t>(cid) >= g41.size() || static_cast<size_t>(cid) >= g42.size()) continue;
+        for (size_t dk = 0; dk < g41[static_cast<size_t>(cid)].decls.size(); ++dk) {
+          const auto& d1 = g41[static_cast<size_t>(cid)].decls[dk];
+          const auto& d2 = g42[static_cast<size_t>(cid)].decls[dk];
+          const auto [b1, s1] = tpr::BufSpan(x41.res[vb41[d1.Vb()]].blob);
+          const auto [b2, s2] = tpr::BufSpan(x42.res[vb42[d2.Vb()]].blob);
+          if (s1 != s2 || std::memcmp(x41.data.data() + b1, x42.data.data() + b2, s1) != 0) {
+            copies_untouched = false;
+          }
+        }
+      }
+      CKF(copies_untouched, "kX042 CopyObjects (%zu) vertex buffers untouched by TrimUnderBand", copies.size());
+    }
+    std::printf("leisheet_vle_sk_h kX042: .tpr %zu B (%s), .cat %zu B (%s)\n", r42->tpr.size(), tpr_sha.c_str(),
+                r42->cat.size(), cat_sha.c_str());
+  }
+
+  if (r41) {
+    static constexpr size_t kWant41TprSize = 9297920u;
+    static constexpr size_t kWant41CatSize = 851872u;
+    static constexpr const char* kWant41TprSha1 = "9ececd0979c6a4526e497dbfa19f8111c36879dd";
+    static constexpr const char* kWant41CatSha1 = "9e1f30a0e384236f43d97e9a2f4dc4681376ed68";
+    const std::string tpr_sha = Sha1(r41->tpr);
+    const std::string cat_sha = Sha1(r41->cat);
+    CKF(r41->tpr.size() == kWant41TprSize && tpr_sha == kWant41TprSha1,
+        "kX041 vle_sk_h_0.tpr: got %zu B (%s), want %zu B (%s)", r41->tpr.size(), tpr_sha.c_str(), kWant41TprSize,
+        kWant41TprSha1);
+    CKF(r41->cat.size() == kWant41CatSize && cat_sha == kWant41CatSha1,
+        "kX041 vle_sk_h_0.cat: got %zu B (%s), want %zu B (%s)", r41->cat.size(), cat_sha.c_str(), kWant41CatSize,
+        kWant41CatSha1);
+    if (const std::string o41 = GetEnvStr("DOA4_SUITCONV_ORACLE041_DIR"); !o41.empty()) {
+      const auto wt = rd_file(std::filesystem::path(o41) / "vle_sk_h_0.tpr");
+      const auto wc = rd_file(std::filesystem::path(o41) / "vle_sk_h_0.cat");
+      CKF(wt.has_value() && r41->tpr == *wt, "kX041 vle_sk_h_0.tpr byte-exact vs oracle_041 on disk");
+      CKF(wc.has_value() && r41->cat == *wc, "kX041 vle_sk_h_0.cat byte-exact vs oracle_041 on disk");
+    }
+    std::printf("leisheet_vle_sk_h kX041: .tpr %zu B (%s), .cat %zu B (%s)\n", r41->tpr.size(), tpr_sha.c_str(),
+                r41->cat.size(), cat_sha.c_str());
+  }
+}
+
 }  // namespace
 
 // Runs this file's groups; adds their counts to *checks and *failures.
@@ -4294,7 +4521,9 @@ void RunFixesGroups(int* checks, int* failures) {
                                  std::pair{"s2f_bend_props", &TestS2fBendProps},
                                  std::pair{"s2f_relax_free", &TestS2fRelaxFree},
                                  std::pair{"sarong_helena_guards", &TestSarongHelenaGuards},
-                                 std::pair{"sarong_helena_kokoro", &TestSarongHelenaRealKokoro}}) {
+                                 std::pair{"sarong_helena_kokoro", &TestSarongHelenaRealKokoro},
+                                 std::pair{"leisheet_guards", &TestLeiSheetGuards},
+                                 std::pair{"leisheet_vle_sk_h", &TestLeiSheetRealVleSkH}}) {
     try {
       fn();
     } catch (const std::exception& e) {

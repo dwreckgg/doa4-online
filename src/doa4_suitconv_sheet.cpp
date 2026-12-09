@@ -23,6 +23,7 @@
 
 #include "doa4_suitconv_be.h"
 #include "doa4_suitconv_num.h"
+#include "doa4_suitconv_sort.h"
 #include "doa4_suitconv_tpr.h"
 
 namespace doa4::suitconv::sheet {
@@ -95,6 +96,122 @@ std::vector<std::vector<uint32_t>> MapRuns(std::span<const uint32_t> words) {
   }
   if (!cur.empty()) throw ConvertError("vertex map ends inside a run");
   return runs;
+}
+
+// Exact scalar port of NumPy 2.x (X86_V3 / x86-simd-sort AVX2 4-lane) bitonic argsort for n <= 64.
+// Needed because Nelder-Mead on inactive parameters produces tied Fv simplex vertices, and NumPy 2.x's
+// default np.argsort(Fv) uses x86-simd-sort's 4-lane bitonic sorting network on X86_V3 hosts.
+struct KvPair {
+  double key;
+  size_t idx;
+};
+using Lane4 = std::array<KvPair, 4>;
+
+std::pair<KvPair, KvPair> CoexPair(KvPair a, KvPair b) {
+  return (b.key < a.key) ? std::make_pair(b, a) : std::make_pair(a, b);
+}
+
+void Coex4(const Lane4& a, const Lane4& b, Lane4& lo, Lane4& hi) {
+  for (size_t i = 0; i < 4; ++i) {
+    if (b[i].key < a[i].key) {
+      lo[i] = b[i];
+      hi[i] = a[i];
+    } else {
+      lo[i] = a[i];
+      hi[i] = b[i];
+    }
+  }
+}
+
+Lane4 SortLane4(const Lane4& r) {
+  auto [a0, a1] = CoexPair(r[0], r[1]);
+  auto [a2, a3] = CoexPair(r[2], r[3]);
+  auto [b0, b3] = CoexPair(a0, a3);
+  auto [b1, b2] = CoexPair(a1, a2);
+  auto [c0, c1] = CoexPair(b0, b1);
+  auto [c2, c3] = CoexPair(b2, b3);
+  return Lane4{c0, c1, c2, c3};
+}
+
+Lane4 MergeLane4(const Lane4& r) {
+  auto [a0, a2] = CoexPair(r[0], r[2]);
+  auto [a1, a3] = CoexPair(r[1], r[3]);
+  auto [b0, b1] = CoexPair(a0, a1);
+  auto [b2, b3] = CoexPair(a2, a3);
+  return Lane4{b0, b1, b2, b3};
+}
+
+void BitonicMergeK(Lane4* regs, size_t k) {
+  if (k == 1) {
+    regs[0] = MergeLane4(regs[0]);
+    return;
+  }
+  const size_t h = k / 2;
+  for (size_t i = 0; i < h; ++i) {
+    Lane4 lo{}, hi{};
+    Coex4(regs[i], regs[h + i], lo, hi);
+    regs[i] = lo;
+    regs[h + i] = hi;
+  }
+  BitonicMergeK(regs, h);
+  BitonicMergeK(regs + h, h);
+}
+
+void BitonicSortK(Lane4* regs, size_t k) {
+  if (k == 1) {
+    regs[0] = SortLane4(regs[0]);
+    return;
+  }
+  const size_t h = k / 2;
+  BitonicSortK(regs, h);
+  BitonicSortK(regs + h, h);
+  for (size_t i = 0; i < h; ++i) {
+    const Lane4& rsrc = regs[k - 1 - i];
+    const Lane4 rrev{rsrc[3], rsrc[2], rsrc[1], rsrc[0]};
+    Lane4 lo{}, hi{};
+    Coex4(regs[i], rrev, lo, hi);
+    regs[i] = lo;
+    regs[k - 1 - i] = Lane4{hi[3], hi[2], hi[1], hi[0]};
+  }
+  BitonicMergeK(regs, h);
+  BitonicMergeK(regs + h, h);
+}
+
+void ArgsortSimdBitonic(std::span<const double> v, std::vector<size_t>& out_ord, std::vector<KvPair>& fin,
+                        std::vector<size_t>& nans) {
+  const size_t len = v.size();
+  out_ord.clear();
+  out_ord.reserve(len);
+  if (len > 64u) {
+    const auto ord = num::NpArgsort(v);
+    for (int64_t idx : ord) out_ord.push_back(static_cast<size_t>(idx));
+    return;
+  }
+  fin.clear();
+  nans.clear();
+  for (size_t i = 0; i < len; ++i) {
+    if (std::isnan(v[i])) {
+      nans.push_back(i);
+    } else {
+      fin.push_back(KvPair{v[i], i});
+    }
+  }
+  if (fin.size() <= 1u) {
+    for (const auto& p : fin) out_ord.push_back(p.idx);
+    for (size_t ni : nans) out_ord.push_back(ni);
+    return;
+  }
+  size_t m = 4u;
+  while (m < fin.size()) m *= 2u;
+  const size_t nregs = m / 4u;
+  std::array<Lane4, 16> regs{};
+  const double inf = std::numeric_limits<double>::infinity();
+  for (size_t i = 0; i < m; ++i) {
+    regs[i / 4u][i % 4u] = (i < fin.size()) ? fin[i] : KvPair{inf, static_cast<size_t>(-1)};
+  }
+  BitonicSortK(regs.data(), nregs);
+  for (size_t i = 0; i < fin.size(); ++i) out_ord.push_back(regs[i / 4u][i % 4u].idx);
+  for (size_t ni : nans) out_ord.push_back(ni);
 }
 
 }  // namespace
@@ -963,6 +1080,9 @@ NmResult NelderMead(const std::function<double(std::span<const double>)>& fn, st
   int ev = static_cast<int>(n) + 1;
 
   std::vector<size_t> order(n + 1);
+  std::vector<KvPair> sort_fin;
+  std::vector<size_t> sort_nans;
+  sort_fin.reserve(n + 1);
   std::vector<std::vector<double>> X_sorted(n + 1);
   std::vector<double> F_sorted(n + 1);
   std::vector<double> flat_c(n * n);
@@ -972,19 +1092,11 @@ NmResult NelderMead(const std::function<double(std::span<const double>)>& fn, st
   std::vector<double> xc(n);
 
   for (int iter = 0; iter < max_iters; ++iter) {
-    std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) {
-      const double lv = Fv[lhs];
-      const double rv = Fv[rhs];
-      const bool lnan = std::isnan(lv);
-      const bool rnan = std::isnan(rv);
-      if (lnan != rnan) return rnan;  // finite < NaN (matches np.argsort)
-      if (lnan) return false;
-      return lv < rv;
-    });
+    ArgsortSimdBitonic(Fv, order, sort_fin, sort_nans);
     for (size_t i = 0; i <= n; ++i) {
-      X_sorted[i] = std::move(X[order[i]]);
-      F_sorted[i] = Fv[order[i]];
+      const size_t idx = order[i];
+      X_sorted[i] = std::move(X[idx]);
+      F_sorted[i] = Fv[idx];
     }
     X.swap(X_sorted);
     Fv.swap(F_sorted);

@@ -23,6 +23,7 @@
 #include "doa4_suitconv_hair.h"
 #include "doa4_suitconv_hands.h"
 #include "doa4_suitconv_inputs.h"
+#include "doa4_suitconv_leisheet.h"
 #include "doa4_suitconv_neck.h"
 #include "doa4_suitconv_num.h"
 #include "doa4_suitconv_sarong.h"
@@ -772,6 +773,14 @@ void RunConvert(Job& job) {
       out.cat = std::move(sr_out.cat);
       tr.B("slim_tpr", out.tpr);
       tr.B("slim_cat", out.cat);
+    }
+    if (job.level >= Level::kX042 && fix.retail_sheet_lei) {
+      step("retail_sheet_lei");
+      leisheet::Apply(&out.tpr, &out.cat, Need(in.sheet_ref_tpr, "lei sheet reference .tpr"),
+                      Need(in.sheet_ref_cat, "lei sheet reference .cat"),
+                      Need(in.sheet_coeff_cat, "lei sheet coefficient .cat"));
+      tr.B("retail_sheet_lei_tpr", out.tpr);
+      tr.B("retail_sheet_lei_cat", out.cat);
     }
   }
   job.out = std::move(out);
