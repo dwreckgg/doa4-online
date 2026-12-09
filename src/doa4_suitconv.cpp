@@ -13,6 +13,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "doa4_suitconv_ayanesheet.h"
 #include "doa4_suitconv_bust.h"
 #include "doa4_suitconv_bustcover.h"
 #include "doa4_suitconv_catx.h"
@@ -452,8 +453,9 @@ void RunConvert(Job& job) {
   step("cloth_specs");
   c::Assert(cloth_specs.size() <= 1, "one MULTI_CLOTH per body type in the spike");  // line 1499
 
+  const bool gen_cloth = m1 && (sr.gen_cloth || (job.level >= Level::kX042 && FixFor(sr).retail_sheet_ayane));
   std::optional<gencloth::Spec> gen_spec;  // lines 1500-1504: cloth_gen.prep(a.gen_cloth, ...) when --gen-cloth
-  if (m1 && sr.gen_cloth) {
+  if (gen_cloth) {
     c::Assert(cloth_specs.empty(), "authored and generated cloth on one suit");
     stage("gen_prep");
     gen_spec = gencloth::Prep(sr.design, suit, bo.objects, chan2id);
@@ -574,7 +576,8 @@ void RunConvert(Job& job) {
   }
   if (gen_spec) {  // line 1521: cloth_blob = cloth_gen.build(gen_spec, geos, bind4, strip_tris, report)
     stage("gen_cloth");
-    const bool soft_hem = job.level >= Level::kX041 && FixFor(sr).soft_hem;
+    const bool soft_hem =
+        job.level >= Level::kX041 && (FixFor(sr).soft_hem || (job.level >= Level::kX042 && FixFor(sr).retail_sheet_ayane));
     cloth = gencloth::Build(*gen_spec, enc.geos, bo.bind4, Need(in.gen_donor_cat, "generated cloth donor (DOAX2 werone 283)"),
                             Need(in.gen_bend_cat, "bend limit donor (DOA4 chrthree 91)"), soft_hem);
     if (tr.on()) {
@@ -615,7 +618,8 @@ void RunConvert(Job& job) {
     }
     return *fit_inputs;
   };
-  const bool skirt_k1 = job.level >= Level::kX041 && FixFor(sr).skirt_k1;
+  const bool skirt_k1 =
+      job.level >= Level::kX041 && (FixFor(sr).skirt_k1 || (job.level >= Level::kX042 && FixFor(sr).retail_sheet_ayane));
   if (skirt_k1 && cloth && !cloth->empty()) {  // X041 Task 4, rule K1 (before start-outside; untraced at kM1/kX040)
     const ClothFitInputs& fi = ensure_fit_inputs();
     step("skirt_k1");
@@ -781,6 +785,12 @@ void RunConvert(Job& job) {
                       Need(in.sheet_coeff_cat, "lei sheet coefficient .cat"));
       tr.B("retail_sheet_lei_tpr", out.tpr);
       tr.B("retail_sheet_lei_cat", out.cat);
+    }
+    if (job.level >= Level::kX042 && fix.retail_sheet_ayane) {
+      step("retail_sheet_ayane");
+      ayanesheet::Apply(out.tpr, &out.cat, Need(in.sheet_ref_tpr, "ayane sheet reference .tpr"),
+                        Need(in.sheet_ref_cat, "ayane sheet reference .cat"));
+      tr.B("retail_sheet_ayane_cat", out.cat);
     }
   }
   job.out = std::move(out);

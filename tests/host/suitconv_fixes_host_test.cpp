@@ -23,6 +23,7 @@
 #include "../../src/doa4_gamefiles.h"
 #include "../../src/doa4_suits_picks.h"
 #include "../../src/doa4_suitconv.h"
+#include "../../src/doa4_suitconv_ayanesheet.h"
 #include "../../src/doa4_suitconv_bustcover.h"
 #include "../../src/doa4_suitconv_catx.h"
 #include "../../src/doa4_suitconv_chains.h"
@@ -4464,6 +4465,334 @@ void TestLeiSheetRealVleSkH() {
   }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// X042 Task 5: Ayane COS. 9 (vay_sk_d c0, as1_v2) retail kind-2 sheet with bind-derived 8 mm back hip clearance.
+
+std::vector<uint8_t> MakeSyntheticG1Cat(uint32_t grid_write_obj) {
+  // Minimal .cat with header +0x14 pointing to a MULTI_CLOTH chunk containing 1 CLOTH_DATA with 1 node, 0 faces,
+  // and a GRID_WRITE targeting `grid_write_obj`.
+  be::Writer w;
+  w.Zeros(0x14);
+  w.U32(0x20);  // +0x14: MULTI_CLOTH offset
+  w.Zeros(8);   // pad to 0x20
+
+  // 0x20: MULTI_CLOTH (0x30 bytes header + table)
+  static constexpr uint8_t kMc[16] = {'M', 'U', 'L', 'T', 'I', '_', 'C', 'L', 'O', 'T', 'H', 0, 0, 0, 0, 0};
+  w.Bytes(kMc);
+  w.U32(0);     // +0x10
+  w.U32(0);     // +0x14
+  w.U32(1);     // +0x18: count = 1
+  w.U32(0x20);  // +0x1C: table_rel = 0x20 -> file 0x40
+  w.U32(0x30);  // +0x20 (file 0x40): entry 0 rel = 0x30 -> file 0x50
+  w.Zeros(0x0C);
+
+  // 0x50: CLOTH_DATA (0x40 bytes header)
+  static constexpr uint8_t kCd[16] = {'C', 'L', 'O', 'T', 'H', '_', 'D', 'A', 'T', 'A', 0, 0, 0, 0, 0, 0};
+  w.Bytes(kCd);
+  w.Zeros(0x14);  // +0x10..+0x23
+  w.U32(0x40);    // +0x24: GRID_DATA rel = 0x40 -> file 0x90
+  w.Zeros(0x08);  // +0x28..+0x2F
+  w.U32(0xB0);    // +0x30: GRID_WRITE rel = 0xB0 -> file 0x100
+  w.Zeros(0x0C);  // +0x34..+0x3F
+
+  // 0x90: GRID_DATA (0x40 header + 1 node x 48 bytes = 0x70 bytes -> ends at 0x100)
+  w.Zeros(0x20);
+  w.U32(0x40);  // +0x20: node offset = 0x40
+  w.U32(1);     // +0x24: nn = 1
+  w.U32(0x70);  // +0x28: face offset = 0x70
+  w.U32(0);     // +0x2C: fc = 0
+  w.Zeros(0x10);
+  w.Zeros(48);  // 1 node
+
+  // 0x100: GRID_WRITE (0x20 header + stop word)
+  w.Zeros(0x18);
+  w.U32(grid_write_obj);  // +0x18: obj_id
+  w.U32(0x20);            // +0x1C: writes rel = 0x20
+  w.U32(0xFFFFFFFFu);     // stop word
+  return w.Take();
+}
+
+void TestAyaneSheetGuards() {
+  Group("ayanesheet_guards");
+  const num::FpEnvGuard fp;
+
+  auto make_aya_ref_cat = [](uint8_t ring, uint8_t axis, uint32_t flags, bool with_shapes) {
+    sheet::Kind2Sheet s;
+    s.ring = ring;
+    s.axis = axis;
+    s.bone = 2;
+    s.obj = 3;
+    s.cols = 2;
+    s.segs = 2;
+    s.flags = flags;
+    s.coeff = {0.04, 0.01, 0.0, 0.5, 0.1, 0.1, 0.9, 0.5, 0.0, 0.0};
+    s.lateral = {0.05, 0.06};
+    s.segment = {0.04, 0.04};
+    s.angle = {-1, -1};
+    s.anchor = {{0.0, 0.1, 0.1}, {0.0, 0.1, -0.1}};
+    s.map_words = {0x01000000u, 0x0100003Cu, 0x01000078u, 0x010000B4u};
+    if (with_shapes) {
+      s.shapes = {
+          sheet::Shape{2, 4, {0.0, 0.0, 0.0, 0.1, 0.1, 0.1}},
+          sheet::Shape{0, 4, {0.0, 0.0, 0.0, 0.1, 0.1, 0.1}},
+          sheet::Shape{0x82, 7, {0.0, 0.0, 0.08, 0.06, -0.02, 0.30}},
+          sheet::Shape{0x86, 7, {0.0, 0.0, 0.08, 0.06, -0.02, 0.30}},
+      };
+    }
+    const core::Bytes rec = sheet::EncodeSheet(s, 0x10);
+    be::Writer w;
+    w.Zeros(8);
+    w.U32(0x20);
+    w.Zeros(0x14);
+    w.U8(2);
+    w.U8(0);
+    w.U8(0);
+    w.U8(0);
+    w.U32(0x10);
+    w.U8(0xFF);
+    w.Zeros(7);
+    w.Bytes(rec);
+    const size_t pad = (16u - (w.size() % 16u)) % 16u;
+    w.Zeros(pad);
+    return w.Take();
+  };
+
+  const std::vector<uint8_t> good_ref_cat = make_aya_ref_cat(/*ring=*/0, /*axis=*/1, /*flags=*/0x11u, true);
+  const std::vector<uint8_t> dummy_tpr(64, 0);
+
+  auto expect_throws = [&](const char* label, std::vector<uint8_t> cat, std::span<const uint8_t> ref_tpr,
+                           std::span<const uint8_t> ref_cat, const char* must_contain = nullptr) {
+    const std::vector<uint8_t> cat_orig = cat;
+    bool threw = false;
+    std::string msg;
+    try {
+      ayanesheet::Apply(dummy_tpr, &cat, ref_tpr, ref_cat);
+    } catch (const ConvertError& e) {
+      threw = true;
+      msg = e.what();
+    }
+    CKF(threw, "%s: expected ConvertError", label);
+    CKF(cat == cat_orig, "%s: cat unchanged on error (%s)", label, msg.c_str());
+    if (must_contain && threw) {
+      CKF(msg.find(must_contain) != std::string::npos, "%s: error '%s' missing '%s'", label, msg.c_str(), must_contain);
+    }
+  };
+
+  // 1. Null cat_bytes throws ConvertError
+  {
+    bool threw = false;
+    try {
+      ayanesheet::Apply(dummy_tpr, nullptr, dummy_tpr, good_ref_cat);
+    } catch (const ConvertError&) {
+      threw = true;
+    }
+    CK(threw);
+  }
+
+  // 2. Empty / truncated / open-ring / bad-axis / missing-shapes ref_cat
+  const std::vector<uint8_t> empty;
+  const std::vector<uint8_t> trunc(16, 0);
+  expect_throws("empty ref_cat", std::vector<uint8_t>(64, 0xCD), dummy_tpr, empty);
+  expect_throws("truncated ref_cat", std::vector<uint8_t>(64, 0xCD), dummy_tpr, trunc);
+  expect_throws("open-ring ref_cat", std::vector<uint8_t>(64, 0xCD), dummy_tpr,
+                make_aya_ref_cat(/*ring=*/1, /*axis=*/1, /*flags=*/0x11u, true));
+  expect_throws("bad-axis ref_cat", std::vector<uint8_t>(64, 0xCD), dummy_tpr,
+                make_aya_ref_cat(/*ring=*/0, /*axis=*/3, /*flags=*/0x11u, true));
+  expect_throws("missing-shapes ref_cat", std::vector<uint8_t>(64, 0xCD), dummy_tpr,
+                make_aya_ref_cat(/*ring=*/0, /*axis=*/1, /*flags=*/0x11u, false));
+
+  // 3. Missing MULTI_CLOTH in cat_bytes
+  expect_throws("missing MULTI_CLOTH", std::vector<uint8_t>(128, 0), dummy_tpr, good_ref_cat, "MULTI_CLOTH");
+
+  // 4. Wrong GRID_WRITE object ID (!= 3)
+  expect_throws("wrong GRID_WRITE obj_id (7 != 3)", MakeSyntheticG1Cat(7), dummy_tpr, good_ref_cat, "GRID_WRITE");
+
+  std::printf("ayanesheet_guards: null, empty/truncated/open/bad-axis/no-shapes ref_cat, missing MULTI_CLOTH, wrong GRID_WRITE obj verified\n");
+}
+
+void TestAyaneSheetRealVaySkD() {
+  const std::string disc = GetEnvStr("DOA4_SUITCONV_DISC");
+  const std::string game = GetEnvStr("DOA4_SUITCONV_GAME_DIR");
+  if (disc.empty() || game.empty()) {
+    std::printf("ayanesheet_vay_sk_d: SKIPPED (DOA4_SUITCONV_DISC / DOA4_SUITCONV_GAME_DIR unset)\n");
+    return;
+  }
+  Group("ayanesheet_vay_sk_d");
+  std::string err;
+  auto set = InputSet::Open(disc, game, CheckedDiscEntries(), CheckedGameEntries(), &err);
+  CKF(set != nullptr, "InputSet::Open failed: %s", err.c_str());
+  if (!set) return;
+
+  const SuitRecipe* sr = nullptr;
+  for (const SuitRecipe& s : Suits()) {
+    if (std::strcmp(s.design, "vay_sk_d") == 0 && s.colour == 0) {
+      sr = &s;
+      break;
+    }
+  }
+  CK(sr != nullptr);
+  if (!sr) return;
+  const GirlRecipe* girl = FindGirl(sr->girl);
+  CK(girl != nullptr);
+  if (!girl) return;
+  const SuitInputs in = ReadSuitInputs(*set, *sr, *girl);
+
+  auto rd_file = [](const std::filesystem::path& p) -> std::optional<std::vector<uint8_t>> {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return std::nullopt;
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  };
+
+  // Convert at Level::kX042 -> exact oracle_042/vay_sk_d_0.{tpr,cat}
+  ConvertFailure f42;
+  const auto r42 = ConvertSuit(*sr, *girl, in, Level::kX042, nullptr, nullptr, &f42);
+  CKF(r42.has_value(), "vay_sk_d c0 kX042 converted (%s: %s)", f42.stage.c_str(), f42.what.c_str());
+
+  // Convert at Level::kX041 -> exact oracle_041/vay_sk_d_0.{tpr,cat}
+  ConvertFailure f41;
+  const auto r41 = ConvertSuit(*sr, *girl, in, Level::kX041, nullptr, nullptr, &f41);
+  CKF(r41.has_value(), "vay_sk_d c0 kX041 converted (%s: %s)", f41.stage.c_str(), f41.what.c_str());
+
+  if (r42) {
+    static constexpr size_t kWant42TprSize = 8638464u;
+    static constexpr size_t kWant42CatSize = 942544u;
+    static constexpr const char* kWant42TprSha1 = "2528c8db652ec7858d66f84b60068b7aee8d17e9";
+    static constexpr const char* kWant42CatSha1 = "1d1030bcef535439919551c1ce9a04484f294e73";
+    const std::string tpr_sha = Sha1(r42->tpr);
+    const std::string cat_sha = Sha1(r42->cat);
+    CKF(r42->tpr.size() == kWant42TprSize && tpr_sha == kWant42TprSha1,
+        "kX042 vay_sk_d_0.tpr: got %zu B (%s), want %zu B (%s)", r42->tpr.size(), tpr_sha.c_str(), kWant42TprSize,
+        kWant42TprSha1);
+    CKF(r42->cat.size() == kWant42CatSize && cat_sha == kWant42CatSha1,
+        "kX042 vay_sk_d_0.cat: got %zu B (%s), want %zu B (%s)", r42->cat.size(), cat_sha.c_str(), kWant42CatSize,
+        kWant42CatSha1);
+    CKF(r42->tpr.size() <= girl->budget_tpr && r42->cat.size() <= girl->budget_cat,
+        "kX042 budgets: (%zu, %zu) <= (0x%llx, 0x%llx)", r42->tpr.size(), r42->cat.size(),
+        static_cast<unsigned long long>(girl->budget_tpr), static_cast<unsigned long long>(girl->budget_cat));
+
+    // Verify MULTI_CLOTH count and entry 0 are zeroed
+    const be::Reader crd(r42->cat);
+    const uint32_t mc = crd.U32(0x14);
+    const uint32_t mc_count = crd.U32(static_cast<int64_t>(uint64_t(mc) + 0x18));
+    const uint32_t mc_tab = crd.U32(static_cast<int64_t>(uint64_t(mc) + 0x1C));
+    const uint32_t mc_e0 = crd.U32(static_cast<int64_t>(uint64_t(mc) + uint64_t(mc_tab)));
+    CKF(mc_count == 0u && mc_e0 == 0u, "kX042 MULTI_CLOTH disabled: count=%u entry0=%u", mc_count, mc_e0);
+
+    // Verify decoded sheet structure
+    const sheet::Kind2Sheet dec = sheet::DecodeSheet(r42->cat, 0);
+    size_t total_members = 0;
+    for (const auto& g : dec.offsets) total_members += g.size();
+    CKF(dec.cols == 18 && dec.segs == 7 && dec.shapes.size() == 5 && dec.offsets.size() == 126 &&
+            total_members == 114 && dec.map_words.size() == 563,
+        "kX042 sheet structure: cols=%u segs=%u shapes=%zu groups=%zu members=%zu map=%zu", dec.cols, dec.segs,
+        dec.shapes.size(), dec.offsets.size(), total_members, dec.map_words.size());
+
+    // Geometric verification of decoded float32 sheet: Q3(y < -10mm) <= -8.0 mm, emin >= +1.0 mm, front <= 0
+    if (dec.shapes.size() == 5) {
+      const num::FpEnvGuard fp;
+      const auto cat_sp = std::make_shared<const core::Bytes>(r42->cat.begin(), r42->cat.end());
+      const core::Model m = core::LoadModel("vay_out", r42->tpr, cat_sp);
+      const auto cm = core::ChannelMapOf(m);
+      const sheet::Vec3 H = m.joint.At(cm.out.At(0x9002));
+      const auto frames = sheet::SheetFrames(m, 2, false);
+
+      // Q3 = obj 3 decl 2 mesh 3 vertices with y < -0.010
+      const auto P32 = sheet::DeclPositions(m, 3, 2, H);
+      const auto& g3 = m.geo[3];
+      const auto& dc2 = g3.decls[2];
+      const auto [ib_base, ib_sz] = tpr::BufSpan(m.ibs[dc2.head[2]]);
+      (void)ib_sz;
+      const auto mw = tpr::MeshWords(g3.meshes[3]);
+      const be::Reader drd(m.x.data);
+      const auto raw_idx = drd.U16s(static_cast<int64_t>(ib_base) + 2ll * static_cast<int64_t>(mw[4]), mw[5]);
+      std::set<uint16_t> q3_vs;
+      for (uint16_t v : raw_idx) {
+        if (v != 0xFFFFu && v < dc2.head[5]) q3_vs.insert(v);
+      }
+      double q3_max = -std::numeric_limits<double>::infinity();
+      size_t q3_cnt = 0;
+      for (uint16_t v : q3_vs) {
+        if (P32[v][1] < -0.010) {
+          const double sd = sheet::PointStandoff(dec.shapes, frames, P32[v]);
+          if (sd > q3_max) q3_max = sd;
+          ++q3_cnt;
+        }
+      }
+      CKF(q3_cnt > 0 && q3_max <= -0.008, "kX042 Q3(y < -10mm) max standoff %.4f mm <= -8.0 mm (%zu verts)",
+          q3_max * 1000.0, q3_cnt);
+
+      // Simulated bind skirt emin >= +1.0 mm and front <= 0
+      const auto bind = sheet::SheetBindPoints(m, dec);
+      std::vector<std::vector<sheet::Vec3>> bind_rows(bind.begin() + 1, bind.begin() + 7);
+      const auto e_bind = sheet::EdgePoints(bind_rows, bind[0]);
+      double emin = std::numeric_limits<double>::infinity();
+      const std::span<const sheet::Shape> s4(&dec.shapes[4], 1);
+      for (const auto& p : e_bind) emin = (std::min)(emin, sheet::PointStandoff(s4, frames, p));
+      for (size_t r = 0; r < 7; ++r) {
+        for (const auto& p : bind[r]) emin = (std::min)(emin, sheet::PointStandoff(s4, frames, p));
+      }
+      CKF(emin >= 0.0010, "kX042 shape[4] bind emin %.4f mm >= +1.0 mm", emin * 1000.0);
+
+      constexpr double kPi = 3.141592653589793;
+      const auto th_all = num::NpLinspace(0.0, kPi, 25);
+      const auto ph_all = num::NpLinspace(-kPi, kPi, 49);
+      std::vector<sheet::Vec3> U;
+      for (size_t ai = 1; ai + 1 < th_all.size(); ++ai) {
+        const double sa = num::Sin(th_all[ai]), ca = num::Cos(th_all[ai]);
+        for (size_t bi = 0; bi + 1 < ph_all.size(); ++bi) {
+          U.push_back({sa * num::Cos(ph_all[bi]), ca, sa * num::Sin(ph_all[bi])});
+        }
+      }
+      U.push_back({0.0, 1.0, 0.0});
+      U.push_back({0.0, -1.0, 0.0});
+      double front = -std::numeric_limits<double>::infinity();
+      const std::span<const sheet::Shape> four(dec.shapes.data(), 4);
+      for (const auto& u : U) {
+        const sheet::Vec3 surf{dec.shapes[4].params[0] + u[0] * dec.shapes[4].params[3],
+                               dec.shapes[4].params[1] + u[1] * dec.shapes[4].params[4],
+                               dec.shapes[4].params[2] + u[2] * dec.shapes[4].params[5]};
+        const int sec = sheet::SectorIndex(num::NpDegrees(num::Atan2(surf[0], surf[2])));
+        if (sec == 0 || sec == 1 || sec == 7) {
+          front = (std::max)(front, sheet::PointStandoff(four, frames, surf));
+        }
+      }
+      CKF(front <= 0.0, "kX042 shape[4] front reach %.4f mm <= 0.0 mm", front * 1000.0);
+    }
+
+    if (const std::string o42 = GetEnvStr("DOA4_SUITCONV_ORACLE042_DIR"); !o42.empty()) {
+      const auto wt = rd_file(std::filesystem::path(o42) / "vay_sk_d_0.tpr");
+      const auto wc = rd_file(std::filesystem::path(o42) / "vay_sk_d_0.cat");
+      CKF(wt.has_value() && r42->tpr == *wt, "kX042 vay_sk_d_0.tpr byte-exact vs oracle_042 on disk");
+      CKF(wc.has_value() && r42->cat == *wc, "kX042 vay_sk_d_0.cat byte-exact vs oracle_042 on disk");
+    }
+    std::printf("ayanesheet_vay_sk_d kX042: .tpr %zu B (%s), .cat %zu B (%s)\n", r42->tpr.size(), tpr_sha.c_str(),
+                r42->cat.size(), cat_sha.c_str());
+  }
+
+  if (r41) {
+    static constexpr size_t kWant41TprSize = 8491008u;
+    static constexpr size_t kWant41CatSize = 853696u;
+    static constexpr const char* kWant41TprSha1 = "5eb212fb2caf3f5586050dabb3294f75df188e12";
+    static constexpr const char* kWant41CatSha1 = "001c3ab0f4ca0f0f94dee9b0797343ddea46d0f2";
+    const std::string tpr_sha = Sha1(r41->tpr);
+    const std::string cat_sha = Sha1(r41->cat);
+    CKF(r41->tpr.size() == kWant41TprSize && tpr_sha == kWant41TprSha1,
+        "kX041 vay_sk_d_0.tpr: got %zu B (%s), want %zu B (%s)", r41->tpr.size(), tpr_sha.c_str(), kWant41TprSize,
+        kWant41TprSha1);
+    CKF(r41->cat.size() == kWant41CatSize && cat_sha == kWant41CatSha1,
+        "kX041 vay_sk_d_0.cat: got %zu B (%s), want %zu B (%s)", r41->cat.size(), cat_sha.c_str(), kWant41CatSize,
+        kWant41CatSha1);
+    if (const std::string o41 = GetEnvStr("DOA4_SUITCONV_ORACLE041_DIR"); !o41.empty()) {
+      const auto wt = rd_file(std::filesystem::path(o41) / "vay_sk_d_0.tpr");
+      const auto wc = rd_file(std::filesystem::path(o41) / "vay_sk_d_0.cat");
+      CKF(wt.has_value() && r41->tpr == *wt, "kX041 vay_sk_d_0.tpr byte-exact vs oracle_041 on disk");
+      CKF(wc.has_value() && r41->cat == *wc, "kX041 vay_sk_d_0.cat byte-exact vs oracle_041 on disk");
+    }
+    std::printf("ayanesheet_vay_sk_d kX041: .tpr %zu B (%s), .cat %zu B (%s)\n", r41->tpr.size(), tpr_sha.c_str(),
+                r41->cat.size(), cat_sha.c_str());
+  }
+}
+
 }  // namespace
 
 // Runs this file's groups; adds their counts to *checks and *failures.
@@ -4523,7 +4852,9 @@ void RunFixesGroups(int* checks, int* failures) {
                                  std::pair{"sarong_helena_guards", &TestSarongHelenaGuards},
                                  std::pair{"sarong_helena_kokoro", &TestSarongHelenaRealKokoro},
                                  std::pair{"leisheet_guards", &TestLeiSheetGuards},
-                                 std::pair{"leisheet_vle_sk_h", &TestLeiSheetRealVleSkH}}) {
+                                 std::pair{"leisheet_vle_sk_h", &TestLeiSheetRealVleSkH},
+                                 std::pair{"ayanesheet_guards", &TestAyaneSheetGuards},
+                                 std::pair{"ayanesheet_vay_sk_d", &TestAyaneSheetRealVaySkD}}) {
     try {
       fn();
     } catch (const std::exception& e) {
