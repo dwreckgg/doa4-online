@@ -1550,7 +1550,11 @@ std::vector<double> NpInterpPeriodic360(std::span<const double> x, std::span<con
   for (size_t i = 0; i < n; ++i) xpm[i] = PyFloorMod(xp[i], kPeriod);
   std::vector<size_t> order(n);
   for (size_t i = 0; i < n; ++i) order[i] = i;
-  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return xpm[a] < xpm[b]; });
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    if (std::isnan(xpm[a])) return false;
+    if (std::isnan(xpm[b])) return true;
+    return xpm[a] < xpm[b];
+  });
   std::vector<double> xps(n + 2), fps(n + 2);
   for (size_t i = 0; i < n; ++i) {
     xps[i + 1] = xpm[order[i]];
