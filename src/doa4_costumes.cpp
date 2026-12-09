@@ -446,6 +446,46 @@ std::string KeyOf(const Extra& e) { return e.key.empty() ? e.label : e.key; }
 
 uint32_t VariantsOf(const Extra& e) { return e.records.empty() ? 1u : uint32_t(e.records.size()); }
 
+std::vector<Extra> GroupSuitsAsExtras(const std::vector<suits::Suit>& suits) {
+  struct Group {
+    uint8_t character = 0;
+    std::string design;
+    std::vector<const suits::Suit*> members;
+  };
+  std::vector<Group> groups;
+  std::map<std::pair<uint8_t, std::string>, size_t> group_index;
+  for (const suits::Suit& s : suits) {
+    const auto gk = std::make_pair(s.character, s.design);
+    auto it = group_index.find(gk);
+    if (it == group_index.end()) {
+      it = group_index.emplace(gk, groups.size()).first;
+      groups.push_back(Group{s.character, s.design, {}});
+    }
+    groups[it->second].members.push_back(&s);
+  }
+  std::vector<Extra> out;
+  out.reserve(groups.size());
+  for (Group& g : groups) {
+    std::stable_sort(g.members.begin(), g.members.end(),
+                     [](const suits::Suit* a, const suits::Suit* b) { return a->colour < b->colour; });
+    Extra e;
+    e.character = g.character;
+    e.replaces = -1;
+    e.label = g.design;
+    e.key = "doax2_suits/c" + std::to_string(g.character) + "/" + g.design;
+    e.records.reserve(g.members.size());
+    for (const suits::Suit* s : g.members) {
+      e.records.push_back(ExtraRecord{s->body_tpr, s->body_cat, s->part_tpr, s->part_cat});
+    }
+    e.body_tpr = e.records[0].body_tpr;
+    e.body_cat = e.records[0].body_cat;
+    e.part_tpr = e.records[0].part_tpr;
+    e.part_cat = e.records[0].part_cat;
+    out.push_back(std::move(e));
+  }
+  return out;
+}
+
 const std::string* RefusedLabel(const ApplyResult& r, const std::vector<Extra>& rows, const std::string& label) {
   for (const Extra& e : rows) {
     if (e.label != label) continue;

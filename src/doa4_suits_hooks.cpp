@@ -323,13 +323,17 @@ const doa4::rpo::gate::RetailMax& RetailMaxOrNone() {
   return m ? *m : kNone;
 }
 
-// The windowed list (Task 13): switched on once in a lobby / DOA ONLINE process before guest code runs.
+// The windowed list (Task 13): switched on once before guest code runs; `g_random_slot` gates the appended RANDOM row
+// independently so Direct-IP match/record/replay processes can use the 13-row window + second-list colour picker while
+// keeping RANDOM off even when np::Online() is false.
 std::atomic<bool> g_select_window{false};
+std::atomic<bool> g_random_slot{false};
 
-// Per-character RANDOM costume slot: enabled whenever the 13-row select window drawer is installed (every normal
-// offline launch and DOA ONLINE process) and not in a legacy 0.3.8 direct-netplay match process.
+// Per-character RANDOM costume slot: enabled only when the 13-row select window was installed with random_slot == true
+// and not in a legacy direct-netplay online session.
 bool RandomCostumeSlotEnabled() {
-  return !doa4::np::Online() && g_select_window.load(std::memory_order_acquire);
+  return !doa4::np::Online() && g_select_window.load(std::memory_order_acquire) &&
+         g_random_slot.load(std::memory_order_acquire);
 }
 
 void AppendRandomRowToCountRow(std::span<uint8_t> row) {
@@ -789,13 +793,16 @@ void doa4::suits::InstallLabelTable(uint32_t table, uint32_t records) {
 
 uint32_t doa4::suits::InstalledLabelTable() { return g_label_table.load(std::memory_order_acquire); }
 
-void doa4::suits::InstallSelectWindow(const doa4::labels::DigitInk* ink) {
+void doa4::suits::InstallSelectWindow(const doa4::labels::DigitInk* ink, bool random_slot) {
   if (ink) {
     g_window_ink_storage = *ink;
     g_window_ink.store(&g_window_ink_storage, std::memory_order_release);
   }
+  g_random_slot.store(random_slot, std::memory_order_release);
   g_select_window.store(true, std::memory_order_release);
 }
+
+bool doa4::suits::SelectWindowRandomSlot() { return RandomCostumeSlotEnabled(); }
 
 doa4::select_window::Mode doa4::suits::WindowMode(uint32_t pointer_word) {
   const uint32_t table = g_label_table.load(std::memory_order_acquire);
@@ -1021,9 +1028,17 @@ REX_HOOK_RAW(sub_82523638) {
   // lr == 0x82525914 (recomp.19.cpp:36750): Mode 3 main select RANDOM -> include local room catalog costumes.
   // lr == 0x825238A0 (recomp.19.cpp:32043): sub_825237A8 missing-fighter stand-in -> retail-only FixedRandomPick.
   gate::FixedPick pick{};
+  uint8_t variant = 0;
   if (uint32_t(lr) == 0x82525914u) {
     const auto local_cat = LocalCatalogCopy();
     pick = gate::RoomRandomPick(*fixed.select, *fixed.max, local_cat ? &*local_cat : nullptr, draw);
+    const doa4::GuestBytes guest{[base](uint32_t a) { return base[a]; }, {}};
+    std::optional<doa4::random_costume_slot::PartsPolicy> policy;
+    if (const std::optional<int> first_model =
+            doa4::doa2u_select::Variant0Model(guest, int(pick.character), int(pick.costume))) {
+      policy = doa4::random_costume_slot::LocalPolicyOf(int(pick.character), *first_model);
+    }
+    variant = doa4::random_costume_slot::RollRandomCharacterVariant(policy, draw);
   } else {
     pick = gate::FixedRandomPick(*fixed.select, *fixed.max, draw);
   }
@@ -1031,7 +1046,7 @@ REX_HOOK_RAW(sub_82523638) {
   rex::memory::store_and_swap<uint32_t>(base + costume_at, pick.costume);
   ctx.r3.u64 = pick.character;
   ctx.r4.u64 = pick.costume & 0xFF;
-  ctx.r5.u64 = 0;
+  ctx.r5.u64 = variant;
   sub_82526B78(ctx, base);
   ctx.lr = lr;
   rex::memory::store_and_swap<uint32_t>(base + model_at, ctx.r3.u32);
@@ -1403,7 +1418,17 @@ REX_HOOK_RAW(sub_8253A590) {
     costume = (costume + 1u) % count;
   }
   rex::memory::store_and_swap<uint32_t>(base + picker + qp::kCostumeOffset, costume);
-  rex::memory::store_and_swap<uint32_t>(base + picker + qp::kVariantOffset, 0u);
+  uint8_t variant = 0;
+  {
+    const doa4::GuestBytes guest{[base](uint32_t a) { return base[a]; }, {}};
+    std::optional<doa4::random_costume_slot::PartsPolicy> policy;
+    if (const std::optional<int> first_model =
+            doa4::doa2u_select::Variant0Model(guest, int(pick.character), int(costume))) {
+      policy = doa4::random_costume_slot::LocalPolicyOf(int(pick.character), *first_model);
+    }
+    variant = doa4::random_costume_slot::RollRandomCharacterVariant(policy, gate::HostDraw31);
+  }
+  rex::memory::store_and_swap<uint32_t>(base + picker + qp::kVariantOffset, uint32_t(variant));
   base[picker + qp::kRandomFlagOffset] = 1u;
 }
 
@@ -2311,7 +2336,18 @@ REX_HOOK_RAW(sub_82526B78) {
   const uint8_t character = uint8_t(ctx.r3.u32 & 0xFFu);
   // sub_82523120 loads costume (r4) and variant (r5) via extsb (recomp.19.cpp:31075, 31083): mask to 8 bits so
   // costumes 128..254 are never sign-extended past 255 and OOB 0xFF stays cleanly identifiable.
-  const uint32_t costume = ctx.r4.u32 & 0xFFu, variant = ctx.r5.u32 & 0xFFu;
+  const uint32_t costume = ctx.r4.u32 & 0xFFu;
+  uint32_t variant = ctx.r5.u32 & 0xFFu;
+  const auto roll_rng = [&]() -> uint32_t {
+    if (gate::RetailOnly()) return gate::HostDraw31();
+    const PPCContext saved = ctx;
+    const unsigned csr = _mm_getcsr();
+    sub_824061A0(ctx, base);
+    const uint32_t v = ctx.r3.u32 & 0x7FFFFFFFu;
+    ctx = saved;
+    _mm_setcsr(csr);
+    return v;
+  };
   int slot = -1;
   int wire_slot = -1;
   bool is_remote = false;
@@ -2338,10 +2374,23 @@ REX_HOOK_RAW(sub_82526B78) {
       if (owner.known && !owner.is_local) {
         is_remote = true;
         const auto local_idx = doa4::rpo::live::LocalCatalogIndex();
+        const std::optional<cat::Catalog> peer_cat =
+            owner.peer_number ? doa4::rpo::live::MemberCatalogCopy(owner.peer_number) : std::nullopt;
+        if (rcs::IsRandomCharacterLookupSite(lr) && character < doa4::costumes::kCharCount && costume < 255u) {
+          std::optional<rcs::PartsPolicy> policy;
+          if (peer_cat) {
+            if (const cat::CatalogEntry* entry = cat::FindByCostume(*peer_cat, character, uint8_t(costume))) {
+              if (entry->rows > 1 || entry->underwear > 1) {
+                policy = rcs::PolicyFromRemoteCatalogEntry(character, entry->underwear, entry->rows, entry->default_row);
+              }
+            }
+          }
+          const uint8_t rolled_var = rcs::RollRandomCharacterVariant(policy, roll_rng);
+          variant = rolled_var;
+          ctx.r5.u64 = rolled_var;
+        }
         if (local_idx && costume < 255u) {
           const uint8_t safe_variant = variant < 255u ? uint8_t(variant) : uint8_t(0);
-          const std::optional<cat::Catalog> peer_cat =
-              owner.peer_number ? doa4::rpo::live::MemberCatalogCopy(owner.peer_number) : std::nullopt;
           const std::optional<cat::ResolvedPick> resolved = cat::ResolveRemoteCostume(
               *local_idx, peer_cat ? &*peer_cat : nullptr, character, uint8_t(costume), safe_variant);
           if (resolved) {
@@ -2359,6 +2408,16 @@ REX_HOOK_RAW(sub_82526B78) {
         }
       }
     }
+  }
+  if (!is_remote && rcs::IsRandomCharacterLookupSite(lr) && character < doa4::costumes::kCharCount && costume < 255u) {
+    const doa4::GuestBytes guest{[base](uint32_t a) { return base[a]; }, {}};
+    std::optional<rcs::PartsPolicy> policy;
+    if (const std::optional<int> first_model = sel::Variant0Model(guest, int(character), int(costume))) {
+      policy = rcs::LocalPolicyOf(int(character), *first_model);
+    }
+    const uint8_t rolled_var = rcs::RollRandomCharacterVariant(policy, roll_rng);
+    variant = rolled_var;
+    ctx.r5.u64 = rolled_var;
   }
   if (lr == 0x825231DCu) {
     ctx.r4.u64 = costume;

@@ -56,8 +56,8 @@
 #include "doa4_doa2u_select.h"
 #include "doa4_guest.h"
 #include "doa4_select_window.h"
+#include "doa4_suits_hooks.h"
 #include "doa4_suits_labels.h"
-#include "net/np_session.h"
 #include "generated/default/dead_or_alive_4_funcs.h"
 
 namespace {
@@ -125,7 +125,7 @@ uint32_t Begin(PPCContext& __restrict ctx, uint8_t* base, Window& window) {
   window.first = view.first;
   window.end = view.end;
   window.count = count;
-  window.random_slot = !doa4::np::Online();
+  window.random_slot = doa4::suits::SelectWindowRandomSlot();
   window.list = view.row_is_list;
   window.highlight = view.highlight;
   if (known && open) g_list_previous[player].store(view.list_previous, std::memory_order_relaxed);

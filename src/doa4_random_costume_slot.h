@@ -104,6 +104,15 @@ struct RollResult {
 RollResult RollRandomCostumeAndVariant(const RollInput& in, const std::function<CostumeMeta(uint8_t)>& lookup_meta,
                                        const std::function<uint32_t()>& draw31);
 
+// Rolls a variant for Random Character (?) picks on multi-row hairstyle / colour-variant outfits: returns
+// UniformBelow(policy->rows, draw31) * max(policy->underwear, 1) when policy && policy->rows > 1 &&
+// policy->kind == PartsKind::kHairstyle (i.e. 0..rows-1 for underwear==1 colour-grouped swimsuits), else 0 with 0 draws.
+uint8_t RollRandomCharacterVariant(const std::optional<PartsPolicy>& policy, const std::function<uint32_t()>& draw31);
+
+// True exclusively for sub_82523120's Pass 2 Random Character (?) lookup call site (0x82523604); false for fixed /
+// pre-resolved 0xFE slots (0x825231DC) and all other callers.
+bool IsRandomCharacterLookupSite(uint32_t lr);
+
 struct CommittedSlot {
   uint8_t team = 0;
   uint8_t idx = 0;

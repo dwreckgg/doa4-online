@@ -161,6 +161,10 @@ struct Extra {
 std::string KeyOf(const Extra& e);
 // Its variant count: records.size(), or 1 when it has none.
 uint32_t VariantsOf(const Extra& e);
+// Groups swimsuits by (character, design) into multi-variant Extras (first-seen design order per character, colours
+// sorted ascending c0, c1, ...). Each Extra carries label = design, key = "doax2_suits/c<char>/<design>",
+// replaces = -1, records = all R {body_tpr, body_cat, part_tpr, part_cat}, and body/part fields mirrored from records[0].
+std::vector<Extra> GroupSuitsAsExtras(const std::vector<suits::Suit>& suits);
 struct ApplyResult {
   std::vector<Applied> applied;
   // One per character left unpatched, and one per suit refused while her others went in; each names what it refused.

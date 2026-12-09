@@ -210,6 +210,15 @@ RollResult RollRandomCostumeAndVariant(const RollInput& in, const std::function<
   return RollResult{costume, variant};
 }
 
+uint8_t RollRandomCharacterVariant(const std::optional<PartsPolicy>& policy, const std::function<uint32_t()>& draw31) {
+  if (!policy || policy->rows <= 1 || policy->kind != PartsKind::kHairstyle) return 0;
+  const uint8_t u_count = policy->underwear >= 1 ? policy->underwear : uint8_t(1);
+  const uint32_t row = random_costume::UniformBelow(policy->rows, draw31);
+  return static_cast<uint8_t>(row * uint32_t(u_count));
+}
+
+bool IsRandomCharacterLookupSite(uint32_t lr) { return lr == 0x82523604u; }
+
 std::vector<ResolvedRandomSlot> ResolveCommittedRandomSlots(
     std::span<const CommittedSlot> slots, const std::function<SlotOwnerInfo(const CommittedSlot&)>& owner_for,
     const std::function<uint32_t()>& draw31) {
