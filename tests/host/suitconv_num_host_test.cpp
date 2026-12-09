@@ -1006,6 +1006,179 @@ static void Pcg64Seed5Pins() {
   std::printf("pcg64_seed5_400: 400 seed-5 + 8 seed-0 + 8 seed-42 bit-exact pins\n");
 }
 
+// X042 Task 1: PyFloorMod, Hypot2, NpMedian1D, and NpInterpPeriodic360 bit-exact pins from Python / numpy.
+static void X042NumPrimitives() {
+  // PyFloorMod: exact CPython float_rem / numpy remainder on float64.
+  static constexpr uint64_t kFloorModPins[][3] = {
+      {0x0000000000000000ull, 0x4076800000000000ull, 0x0000000000000000ull},  // 0.0 % 360.0 = 0.0
+      {0x8000000000000000ull, 0x4076800000000000ull, 0x0000000000000000ull},  // -0.0 % 360.0 = 0.0
+      {0x0000000000000000ull, 0xc076800000000000ull, 0x8000000000000000ull},  // 0.0 % -360.0 = -0.0
+      {0x8000000000000000ull, 0xc076800000000000ull, 0x8000000000000000ull},  // -0.0 % -360.0 = -0.0
+      {0x4046c00000000000ull, 0x4076800000000000ull, 0x4046c00000000000ull},  // 45.5 % 360.0 = 45.5
+      {0xc046c00000000000ull, 0x4076800000000000ull, 0x4073a80000000000ull},  // -45.5 % 360.0 = 314.5
+      {0x4076800000000000ull, 0x4076800000000000ull, 0x0000000000000000ull},  // 360.0 % 360.0 = 0.0
+      {0xc076800000000000ull, 0x4076800000000000ull, 0x0000000000000000ull},  // -360.0 % 360.0 = 0.0
+      {0x4086aa0000000000ull, 0x4076800000000000ull, 0x4015000000000000ull},  // 725.25 % 360.0 = 5.25
+      {0xc086aa0000000000ull, 0x4076800000000000ull, 0x40762c0000000000ull},  // -725.25 % 360.0 = 354.75
+      {0xc066800000000000ull, 0x4076800000000000ull, 0x4066800000000000ull},  // -180.0 % 360.0 = 180.0
+      {0x4066800000000000ull, 0x4076800000000000ull, 0x4066800000000000ull},  // 180.0 % 360.0 = 180.0
+      {0x4016000000000000ull, 0x4008000000000000ull, 0x4004000000000000ull},  // 5.5 % 3.0 = 2.5
+      {0xc016000000000000ull, 0x4008000000000000ull, 0x3fe0000000000000ull},  // -5.5 % 3.0 = 0.5
+      {0x4016000000000000ull, 0xc008000000000000ull, 0xbfe0000000000000ull},  // 5.5 % -3.0 = -0.5
+      {0xc016000000000000ull, 0xc008000000000000ull, 0xc004000000000000ull},  // -5.5 % -3.0 = -2.5
+      {0xbc670ef54646d497ull, 0x3ff0000000000000ull, 0x3ff0000000000000ull},  // -1e-17 % 1.0 = 1.0
+      {0xbc670ef54646d497ull, 0x4076800000000000ull, 0x4076800000000000ull},  // -1e-17 % 360.0 = 360.0
+      {0x3c670ef54646d497ull, 0xbff0000000000000ull, 0xbff0000000000000ull},  // 1e-17 % -1.0 = -1.0
+      {0x81a56e1fc2f8f359ull, 0x4076800000000000ull, 0x4076800000000000ull},  // -1e-300 % 360.0 = 360.0
+      {0x4024000000000000ull, 0x3fd3333333333333ull, 0x3fb99999999999b4ull},  // 10.0 % 0.3
+      {0xc024000000000000ull, 0x3fd3333333333333ull, 0x3fc999999999998cull},  // -10.0 % 0.3
+      {0x4059000000000000ull, 0x3fd3333333333333ull, 0x3fb9999999999aa4ull},  // 100.0 % 0.3
+      {0xbfb999999999999aull, 0x4076800000000000ull, 0x40767e6666666666ull},  // -0.1 % 360.0 = 359.9
+      {0x3ff0000000000000ull, 0x7ff0000000000000ull, 0x3ff0000000000000ull},  // 1.0 % inf = 1.0
+      {0xbff0000000000000ull, 0x7ff0000000000000ull, 0x7ff0000000000000ull},  // -1.0 % inf = inf
+      {0x3ff0000000000000ull, 0xfff0000000000000ull, 0xfff0000000000000ull},  // 1.0 % -inf = -inf
+      {0xbff0000000000000ull, 0xfff0000000000000ull, 0xbff0000000000000ull},  // -1.0 % -inf = -1.0
+  };
+  for (size_t i = 0; i < std::size(kFloorModPins); ++i) {
+    const double x = D(kFloorModPins[i][0]), m = D(kFloorModPins[i][1]);
+    const uint64_t want = kFloorModPins[i][2];
+    Pin("PyFloorMod", i, [&] {
+      const uint64_t got = B(PyFloorMod(x, m));
+      Check(got == want, "PyFloorMod(0x%016llx, 0x%016llx): got 0x%016llx, want 0x%016llx", U(B(x)), U(B(m)), U(got),
+            U(want));
+    });
+  }
+  Pin("PyFloorMod NaN/Inf", 99, [&] {
+    Check(std::isnan(PyFloorMod(INFINITY, 360.0)), "PyFloorMod(inf, 360) is NaN");
+    Check(std::isnan(PyFloorMod(-INFINITY, 360.0)), "PyFloorMod(-inf, 360) is NaN");
+    Check(std::isnan(PyFloorMod(NAN, 360.0)), "PyFloorMod(nan, 360) is NaN");
+    Check(std::isnan(PyFloorMod(1.0, NAN)), "PyFloorMod(1, nan) is NaN");
+  });
+  CheckThrows([] { (void)PyFloorMod(1.0, 0.0); }, "float modulo", "PyFloorMod(1, 0)");
+  CheckThrows([] { (void)PyFloorMod(-1.0, -0.0); }, "float modulo", "PyFloorMod(-1, -0)");
+
+  // Hypot2: std::sqrt(x * x + y * y) under kConvertMxcsr.
+  static constexpr uint64_t kHypot2Pins[][3] = {
+      {0x0000000000000000ull, 0x0000000000000000ull, 0x0000000000000000ull},
+      {0x8000000000000000ull, 0x8000000000000000ull, 0x0000000000000000ull},
+      {0x4008000000000000ull, 0x4010000000000000ull, 0x4014000000000000ull},
+      {0xc008000000000000ull, 0x4010000000000000ull, 0x4014000000000000ull},
+      {0x3fb999999999999aull, 0x3fc999999999999aull, 0x3fcc9f25c5bfeddaull},
+      {0xbfbf9add3739635full, 0x3fef9add3c0e56b8ull, 0x3fefd9d43deba0aeull},
+      {0x3ddb7cdfd9d7bdbbull, 0x3ddb7cdfd9d7bdbbull, 0x3de36fd255a2213bull},
+      {0x3ff3c0ca428c59fbull, 0xc002c3f34cbdc1e9ull, 0x400534b1b7b671fbull},
+      {0x7ff0000000000000ull, 0x3ff0000000000000ull, 0x7ff0000000000000ull},
+  };
+  for (size_t i = 0; i < std::size(kHypot2Pins); ++i) {
+    const double x = D(kHypot2Pins[i][0]), y = D(kHypot2Pins[i][1]);
+    const uint64_t want = kHypot2Pins[i][2];
+    Pin("Hypot2", i, [&] {
+      const uint64_t got = B(Hypot2(x, y));
+      Check(got == want, "Hypot2(0x%016llx, 0x%016llx): got 0x%016llx, want 0x%016llx", U(B(x)), U(B(y)), U(got),
+            U(want));
+    });
+  }
+  Pin("Hypot2 NaN", 99, [&] { Check(std::isnan(Hypot2(NAN, 1.0)), "Hypot2(nan, 1) is NaN"); });
+
+  // NpMedian1D: numpy 1-D median.
+  struct MedPin {
+    const char* name;
+    std::vector<uint64_t> v;
+    uint64_t want;
+  };
+  const MedPin kMedPins[] = {
+      {"single", {0x4045200000000000ull}, 0x4045200000000000ull},
+      {"odd3", {0x4008000000000000ull, 0x3ff0000000000000ull, 0x4000000000000000ull}, 0x4000000000000000ull},
+      {"odd5",
+       {0x3fb999999999999aull, 0xbfd3333333333333ull, 0x3fe6666666666666ull, 0x3fc999999999999aull,
+        0xbfe0000000000000ull},
+       0x3fb999999999999aull},
+      {"even2", {0x3ff0000000000000ull, 0x4000000000000000ull}, 0x3ff8000000000000ull},
+      {"even4",
+       {0x3fd3333333333333ull, 0x3fb999999999999aull, 0x3fd999999999999aull, 0x3fc999999999999aull},
+       0x3fd0000000000000ull},
+      {"even_neg0", {0x8000000000000000ull, 0x8000000000000000ull}, 0x0000000000000000ull},
+      {"even_mix0", {0x8000000000000000ull, 0x0000000000000000ull}, 0x0000000000000000ull},
+      {"odd_neg0", {0x8000000000000000ull}, 0x0000000000000000ull},
+      {"nan_mid", {0x3ff0000000000000ull, 0x7ff8000000000000ull, 0x4008000000000000ull}, 0x7ff8000000000000ull},
+      {"nan_first",
+       {0x7ff8000000000000ull, 0x4000000000000000ull, 0x3ff0000000000000ull, 0x4010000000000000ull},
+       0x7ff8000000000000ull},
+      {"empty", {}, 0xfff8000000000000ull},
+  };
+  for (size_t i = 0; i < std::size(kMedPins); ++i) {
+    const MedPin& p = kMedPins[i];
+    std::vector<double> v;
+    for (uint64_t b : p.v) v.push_back(D(b));
+    Pin("NpMedian1D", i, [&] {
+      const uint64_t got = B(NpMedian1D(v));
+      Check(got == p.want, "NpMedian1D(%s): got 0x%016llx, want 0x%016llx", p.name, U(got), U(p.want));
+    });
+  }
+
+  // NpInterpPeriodic360: numpy np.interp(x, xp, fp, period=360.0).
+  struct InterpPerPin {
+    const char* name;
+    std::vector<uint64_t> x, xp, fp, want;
+  };
+  const InterpPerPin kInterpPerPins[] = {
+      {"doc_example",
+       {0xc066800000000000ull, 0xc065400000000000ull, 0xc067200000000000ull, 0x4067200000000000ull,
+        0xc024000000000000ull, 0xc014000000000000ull, 0x0000000000000000ull, 0x4076d00000000000ull},
+       {0x4067c00000000000ull, 0xc067c00000000000ull, 0x4075e00000000000ull, 0xc075e00000000000ull},
+       {0x4014000000000000ull, 0x4024000000000000ull, 0x4008000000000000ull, 0x4010000000000000ull},
+       {0x401e000000000000ull, 0x4014000000000000ull, 0x4021800000000000ull, 0x4019000000000000ull,
+        0x4008000000000000ull, 0x400a000000000000ull, 0x400c000000000000ull, 0x400e000000000000ull}},
+      {"wrap_180_unsorted",
+       {0xc066800000000000ull, 0xc066700000000000ull, 0xc056800000000000ull, 0xbfb999999999999aull,
+        0x0000000000000000ull, 0x3fb999999999999aull, 0x4056800000000000ull, 0x4066700000000000ull,
+        0x4066800000000000ull, 0x4080e00000000000ull, 0xc080e00000000000ull},
+       {0x4065400000000000ull, 0xc065400000000000ull, 0x0000000000000000ull, 0x4055400000000000ull,
+        0xc055400000000000ull, 0xc024000000000000ull, 0x4024000000000000ull},
+       {0x3fbeb851eb851eb8ull, 0x3fc70a3d70a3d70aull, 0x3fa999999999999aull, 0x3fb70a3d70a3d70aull,
+        0x3fbc28f5c28f5c29ull, 0x3faeb851eb851eb8ull, 0x3fa47ae147ae147bull},
+       {0x3fc3333333333333ull, 0x3fc3645a1cac0831ull, 0x3fbd36d06a039d37ull, 0x3fa9a6b50b0f27bfull,
+        0x3fa999999999999aull, 0x3fa98c7e28240b78ull, 0x3fb77de44ab1177eull, 0x3fc3020c49ba5e35ull,
+        0x3fc3333333333333ull, 0x3fc3333333333333ull, 0x3fc3333333333333ull}},
+      {"single_point",
+       {0xc066800000000000ull, 0x0000000000000000ull, 0x4056800000000000ull, 0x40767e6666666666ull},
+       {0x4046800000000000ull},
+       {0x4006000000000000ull},
+       {0x4006000000000000ull, 0x4006000000000000ull, 0x4006000000000000ull, 0x4006000000000000ull}},
+      {"with_nan_x",
+       {0xc046800000000000ull, 0x7ff8000000000000ull, 0x4046800000000000ull},
+       {0xc056800000000000ull, 0x0000000000000000ull, 0x4056800000000000ull},
+       {0x3ff0000000000000ull, 0x4000000000000000ull, 0x4008000000000000ull},
+       {0x3ff8000000000000ull, 0x7ff8000000000000ull, 0x4004000000000000ull}},
+  };
+  for (size_t i = 0; i < std::size(kInterpPerPins); ++i) {
+    const InterpPerPin& p = kInterpPerPins[i];
+    std::vector<double> x, xp, fp;
+    for (uint64_t b : p.x) x.push_back(D(b));
+    for (uint64_t b : p.xp) xp.push_back(D(b));
+    for (uint64_t b : p.fp) fp.push_back(D(b));
+    Pin("NpInterpPeriodic360", i, [&] {
+      const std::vector<double> got = NpInterpPeriodic360(x, xp, fp);
+      Check(got.size() == p.want.size(), "NpInterpPeriodic360(%s): size %zu, want %zu", p.name, got.size(),
+            p.want.size());
+      for (size_t k = 0; k < got.size() && k < p.want.size(); ++k) {
+        const uint64_t gb = B(got[k]), wb = p.want[k];
+        const bool ok = (gb == wb) || (std::isnan(got[k]) && std::isnan(D(wb)));
+        Check(ok, "NpInterpPeriodic360(%s)[%zu]: got 0x%016llx, want 0x%016llx", p.name, k, U(gb), U(wb));
+      }
+    });
+  }
+  {
+    const double x1[1] = {0.0}, a2[2] = {0.0, 1.0}, b1[1] = {0.0};
+    CheckThrows([&] { (void)NpInterpPeriodic360(x1, {}, {}); }, "array of sample points is empty",
+                "NpInterpPeriodic360 empty xp");
+    CheckThrows([&] { (void)NpInterpPeriodic360(x1, a2, b1); }, "fp and xp are not of the same length.",
+                "NpInterpPeriodic360 length mismatch");
+  }
+  std::printf("x042_num_primitives: PyFloorMod(%zu) + Hypot2(%zu) + NpMedian1D(%zu) + NpInterpPeriodic360(%zu)\n",
+              std::size(kFloorModPins), std::size(kHypot2Pins), std::size(kMedPins), std::size(kInterpPerPins));
+}
+
 template <typename F>
 static void Group(const char* name, F&& f) {
   const int c0 = g_checks, f0 = g_failures;
@@ -1041,6 +1214,7 @@ int main() {
     Group("np_degrees", NpDegreesPins);
     Group("py_set_order_tuple3", PySetOrderTuple3Pins);
     Group("pcg64_seed5_400", Pcg64Seed5Pins);
+    Group("x042_num_primitives", X042NumPrimitives);
   }
   std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
   return g_failures ? 1 : 0;

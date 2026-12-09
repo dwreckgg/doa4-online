@@ -25,9 +25,9 @@ namespace doa4::suitconv {
 
 class InputSet;
 
-enum class Level { kL0, kL1, kL2, kL3, kM1, kX040, kX041 };
-// The converter's `>= kL1/kL2/kL3/kM1/kX040` gates give each higher level every lower level's stages.
-static_assert(Level::kX041 > Level::kX040 && Level::kX040 > Level::kM1);
+enum class Level { kL0, kL1, kL2, kL3, kM1, kX040, kX041, kX042 };
+// The converter's `>= kL1/kL2/kL3/kM1/kX040/kX041/kX042` gates give each higher level every lower level's stages.
+static_assert(Level::kX042 > Level::kX041 && Level::kX041 > Level::kX040 && Level::kX040 > Level::kM1);
 
 using Bytes = std::shared_ptr<const std::vector<uint8_t>>;
 
@@ -37,15 +37,18 @@ using Bytes = std::shared_ptr<const std::vector<uint8_t>>;
 // Task 7b) are rule H2's two heads (FixDiscEntries() vksAA / vcrAA, FixGameEntries() kasAA / criAA),
 // null unless the suit's SuitFix row has a head_fit; a kX040 conversion of such a suit without them fails at stage
 // "head_fit". kVks's DOA4 head is read again for H2 (the same entry as its neck_head_tpr): no member is shared.
-// hair_x2_cat (X040 Task 8, the LAST member) is rule H3's DOAX2 head .cat (FixDiscEntries()[2], chr 53 vleAA.cat), null
-// unless the suit's SuitFix row has hair_shapes; a kX040 conversion of such a suit without it fails at stage "spares".
-// Below kX040 it is never read.
+// hair_x2_cat (X040 Task 8) is rule H3's DOAX2 head .cat (FixDiscEntries()[2], chr 53 vleAA.cat), null unless the suit's
+// SuitFix row has hair_shapes; a kX040 conversion of such a suit without it fails at stage "spares". Below kX040 it is
+// never read. sheet_ref_tpr / sheet_ref_cat / sheet_coeff_cat (X042 Stage 2) are the DOA4 chrtwo.afs retail-sheet
+// references: LeiRefTpr/LeiRefCat/AyaCoeffCat on retail_sheet_lei (vle_sk_h c0), and AyaRefTpr/AyaRefCat on
+// retail_sheet_ayane (vay_sk_d c0, with sheet_coeff_cat null); null on all other suits and unused below kX042.
 struct SuitInputs {
   Bytes body_tpr, body_cat, suit_tpr, suit_cat, ref_tpr, ref_cat, hand_tpr, hand_cat, waist_tpr, waist_cat,
       gen_donor_cat, gen_bend_cat;
   Bytes neck_head_tpr;
   Bytes head_fit_doax2_tpr, head_fit_doa4_tpr;
   Bytes hair_x2_cat;
+  Bytes sheet_ref_tpr, sheet_ref_cat, sheet_coeff_cat;
 };
 
 struct SuitOutput {

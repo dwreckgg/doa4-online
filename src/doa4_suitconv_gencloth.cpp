@@ -47,7 +47,11 @@ struct GenEntry {
   int64_t obj, decl;
   std::vector<int64_t> meshes;
 };
-const GenEntry kGenerated[] = {{"vks_on_o", 113, 0, {1, 2, 3}}, {"vle_sk_h", 76, 0, {1}}};
+const GenEntry kGenerated[] = {
+    {"vks_on_o", 113, 0, {1, 2, 3}},
+    {"vle_sk_h", 76, 0, {1}},
+    {"vay_sk_d", 117, 0, {0}},
+};
 // SOFT_HEM (line 17): no ring threads, and this strength for PROPERTY +0x5C
 constexpr double kSoftHemStrength = 0.05;
 bool SoftHem(const std::string& design) { return design == "vle_sk_h"; }
@@ -57,7 +61,11 @@ struct DonorProp {
   int64_t mc;
   const char* name;
 };
-const DonorProp kDonorProperty[] = {{"vks_on_o", 0x538C0, "ks_skirt"}, {"vle_sk_h", 0x71450, "ht_skirt"}};
+const DonorProp kDonorProperty[] = {
+    {"vks_on_o", 0x538C0, "ks_skirt"},
+    {"vle_sk_h", 0x71450, "ht_skirt"},
+    {"vay_sk_d", 0x538C0, "ks_skirt"},
+};
 constexpr double kWeld = 0.0005;  // WELD (line 22)
 
 std::string Str(int64_t v) { return std::to_string(v); }

@@ -362,14 +362,20 @@ EntryRef GenBend() { return {ArcId::kChrthree, 91, 650768, "00b02a74e4c93171b681
 
 namespace {
 
-// X040: the entries the 0.4.0 fixes read, beside (not inside) the tables above. SHA-1s hashed from the archives
-// (plan ledger X040-E40); index and size from doax2_work/lists_doa4_chrthree.txt:106,140,154 and lists_chr.txt:24,55,74.
+// X040 + X042: the entries the 0.4.0 and 0.4.2 fixes read, beside (not inside) the tables above. SHA-1s hashed from the
+// archives (plan ledger X040-E40; X042 Stage 2 brief); index and size from doax2_work/lists_doa4_chrthree.txt:106,140,154,
+// lists_chr.txt:24,55,74, and doax2_work/doa4_unpacked/chrtwo/{00094_lei02,00122_aya03,00125_aya04}.
 constexpr EntryRef kFixGameEntries[] = {
     {ArcId::kChrthree, 104, 4048896, "a500f93524659c552873126e17c4e7eee66070e4"},  // kasAA.tpr (neck cover, head fit)
     {ArcId::kChrthree, 138, 2394112, "e5159b5e1a12a2a8a7d961150006cb38b1719b99"},  // ayaAA.tpr (neck cover)
     {ArcId::kChrthree, 152, 3287040, "64a5378821ee649da9e0926a7bc67cbc644c84b1"},  // criAA.tpr (head fit)
+    {ArcId::kChrtwo, 94, 11364352, "793a96fe9b9b76fc7ed11b8480427812caae9214"},   // lei02.tpr (X042 Lei retail sheet ref)
+    {ArcId::kChrtwo, 95, 864912, "a75efa65c50513940df28f6949510e40f75e3dd2"},     // lei02.cat (X042 Lei retail sheet ref)
+    {ArcId::kChrtwo, 125, 694112, "259ef60239cbc62935bcde7670a6ec989f2d7bae"},    // aya04.cat (X042 Lei retail sheet coeff)
+    {ArcId::kChrtwo, 122, 6715392, "c5513f2a9e6ce0ea262b0559d289f8ac76953a67"},   // aya03.tpr (X042 Ayane retail sheet ref)
+    {ArcId::kChrtwo, 123, 730448, "b29d7afe686119360b2951add892f4c5ded7bced"},    // aya03.cat (X042 Ayane retail sheet ref)
 };
-static_assert(std::size(kFixGameEntries) == 3);
+static_assert(std::size(kFixGameEntries) == 8);
 constexpr EntryRef kFixDiscEntries[] = {
     {ArcId::kChr, 22, 5457920, "05e9c201ea125a18f86b1f9df127c03b14466e39"},  // vksAA.tpr (head fit)
     {ArcId::kChr, 72, 3971072, "5bb8bdf0e6cad300c1ce7eb0621631fa46a14b09"},  // vcrAA.tpr (head fit)
@@ -386,77 +392,77 @@ constexpr std::array<EntryRef, N + M> Joined(const EntryRef (&a)[N], const Entry
 }
 constexpr auto kCheckedDiscEntries = Joined(kDiscEntries, kFixDiscEntries);
 constexpr auto kCheckedGameEntries = Joined(kGameEntries, kFixGameEntries);
-static_assert(kCheckedDiscEntries.size() == 137 && kCheckedGameEntries.size() == 24);
+static_assert(kCheckedDiscEntries.size() == 137 && kCheckedGameEntries.size() == 29);
 
 constexpr T1Layout A = T1Layout::kA, B = T1Layout::kB;
 constexpr NeckHead nN = NeckHead::kNone, nK = NeckHead::kKasAA, nA = NeckHead::kAyaAA;
 constexpr HeadFit hN = HeadFit::kNone, hV = HeadFit::kVks, hC = HeadFit::kVcr;
 
 // The per-suit fixes in picks order, one row per (design, colour), from doax2_work/oracle_058/flags.tsv (the flags of the
-// Python builds that made the 0.4.0 oracle) plus the Stage 1 (X041) flags. t1: layout B on the 16 suits whose forearm is
-// already drawn 0x9120/0x9121 (fixes_w/wrist_twist_w.py:84-87; 10 of the first 34, ledger X040-E4, and the extra suits of
-// Lisa and Lei). vls_cs_h's "36" builds the live tpr (ledger X040-R28). Columns: design, colour, t1, wrist_w,
+// Python builds that made the 0.4.0 oracle) plus the Stage 1 (X041) and Stage 2 (X042) flags. t1: layout B on the 16 suits
+// whose forearm is already drawn 0x9120/0x9121 (fixes_w/wrist_twist_w.py:84-87; 10 of the first 34, ledger X040-E4, and the
+// extra suits of Lisa and Lei). vls_cs_h's "36" builds the live tpr (ledger X040-R28). Columns: design, colour, t1, wrist_w,
 // holder_palette_ref, neck, port_chains, chain_head_on_neck, head_fit, chain_rest_pull, hair_shapes, slim, soft_hem,
-// skirt_k1, bust_cover, sarong_s2f.
+// skirt_k1, bust_cover, sarong_s2f, sarong_helena, retail_sheet_lei, retail_sheet_ayane.
 constexpr SuitFix kSuitFixes[] = {
-    {"vks_ch_d", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vks_cs_a", 0, A, false, false, nK, "", true, hV, false, false, true, false, false, false, false},
-    {"vks_on_o", 0, A, false, false, nK, nullptr, false, hN, false, false, true, true, true, true, false},
-    {"vks_hn_i", 0, A, false, false, nK, "", false, hN, false, false, true, false, false, false, false},
-    {"vay_cs_b", 0, B, false, false, nA, "36", false, hN, false, false, true, false, false, false, false},
-    {"vay_on_k", 0, B, false, false, nA, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vay_sk_d", 0, B, false, false, nA, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vht_cs_f", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vht_sp_h", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vht_on_e", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vks_wi_b", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vco_cs_i", 0, A, true, true, nN, "36", false, hN, true, false, true, false, false, false, false},
-    {"vco_sk_c", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, true},
-    {"vhe_on_c", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vco_ch_f", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vhe_cm_a", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vhe_on_d", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vhe_sk_a", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vhe_dl_l", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vls_cs_h", 0, B, false, false, nN, "36", false, hN, false, false, true, false, false, false, false},
-    {"vls_on_j", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vls_sp_a", 0, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vcr_cs_g", 0, A, false, false, nN, "36", false, hC, false, false, true, false, false, false, false},
-    {"vcr_on_n", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vcr_ch_e", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vcr_cm_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vle_cs_c", 0, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false},
-    {"vle_on_i", 2, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false},
-    {"vle_sk_h", 0, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false},
-    {"vle_dl_a", 0, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false},
-    {"vtn_cs_e", 0, A, false, false, nN, "0,1,38", false, hN, false, false, true, false, false, false, false},
-    {"vtn_ch_i", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vtn_sh_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vls_on_b", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vks_sp_d", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vks_ch_d", 1, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vle_hn_a", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vht_sh_g", 2, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vht_on_e", 3, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vco_sh_f", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vhe_on_l", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vco_ch_f", 1, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vco_ch_f", 2, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vhe_on_l", 2, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vhe_cm_a", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vhe_cs_d", 0, A, false, false, nN, "36", false, hN, false, false, true, false, false, false, false},
-    {"vay_wi_c", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vls_tk_a", 2, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vls_tk_a", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vcr_sp_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vcr_hn_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vtn_on_m", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vle_tk_c", 1, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false},
-    {"vle_sh_b", 1, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false},
-    {"vle_sh_b", 2, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false},
-    {"vtn_on_y", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vtn_sp_e", 2, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
-    {"vtn_tk_b", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false},
+    {"vks_ch_d", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vks_cs_a", 0, A, false, false, nK, "", true, hV, false, false, true, false, false, false, false, false, false, false},
+    {"vks_on_o", 0, A, false, false, nK, nullptr, false, hN, false, false, true, true, true, true, false, false, false, false},
+    {"vks_hn_i", 0, A, false, false, nK, "", false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vay_cs_b", 0, B, false, false, nA, "36", false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vay_on_k", 0, B, false, false, nA, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vay_sk_d", 0, B, false, false, nA, nullptr, false, hN, false, false, true, false, false, false, false, false, false, true},
+    {"vht_cs_f", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vht_sp_h", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vht_on_e", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vks_wi_b", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vco_cs_i", 0, A, true, true, nN, "36", false, hN, true, false, true, false, false, false, false, false, false, false},
+    {"vco_sk_c", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, true, true, false, false},
+    {"vhe_on_c", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vco_ch_f", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vhe_cm_a", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vhe_on_d", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vhe_sk_a", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vhe_dl_l", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vls_cs_h", 0, B, false, false, nN, "36", false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vls_on_j", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vls_sp_a", 0, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vcr_cs_g", 0, A, false, false, nN, "36", false, hC, false, false, true, false, false, false, false, false, false, false},
+    {"vcr_on_n", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vcr_ch_e", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vcr_cm_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vle_cs_c", 0, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false},
+    {"vle_on_i", 2, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false},
+    {"vle_sk_h", 0, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, true, false},
+    {"vle_dl_a", 0, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false},
+    {"vtn_cs_e", 0, A, false, false, nN, "0,1,38", false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vtn_ch_i", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vtn_sh_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vls_on_b", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vks_sp_d", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vks_ch_d", 1, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vle_hn_a", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vht_sh_g", 2, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vht_on_e", 3, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vco_sh_f", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vhe_on_l", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vco_ch_f", 1, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vco_ch_f", 2, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vhe_on_l", 2, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vhe_cm_a", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vhe_cs_d", 0, A, false, false, nN, "36", false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vay_wi_c", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vls_tk_a", 2, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vls_tk_a", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vcr_sp_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vcr_hn_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vtn_on_m", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vle_tk_c", 1, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false},
+    {"vle_sh_b", 1, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false},
+    {"vle_sh_b", 2, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false},
+    {"vtn_on_y", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vtn_sp_e", 2, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vtn_tk_b", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
 };
 static_assert(std::size(kSuitFixes) == 58);
 static_assert(std::size(kSuitFixes) == std::size(kSuits));
@@ -471,9 +477,16 @@ constexpr bool NoPairRepeats() {
 static_assert(NoPairRepeats());  // FixFor looks up (design, colour)
 
 // A (design, colour) not in the table: nothing but T1 at layout A.
-constexpr SuitFix kNoFix{"", 0, A, false, false, nN, nullptr, false, hN, false, false, false, false, false, false, false};
+constexpr SuitFix kNoFix{"", 0, A, false, false, nN, nullptr, false, hN, false, false, false, false, false, false, false,
+                         false, false, false};
 
 }  // namespace
+
+const EntryRef& LeiRefTpr() { return kFixGameEntries[3]; }
+const EntryRef& LeiRefCat() { return kFixGameEntries[4]; }
+const EntryRef& AyaCoeffCat() { return kFixGameEntries[5]; }
+const EntryRef& AyaRefTpr() { return kFixGameEntries[6]; }
+const EntryRef& AyaRefCat() { return kFixGameEntries[7]; }
 
 std::span<const EntryRef> FixGameEntries() { return kFixGameEntries; }
 std::span<const EntryRef> FixDiscEntries() { return kFixDiscEntries; }

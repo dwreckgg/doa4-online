@@ -621,7 +621,8 @@ void RunConvert(Job& job) {
     cloth = skirt::FitChunk(*cloth, fi.bones, fi.own, fi.legs, fi.hips);
     tr.B("skirt_k1", *cloth);
   }
-  const bool sarong_s2f = job.level >= Level::kX041 && FixFor(sr).sarong_s2f;
+  // S2F runs only at kX041; at kX042 Kokoro's sarong uses the Helena-style collider + pre-slim bikini tuck instead.
+  const bool sarong_s2f = job.level == Level::kX041 && FixFor(sr).sarong_s2f;
   const bool fit_leg_colliders = sr.fit_leg_colliders && !sarong_s2f;
   const bool unstick_cloth = sr.unstick_cloth || skirt_k1 || sarong_s2f;
   if (sarong_s2f && cloth && !cloth->empty()) {  // X041 Task 6, S2F (convert.py:1865-1868; untraced at kM1/kX040)
@@ -828,12 +829,13 @@ SuitInputs ReadSuitInputs(InputSet& set, const SuitRecipe& suit, const GirlRecip
   in.hand_cat = set.Read(girl.hand_cat);
   in.waist_tpr = set.Read(WaistTemplate(true));
   in.waist_cat = set.Read(WaistTemplate(false));
-  if (suit.gen_cloth) {
+  const SuitFix& fix = FixFor(suit);
+  if (suit.gen_cloth || fix.retail_sheet_ayane) {
     in.gen_donor_cat = set.Read(GenDonor());
     in.gen_bend_cat = set.Read(GenBend());
   }
   // X040 Task 6: the neck cover's DOA4 head (kasAA = FixGameEntries()[0], ayaAA = [1]), only for a fix-table neck suit
-  const NeckHead nh = FixFor(suit).neck;
+  const NeckHead nh = fix.neck;
   if (nh != NeckHead::kNone) {
     const auto fe = FixGameEntries();
     const EntryRef& e = fe[nh == NeckHead::kKasAA ? 0 : 1];
@@ -842,7 +844,7 @@ SuitInputs ReadSuitInputs(InputSet& set, const SuitRecipe& suit, const GirlRecip
     in.neck_head_tpr = set.Read(e);
   }
   // X040 Task 7b: rule H2's heads (kVks: chr 22 vksAA + chrthree 104 kasAA; kVcr: chr 72 vcrAA + chrthree 152 criAA)
-  const HeadFit hf = FixFor(suit).head_fit;
+  const HeadFit hf = fix.head_fit;
   if (hf != HeadFit::kNone) {
     const bool vks = hf == HeadFit::kVks;
     const auto de = FixDiscEntries();
@@ -857,12 +859,21 @@ SuitInputs ReadSuitInputs(InputSet& set, const SuitRecipe& suit, const GirlRecip
     in.head_fit_doa4_tpr = set.Read(g);
   }
   // X040 Task 8: rule H3's DOAX2 head .cat (--port-hair-shapes unpacked/chr/00053_vleAA.cat), only for a hair_shapes suit
-  if (FixFor(suit).hair_shapes) {
+  if (fix.hair_shapes) {
     const auto de = FixDiscEntries();
     const EntryRef& d = de[2];
     if (d.arc != ArcId::kChr || d.index != 53u)
       throw ConvertError("FixDiscEntries(): the hair shapes' DOAX2 cat entry is not chr 53");
     in.hair_x2_cat = set.Read(d);
+  }
+  // X042 Stage 2: retail-sheet references from chrtwo.afs (Lei uses lei02 + aya04 coeff; Ayane uses aya03)
+  if (fix.retail_sheet_lei) {
+    in.sheet_ref_tpr = set.Read(LeiRefTpr());
+    in.sheet_ref_cat = set.Read(LeiRefCat());
+    in.sheet_coeff_cat = set.Read(AyaCoeffCat());
+  } else if (fix.retail_sheet_ayane) {
+    in.sheet_ref_tpr = set.Read(AyaRefTpr());
+    in.sheet_ref_cat = set.Read(AyaRefCat());
   }
   return in;
 }

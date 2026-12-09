@@ -109,12 +109,19 @@ std::span<const SuitRecipe> Suits();         // 58, picks order
 std::span<const EntryRef> DiscEntries();     // 134: 18 bodies, then the 58 suits' .tpr and .cat
 std::span<const EntryRef> GameEntries();     // 21
 
-// The 0.4.0 fixes' extra entries (Level::kX040), in tables of their own so DiscEntries()/GameEntries() keep their layout:
-std::span<const EntryRef> FixGameEntries();  // 3: chrthree 104 kasAA.tpr, 138 ayaAA.tpr, 152 criAA.tpr (DOA4 heads)
+// The 0.4.0 / 0.4.2 fixes' extra entries, in tables of their own so DiscEntries()/GameEntries() keep their layout:
+std::span<const EntryRef> FixGameEntries();  // 8: 3 DOA4 heads (chrthree 104, 138, 152) + 5 Stage 2 sheet refs (chrtwo 94, 95, 125, 122, 123)
 std::span<const EntryRef> FixDiscEntries();  // 3: chr 22 vksAA.tpr, 72 vcrAA.tpr, 53 vleAA.cat (DOAX2 heads, Lei's hair)
-// What the import checks: DiscEntries() then FixDiscEntries() (137), GameEntries() then FixGameEntries() (24).
+// What the import checks: DiscEntries() then FixDiscEntries() (137), GameEntries() then FixGameEntries() (29).
 std::span<const EntryRef> CheckedDiscEntries();
 std::span<const EntryRef> CheckedGameEntries();
+
+// X042 Stage 2 retail-sheet DOA4 game inputs (chrtwo.afs entries 94, 95, 125, 122, 123).
+const EntryRef& LeiRefTpr();
+const EntryRef& LeiRefCat();
+const EntryRef& AyaCoeffCat();
+const EntryRef& AyaRefTpr();
+const EntryRef& AyaRefCat();
 
 // The 0.4.0 per-suit fixes (Level::kX040), one row per suit in Suits() order, from the Python builds' flags
 // (doax2_work/oracle_058/flags.tsv). The W, rest-pull and chain values are constants in the pass that uses them.
@@ -138,6 +145,9 @@ struct SuitFix {
   bool skirt_k1;            // kX041: skirt::FitChunk + unstick_cloth (vks_on_o c0)
   bool bust_cover;          // kX041: bustcover::FollowTop (vks_on_o c0)
   bool sarong_s2f;          // kX041: sarong::ApplyChunk + RelaxFree + unstick_cloth (vco_sk_c c0)
+  bool sarong_helena;       // kX042: Helena-style smooth sarong + pre-slim bikini tuck (vco_sk_c c0)
+  bool retail_sheet_lei;    // kX042: Lei Fang rs5 retail kind-2 sheet + post-slim trim (vle_sk_h c0)
+  bool retail_sheet_ayane;  // kX042: Ayane as1_v2 G1+K1+soft_hem+unstick + retail kind-2 sheet (vay_sk_d c0)
 };
 std::span<const SuitFix> SuitFixes();  // 58, Suits() order
 // The row whose design and colour are the suit's (a design can be on two girls: vhe_on_l c0 is Kokoro's, c2 Helena's); a pair

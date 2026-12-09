@@ -1501,4 +1501,66 @@ std::vector<double> Pcg64Uniform2Pi(uint64_t seed, size_t count) {
   return out;
 }
 
+// X042 Task 1: CPython v3.12.1 Objects/floatobject.c float_rem (also matches numpy.remainder on float64).
+double PyFloorMod(double x, double m) {
+  if (m == 0.0) throw ConvertError("float modulo");
+  double mod = std::fmod(x, m);
+#if !defined(_WIN32)
+  if (std::isinf(x) && !std::isnan(m)) mod = std::copysign(std::numeric_limits<double>::quiet_NaN(), x);
+#endif
+  if (mod != 0.0) {
+    if ((m < 0.0) != (mod < 0.0)) mod += m;
+  } else {
+    mod = std::copysign(0.0, m);
+  }
+  return mod;
+}
+
+// X042 Task 1: deterministic 2-D Euclidean norm via SSE2 sqrt(x*x + y*y) under kConvertMxcsr (no CRT std::hypot).
+double Hypot2(double x, double y) { return std::sqrt(x * x + y * y); }
+
+// X042 Task 1: numpy 1.26.3 np.median(v) on a 1-D float64 array (same reduction as NpMedianAxis0 for one column).
+double NpMedian1D(std::vector<double> v) {
+  const size_t n = v.size();
+  if (n == 0) return D(0xfff8000000000000ull);
+  for (double x : v)
+    if (std::isnan(x)) return x;
+  std::sort(v.begin(), v.end());
+  const size_t mid = n / 2;
+  double acc = 0.0;
+  if (n % 2 == 1) {
+    acc = acc + v[mid];
+    return acc / 1.0;
+  }
+  acc = acc + v[mid - 1];
+  acc = acc + v[mid];
+  return acc / 2.0;
+}
+
+// X042 Task 1: numpy 1.26.3 np.interp(x, xp, fp, period=360.0) (numpy/lib/function_base.py interp).
+std::vector<double> NpInterpPeriodic360(std::span<const double> x, std::span<const double> xp,
+                                        std::span<const double> fp) {
+  constexpr double kPeriod = 360.0;
+  if (xp.empty()) throw ConvertError("array of sample points is empty");
+  if (fp.size() != xp.size()) throw ConvertError("fp and xp are not of the same length.");
+  const size_t n = xp.size();
+  std::vector<double> xm(x.size());
+  for (size_t i = 0; i < x.size(); ++i) xm[i] = PyFloorMod(x[i], kPeriod);
+  std::vector<double> xpm(n);
+  for (size_t i = 0; i < n; ++i) xpm[i] = PyFloorMod(xp[i], kPeriod);
+  std::vector<size_t> order(n);
+  for (size_t i = 0; i < n; ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return xpm[a] < xpm[b]; });
+  std::vector<double> xps(n + 2), fps(n + 2);
+  for (size_t i = 0; i < n; ++i) {
+    xps[i + 1] = xpm[order[i]];
+    fps[i + 1] = fp[order[i]];
+  }
+  xps[0] = xps[n] - kPeriod;
+  fps[0] = fps[n];
+  xps[n + 1] = xps[1] + kPeriod;
+  fps[n + 1] = fps[1];
+  return NpInterp(xm, xps, fps);
+}
+
 }  // namespace doa4::suitconv::num
