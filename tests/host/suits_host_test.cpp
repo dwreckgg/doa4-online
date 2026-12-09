@@ -2363,7 +2363,7 @@ static std::string DifferenceFromPicks(const std::vector<Suit>& suits) {
 
 static void TestPicksTable() {
   const std::vector<Suit> picks = PickSuits();
-  CHECK(picks.size() == 286);
+  CHECK(picks.size() == 327);
   // A real manifest's rules hold for the table: ParseManifest refuses a repeated file, placeholder or label.
   Manifest m;
   m.converter = "picks";
@@ -2384,17 +2384,17 @@ static void TestPicksTable() {
   for (const Pick& p : kPicks) ++slots[{p.tpr, p.cat}];
   size_t found = 0;
   for (const Suit& s : picks) found += slots.count({s.body_tpr, s.body_cat});
-  CHECK(found == 34);  // the first 34; the other 252 are in the extra block (24 X040 + 228 Wave 1)
+  CHECK(found == 34);  // the first 34; the other 293 are in the extra block (24 X040 + 228 Wave 1 + 41 Wave 2)
   size_t in_block = 0;
   for (const Suit& s : picks) in_block += extra::IsExtraPair(s.body_tpr, s.body_cat);
-  CHECK(in_block == 252);
-  // Per girl, as the Wave 1 catalogue has them.
+  CHECK(in_block == 293);
+  // Per girl, as the Wave 1+2 catalogue has them.
   std::map<int, int> per;
   for (const Suit& s : picks) ++per[s.character];
-  CHECK(per[5] == 32 && per[13] == 41 && per[21] == 22 && per[10] == 44 && per[7] == 29 && per[15] == 28 &&
-        per[20] == 31 && per[12] == 24 && per[1] == 35);
+  CHECK(per[5] == 39 && per[13] == 41 && per[21] == 27 && per[10] == 46 && per[7] == 39 && per[15] == 28 &&
+        per[20] == 38 && per[12] == 27 && per[1] == 42);
   // Pinned for a run with no real manifest: the SHA-1 of the table's own lines (first 58 legacy rows keep their
-  // 9d58585c... pin; all 286 Wave 1 rows pin to 70993ee1...).
+  // 9d58585c... pin; all 327 Wave 1+2 rows pin to e330756b...).
   std::string lines58, lines;
   for (size_t i = 0; i < picks.size(); ++i) {
     const std::string line = FormatSuitLine(picks[i]);
@@ -2402,7 +2402,7 @@ static void TestPicksTable() {
     lines += line;
   }
   CHECK(doa4::gamefiles::Sha1Hex(lines58.data(), lines58.size()) == "9d58585c6bf8889050aa776d3f0d8175f86c973b");
-  CHECK(doa4::gamefiles::Sha1Hex(lines.data(), lines.size()) == "70993ee1c8683708421d9a24ee48e36180a06db2");
+  CHECK(doa4::gamefiles::Sha1Hex(lines.data(), lines.size()) == "e330756b7005643475fada5c3583b7b46d36c5e2");
   // The instrument can see each field: one change each, every one named.
   const std::vector<Suit> base = picks;
   CHECK(DifferenceFromPicks(base).empty());
@@ -2496,8 +2496,8 @@ static const struct {
 static void TestPicksExtraRows() {
   static_assert(std::size(kOldRows) == 34 && std::size(kExtraRows) == 24);
   const size_t rows = std::size(picks::kRows);
-  CHECK(rows == 286);  // picks_extra_rows (34 retail + 24 X040 + 228 Wave 1)
-  size_t old_same = 0, extra_same = 0, wave1_ok = 0;
+  CHECK(rows == 327);  // picks_extra_rows (34 retail + 24 X040 + 228 Wave 1 + 41 Wave 2)
+  size_t old_same = 0, extra_same = 0, wave12_ok = 0;
   for (size_t i = 0; i < 34 && i < rows; ++i) {
     const picks::Row &r = picks::kRows[i], &o = kOldRows[i];
     const bool same = r.character == o.character && r.own_model == o.own_model && r.body_tpr == o.body_tpr &&
@@ -2520,12 +2520,12 @@ static void TestPicksExtraRows() {
     const uint16_t want_tpr = uint16_t(1688 + 2 * (i - 58));
     const bool ok = r.own_model == -1 && r.body_tpr == want_tpr && r.body_cat == want_tpr + 1 &&
                     extra::IsExtraPair(r.body_tpr, r.body_cat);
-    wave1_ok += ok;
+    wave12_ok += ok;
   }
-  std::printf("picks_extra_rows: %zu/34 old rows, %zu/24 extra rows, %zu/228 Wave 1 rows\n", old_same, extra_same, wave1_ok);
+  std::printf("picks_extra_rows: %zu/34 old rows, %zu/24 extra rows, %zu/269 Wave 1+2 rows\n", old_same, extra_same, wave12_ok);
   CHECK(old_same == 34);     // picks_extra_rows
   CHECK(extra_same == 24);   // picks_extra_rows
-  CHECK(wave1_ok == 228);    // Wave 1 rows (files 1688..2143)
+  CHECK(wave12_ok == 269);   // Wave 1+2 rows (files 1688..2225)
 }
 
 // Env-gated, as the disc's checks are: DOA4_SUITS_MANIFEST_REAL=<a real import's manifest.txt>.
@@ -2671,7 +2671,7 @@ static void TestSessionFilesAndGuard() {
   };
   const doa4::costumes::ApplyResult ra = build(with_files), rb = build(no_files);
   CHECK(with_files.bytes == no_files.bytes);  // the tables, byte for byte, whatever each PC holds
-  CHECK(ra.applied.size() == 286 && rb.applied.size() == 286);
+  CHECK(ra.applied.size() == 327 && rb.applied.size() == 327);
 
   doa4::costumes::GuardState ga = ra.guard, gb = rb.guard;
   CHECK(MarkEmptySlots(&ga, with_files.guest, w.game, overlays).empty());
@@ -2857,6 +2857,117 @@ static void TestMarkEmptySlotsPast4GiB() {
   CHECK((MarksOf(state) == Marks{{5, 0}}));
 }
 
+// Wave 2 (>4 GiB 327-suit + DOA2U virtual chrone.afs overlay): 73 retail entries + 654 suit entries (~3.5 GiB)
+// + 100 extra DOA2U entries (~768 MiB) push total archive size well past 0x100000000 (4 GiB). Verifies exact
+// byte reads via afs::Overlay::Read at offsets >= 0x100000000 (including sector-straddling slices) and verifies
+// MarkEmptySlots classifies a 16-byte 0x77 placeholder at >= 4 GiB as Slot::kEmpty and real data at >= 4 GiB as
+// Slot::kHoldsData.
+static void TestChroneOverlay327SuitsAndDoa2uPast4GiB() {
+  PutBackNoSecond put_back;
+  World w;
+  WriteSlotArchives(w, {});  // 73 retail chrone.afs entries
+
+  std::vector<doa4::afs::Appended> appended;
+  appended.reserve(654 + 100);
+  // 327 suit pairs (654 entries): 326 sparse pairs (10 MiB .tpr + 1 MiB .cat = 3,586 MiB) + 1 real final suit pair.
+  const auto suit_tpr = std::make_shared<SparseFillSource>(10u * 1024u * 1024u - 2048u, 0xA5);
+  const auto suit_cat = std::make_shared<SparseFillSource>(1u * 1024u * 1024u - 2048u, 0x5A);
+  for (int i = 0; i < 326; ++i) {
+    appended.push_back({suit_tpr});
+    appended.push_back({suit_cat});
+  }
+  const std::vector<uint8_t> suit327_tpr = Content(189, 5000);
+  const std::vector<uint8_t> suit327_cat = Content(190, 900);
+  appended.push_back({Bytes(suit327_tpr)});  // entry 725 (suit #327 .tpr)
+  appended.push_back({Bytes(suit327_cat)});  // entry 726 (suit #327 .cat)
+
+  // 100 DOA2U extra entries (entries 727..826): 96 x 8 MiB (768 MiB -> total > 4.25 GiB) + placeholder pair + real data pair.
+  const auto doa2u_filler = std::make_shared<SparseFillSource>(8u * 1024u * 1024u - 2048u, 0xCC);
+  for (int i = 0; i < 96; ++i) appended.push_back({doa2u_filler});
+  const uint32_t ph_tpr = 73u + 654u + 96u;      // entry 823: 16-byte 0x77 placeholder past 4 GiB
+  const uint32_t ph_cat = ph_tpr + 1;            // entry 824: 16-byte 0x77 placeholder past 4 GiB
+  const uint32_t data_tpr = ph_tpr + 2;          // entry 825: real multi-sector DOA2U payload past 4 GiB
+  const uint32_t data_cat = ph_tpr + 3;          // entry 826: real DOA2U .cat payload past 4 GiB
+  const std::vector<uint8_t> doa2u_tpr = Content(191, 4500);
+  const std::vector<uint8_t> doa2u_cat = Content(192, 1200);
+  appended.push_back({nullptr});
+  appended.push_back({nullptr});
+  appended.push_back({Bytes(doa2u_tpr)});
+  appended.push_back({Bytes(doa2u_cat)});
+  CHECK(appended.size() == 754);
+
+  std::string error;
+  const auto original = doa4::afs::FileSource::Open(w.game / "chrone.afs");
+  const std::shared_ptr<const doa4::afs::Overlay> grown =
+      original ? doa4::afs::Overlay::Build(original, {}, std::move(appended), &error) : nullptr;
+  CHECK(grown != nullptr && error.empty() && grown->entry_count() == 73u + 754u);
+  if (!grown) return;
+
+  CHECK(grown->size() > 0x100000000ull);
+  const uint64_t off_ph_tpr = grown->entry_offset(ph_tpr);
+  const uint64_t off_ph_cat = grown->entry_offset(ph_cat);
+  const uint64_t off_data_tpr = grown->entry_offset(data_tpr);
+  const uint64_t off_data_cat = grown->entry_offset(data_cat);
+  CHECK(off_ph_tpr >= 0x100000000ull && off_ph_cat >= 0x100000000ull);
+  CHECK(off_data_tpr >= 0x100000000ull && off_data_cat >= 0x100000000ull);
+  CHECK(grown->entry_size(ph_tpr) == 16 && grown->entry_size(ph_cat) == 16);
+  CHECK(grown->entry_size(data_tpr) == doa2u_tpr.size() && grown->entry_size(data_cat) == doa2u_cat.size());
+
+  // Exact reads at offsets >= 0x100000000 via afs::Overlay::Read (full payloads + sector-boundary slice).
+  std::vector<uint8_t> got_ph(16, 0), got_tpr(doa2u_tpr.size(), 0), got_cat(doa2u_cat.size(), 0), got_slice(64, 0);
+  CHECK(grown->Read(off_ph_tpr, got_ph.data(), got_ph.size()));
+  CHECK(got_ph == std::vector<uint8_t>(16, kFiller));
+  CHECK(grown->Read(off_data_tpr, got_tpr.data(), got_tpr.size()) && got_tpr == doa2u_tpr);
+  CHECK(grown->Read(off_data_cat, got_cat.data(), got_cat.size()) && got_cat == doa2u_cat);
+  CHECK(grown->Read(off_data_tpr + 2040, got_slice.data(), got_slice.size()));
+  CHECK(std::equal(got_slice.begin(), got_slice.end(), doa2u_tpr.begin() + 2040));
+
+  // Truncated 32-bit offset for ph_tpr points into non-0x77 suit filler in the lower 4 GiB.
+  uint8_t wrapped[16]{};
+  CHECK(grown->Read(off_ph_tpr & 0xFFFFFFFFull, wrapped, sizeof wrapped));
+  bool wrapped_differs = false;
+  for (uint8_t b : wrapped) wrapped_differs = wrapped_differs || (b != kFiller);
+  CHECK(wrapped_differs);
+
+  // Wire two Kasumi models pointing at entries ph_tpr/ph_cat (placeholder >= 4 GiB) and data_tpr/data_cat (real data >= 4 GiB).
+  FakeGuest g;
+  const uint32_t records_addr = 0x40000000;
+  const uint32_t table_addr = 0x50000000;
+  const auto put16 = [&](uint32_t at, uint16_t v) {
+    g.guest.Write(at, uint8_t(v >> 8));
+    g.guest.Write(at + 1, uint8_t(v));
+  };
+  const auto put32 = [&](uint32_t at, uint32_t v) {
+    g.guest.Write(at, uint8_t(v >> 24));
+    g.guest.Write(at + 1, uint8_t(v >> 16));
+    g.guest.Write(at + 2, uint8_t(v >> 8));
+    g.guest.Write(at + 3, uint8_t(v));
+  };
+  put32(doa4::costumes::kModelTable + 8 * 5 + 4, records_addr);
+  put16(records_addr + 0, 1640);
+  put16(records_addr + 2, 1641);
+  put16(records_addr + 8, 1642);
+  put16(records_addr + 10, 1643);
+  const uint16_t mapped[4] = {uint16_t(ph_tpr), uint16_t(ph_cat), uint16_t(data_tpr), uint16_t(data_cat)};
+  for (uint32_t i = 0; i < 4; ++i) {
+    const std::vector<uint8_t> row = doa4::file_rows::RowBytes(3, mapped[i]);
+    for (uint32_t b = 0; b < 4; ++b) g.guest.Write(table_addr + 4 * i + b, row[b]);
+  }
+  doa4::file_rows::Install({table_addr, 4});
+
+  doa4::costumes::GuardState state{};
+  state.records[5] = 2;
+  const Overlays overlays = {{"chrone.afs", grown}};
+  const std::string note = MarkEmptySlots(&state, g.guest, w.game, overlays);
+  CHECK(note.empty());
+  CHECK(state.empty_slot[5].contains(0));   // >4 GiB 16-byte 0x77 placeholder -> Slot::kEmpty
+  CHECK(!state.empty_slot[5].contains(1));  // >4 GiB real DOA2U payload -> Slot::kHoldsData
+  CHECK((MarksOf(state) == Marks{{5, 0}}));
+  std::printf("chrone_327_doa2u_gt4gib: entries=%u size=%.2f GiB ph_off=0x%llx data_off=0x%llx\n",
+              grown->entry_count(), double(grown->size()) / double(1ull << 30),
+              static_cast<unsigned long long>(off_ph_tpr), static_cast<unsigned long long>(off_data_tpr));
+}
+
 int main() {
   // Unbuffered: a run that dies mid-way still shows the FAIL lines printed before it.
   std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -2886,6 +2997,7 @@ int main() {
   TestExtraBlockRange624();
   TestPicksFileTag();
   TestMarkEmptySlotsPast4GiB();
+  TestChroneOverlay327SuitsAndDoa2uPast4GiB();
   std::string why;
   if (const std::optional<doa4_test::CostumeImage> image = doa4_test::LoadCostumeImage(&why)) {
     g_image = &*image;

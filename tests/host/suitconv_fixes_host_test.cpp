@@ -181,8 +181,8 @@ void TestFixTableShape() {
   Group("fix_table_shape");
   const auto fixes = SuitFixes();
   const auto suits = Suits();
-  CKF(fixes.size() == 286, "%zu rows", fixes.size());
-  CKF(suits.size() == 286, "%zu suits", suits.size());
+  CKF(fixes.size() == 327, "%zu rows", fixes.size());
+  CKF(suits.size() == 327, "%zu suits", suits.size());
   int b = 0, wrist = 0, holder = 0, neck = 0, chains = 0, head = 0, hair = 0, on_neck = 0, rest = 0;
   int slim = 0, soft_hem = 0, skirt_k1 = 0, bust_cover = 0, sarong_s2f = 0;
   int sarong_helena = 0, retail_sheet_lei = 0, retail_sheet_ayane = 0;
@@ -217,8 +217,8 @@ void TestFixTableShape() {
               "sarong_helena %d, retail_sheet_lei %d, retail_sheet_ayane %d\n",
               fixes.size(), b, wrist, holder, neck, chains, head, hair, on_neck, rest, slim, soft_hem, skirt_k1,
               bust_cover, sarong_s2f, sarong_helena, retail_sheet_lei, retail_sheet_ayane);
-  CK(b == 93 && wrist == 66 && holder == 44 && neck == 73 && chains == 33 && head == 2 && hair == 24 && on_neck == 1 &&
-     rest == 1 && slim == 286 && soft_hem == 5 && skirt_k1 == 5 && bust_cover == 5 && sarong_s2f == 4 &&
+  CK(b == 96 && wrist == 73 && holder == 46 && neck == 80 && chains == 46 && head == 2 && hair == 27 && on_neck == 1 &&
+     rest == 1 && slim == 327 && soft_hem == 5 && skirt_k1 == 5 && bust_cover == 5 && sarong_s2f == 4 &&
      sarong_helena == 4 && retail_sheet_lei == 3 && retail_sheet_ayane == 3);
 }
 
@@ -1398,7 +1398,7 @@ void TestPicksHelenaBows() {
       {"vle_sh_b", 517, 518}, {"vtn_on_y", X, X}, {"vtn_sp_e", X, X}, {"vtn_tk_b", X, X},
   };
   const auto& rows = doa4::suits::picks::kRows;
-  CKF(std::size(rows) == 286 && std::size(want) == 58, "%zu picks rows (286), %zu legacy table rows (58)",
+  CKF(std::size(rows) == 327 && std::size(want) == 58, "%zu picks rows (327), %zu legacy table rows (58)",
       std::size(rows), std::size(want));
   int n591_legacy = 0, n591_all = 0, equal = 0;
   for (size_t i = 0; i < std::size(rows); ++i) {
@@ -1420,8 +1420,8 @@ void TestPicksHelenaBows() {
     }
   }
   CKF(n591_legacy == 4, "%d legacy picks rows carry 591/592 (4: vhe_on_d, vhe_sk_a, vhe_on_l c2, vhe_cs_d)", n591_legacy);
-  CKF(n591_all == 23, "%d Wave 1 picks rows carry 591/592 (want 23)", n591_all);
-  std::printf("picks_helena_bows: %d/58 legacy rows' head parts equal the oracle manifest; %d/286 rows carry 591/592\n",
+  CKF(n591_all == 33, "%d Wave 1+2 picks rows carry 591/592 (want 33)", n591_all);
+  std::printf("picks_helena_bows: %d/58 legacy rows' head parts equal the oracle manifest; %d/327 rows carry 591/592\n",
               equal, n591_all);
 }
 
@@ -5067,28 +5067,34 @@ void TestChainPortShapeType1Box() {
   {
     auto f = make_box_fixture({0.2f, -0.2f, -0.1f, 0.16f, -0.03f, 0.17f});
     bool threw = false;
+    std::string what;
     try {
       const auto plan = chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
       CK(plan.has_value());
       if (plan) (void)chains::Build(*plan, f->objects, f->geos, f->bind4, f->chan2id, f->body, f->maps, false);
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
       threw = true;
+      what = e.what();
     }
-    CKF(threw, "inverted typ==1 box bounds must throw");
+    CKF(threw && what.find("invalid box") != std::string::npos && what.find("bounds") != std::string::npos,
+        "inverted typ==1 box bounds must throw invalid box bounds (got '%s')", what.c_str());
   }
 
   // Case 3: NaN bound -> must throw.
   {
     auto f = make_box_fixture({std::numeric_limits<float>::quiet_NaN(), 0.2f, -0.1f, 0.16f, -0.03f, 0.17f});
     bool threw = false;
+    std::string what;
     try {
       const auto plan = chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
       CK(plan.has_value());
       if (plan) (void)chains::Build(*plan, f->objects, f->geos, f->bind4, f->chan2id, f->body, f->maps, false);
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
       threw = true;
+      what = e.what();
     }
-    CKF(threw, "NaN typ==1 box bound must throw");
+    CKF(threw && what.find("invalid box") != std::string::npos && what.find("bounds") != std::string::npos,
+        "NaN typ==1 box bound must throw invalid box bounds (got '%s')", what.c_str());
   }
 }
 

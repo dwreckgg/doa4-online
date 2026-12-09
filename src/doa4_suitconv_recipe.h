@@ -16,16 +16,17 @@
 
 namespace doa4::suitconv {
 
-// The importer's version word, written into the manifest ("converter proto-4w1"). A build marker, not converter output: an
+// The importer's version word, written into the manifest ("converter proto-4w2"). A build marker, not converter output: an
 // installed manifest with another word gets the re-import line (suits_import::ReimportNote). proto-1e (Task 6c) marked the
 // Helena type-2 map fix of Task 6b; proto-2a (X040 Task 2) marks the 0.4.0 fixes level (Level::kX040); proto-2b (X040 Task
 // 10c) the 24 extra suits; proto-3a (X041 Task 2) the Stage 1 fixes level (Level::kX041); proto-3b (X042 Task 6) the Stage 2
 // fixes level (Level::kX042); proto-3c (X043) the seamless reflection/shadow copy pass (CopyMode::kSlimV2); proto-4w1
-// (Wave 1, Level::kX044) expands to 286 swimsuits with core-joint SelectCopy fallback, so proto-3c and older imports get
-// the re-import prompt too.
+// (Wave 1, Level::kX044) expands to 286 swimsuits with core-joint SelectCopy fallback; proto-4w2 (Wave 2, Level::kX044)
+// expands to 327 swimsuits with authored-cloth and chain-box extensions, so proto-4w1 and older imports get the re-import
+// prompt too.
 // The oracles' manifests carry their own word (oracle_042's says "converter x042-oracle"), so the gated oracle comparisons
 // treat the converter line as their one exception. The online checksum (suits::ImportChecksum) never reads it.
-inline constexpr std::string_view kConverterWord = "proto-4w1";
+inline constexpr std::string_view kConverterWord = "proto-4w2";
 
 // A cooperative cancel flag, shared by the caller and the converter's worker threads.
 class CancelToken {

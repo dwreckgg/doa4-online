@@ -1,13 +1,13 @@
-// Portable whole-suit test of the suit converter (Wave 1 / kX044, originally X040 Task 10 / X041 Task 8 / X042 Task 6 /
+// Portable whole-suit test of the suit converter (Wave 1+2 / kX044, originally X040 Task 10 / X041 Task 8 / X042 Task 6 /
 // X043): the same bytes on every PC. It includes no Windows header on any platform, so clang-cl builds it on Windows
 // (run_suitconv_fixes_posix_test.bat) and g++ / clang++ builds it on Linux from the same sources; every suit the converter
-// makes must have the sizes and SHA-1s of the recipe table's kSuits pins (out_tpr_* / out_cat_*, the approved Wave 1 /
+// makes must have the sizes and SHA-1s of the recipe table's kSuits pins (out_tpr_* / out_cat_*, the approved Wave 1+2 /
 // kX044 files) on both.
 //
 // Environment variables, both optional and read-only: DOA4_SUITCONV_DISC (the DOAX2 image or an extracted folder) and
 // DOA4_SUITCONV_GAME_DIR (the DOA4 game folder). With both set: the inputs are opened with the import's own tables
 // (CheckedDiscEntries / CheckedGameEntries, the 0.4.0/0.4.2 fix entries included), CheckDisc and CheckGame must say kOk
-// with nothing mismatched, and all 286 suits are converted at Level::kX044 in table order. Each converted suit prints
+// with nothing mismatched, and all 327 suits are converted at Level::kX044 in table order. Each converted suit prints
 //   <girl> <design> <colour> <tpr sha1> <cat sha1>
 // (the SHA-1s are those of the converted bytes, never the pins), then a line "time <stem> <seconds>"; the
 // first form is the same text on every PC, so two logs can be compared. With neither set the section is skipped; with
@@ -71,10 +71,10 @@ static bool IsSha1Hex(const char* s) {
   return s && std::strlen(s) == 40 && std::strspn(s, "0123456789abcdef") == 40;
 }
 
-// The table itself: 286 rows, 286 different disambiguated stems, every row with a girl and with usable pins.
+// The table itself: 327 rows, 327 different disambiguated stems, every row with a girl and with usable pins.
 static void TestTable() {
-  Check(Suits().size() == 286, "table: %zu suits, want 286", Suits().size());
-  Check(std::size(doa4::suits::picks::kRows) == 286, "table: %zu picks rows, want 286",
+  Check(Suits().size() == 327, "table: %zu suits, want 327", Suits().size());
+  Check(std::size(doa4::suits::picks::kRows) == 327, "table: %zu picks rows, want 327",
         std::size(doa4::suits::picks::kRows));
   std::set<std::string> stems;
   for (size_t i = 0; i < Suits().size(); ++i) {
@@ -87,7 +87,7 @@ static void TestTable() {
     Check(s.out_cat_size > 0 && IsSha1Hex(s.out_cat_sha1), "table %s: the .cat pin is not a size and 40 hex digits",
           stem.c_str());
   }
-  Check(stems.size() == 286, "table: %zu different file stems, want 286", stems.size());
+  Check(stems.size() == 327, "table: %zu different file stems, want 327", stems.size());
 }
 
 static bool CheckSide(const char* side, const InputCheck& c) {
@@ -162,7 +162,7 @@ static void TestAllSuits() {
     if (ConvertOne(*set, i, Suits()[i])) ++converted;
   }
   // the literal, not the table's size or the loop's bound: a loop that stops early must not end green
-  Check(converted == 286, "count: %d suits converted, want 286", converted);
+  Check(converted == 327, "count: %d suits converted, want 327", converted);
 }
 
 int main() {

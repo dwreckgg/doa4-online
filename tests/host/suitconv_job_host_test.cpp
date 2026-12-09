@@ -176,7 +176,7 @@ static void WriteText(const fs::path& p, const std::string& text) {
 // The fake world
 // ---------------------------------------------------------------------------------------------------------------
 
-constexpr int kSuits = 286;
+constexpr int kSuits = 327;
 constexpr int kTotalWrites = 2 * kSuits + 2;  // marker (1) + 2 files per suit + manifest (1)
 static const char* kMarker = ".doa4-suitconv";
 
@@ -565,10 +565,10 @@ static void TestBytesNeeded() {
   uint64_t refs = 0;
   for (const SuitRecipe& s : Suits()) refs += s.out_tpr_size + s.out_cat_size;
   const std::string manifest = ReferenceManifestText(Suits());
-  // Wave 1 (286 suits, proto-4w1): the reference manifest is 48,846 bytes and the space an import needs is
-  // 2,969,344,094 bytes (the 572 reference sizes = 2,902,186,384, that manifest once, and 64 MiB).
-  CKF(manifest.size() == 48846, "manifest %zu", manifest.size());
-  CKF(BytesNeeded() == 2969344094ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
+  // Wave 2 (327 suits, proto-4w2): the reference manifest is 55,844 bytes and the space an import needs is
+  // 3,444,742,452 bytes (the 654 reference sizes = 3,377,577,744, that manifest once, and 64 MiB).
+  CKF(manifest.size() == 55844, "manifest %zu", manifest.size());
+  CKF(BytesNeeded() == 3444742452ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
   CK(BytesNeeded() == refs + manifest.size() + (uint64_t(64) << 20));
   CK(BytesNeeded() != refs + 2 * manifest.size() + (uint64_t(64) << 20));
   // The table overload follows the table it is given (a fake table has other sizes, hence another manifest length).
@@ -585,20 +585,20 @@ static void TestBytesNeeded() {
 static void TestDefaultsAreProduction() {
   Group("defaults_are_production");
   {
-    // X044 / Wave 1: the import checks the 576 deduplicated recipe disc entries plus the 3 fix disc entries (579)
-    // and 21 game entries plus 8 fix game entries (29), and converts at kX044 (proto-4w1, 286 suits).
+    // X044 / Wave 2: the import checks the 658 deduplicated recipe disc entries plus the 3 fix disc entries (661)
+    // and 21 game entries plus 8 fix game entries (29), and converts at kX044 (proto-4w2, 327 suits).
     const Hooks d;
-    CKF(d.disc.size() == 579 && d.game.size() == 29, "default tables %zu / %zu", d.disc.size(), d.game.size());
+    CKF(d.disc.size() == 661 && d.game.size() == 29, "default tables %zu / %zu", d.disc.size(), d.game.size());
     CK(d.disc.data() == CheckedDiscEntries().data() && d.game.data() == CheckedGameEntries().data());
     auto same = [](const EntryRef& a, const EntryRef& b) {
       return a.arc == b.arc && a.index == b.index && a.size == b.size && std::string(a.sha1) == b.sha1;
     };
-    bool fix_tail = d.disc.size() == 579 && d.game.size() == 29 && FixDiscEntries().size() == 3 && FixGameEntries().size() == 8;
-    for (size_t i = 0; fix_tail && i < 3; ++i) fix_tail = same(d.disc[576 + i], FixDiscEntries()[i]);
+    bool fix_tail = d.disc.size() == 661 && d.game.size() == 29 && FixDiscEntries().size() == 3 && FixGameEntries().size() == 8;
+    for (size_t i = 0; fix_tail && i < 3; ++i) fix_tail = same(d.disc[658 + i], FixDiscEntries()[i]);
     for (size_t i = 0; fix_tail && i < 8; ++i) fix_tail = same(d.game[21 + i], FixGameEntries()[i]);
     CK(fix_tail);
-    bool head = d.disc.size() >= 576 && d.game.size() >= 21;
-    for (size_t i = 0; head && i < 576; ++i) head = same(d.disc[i], DiscEntries()[i]);
+    bool head = d.disc.size() >= 658 && d.game.size() >= 21;
+    for (size_t i = 0; head && i < 658; ++i) head = same(d.disc[i], DiscEntries()[i]);
     for (size_t i = 0; head && i < 21; ++i) head = same(d.game[i], GameEntries()[i]);
     CK(head);
     CK(kImportLevel == Level::kX044);
@@ -611,7 +611,7 @@ static void TestDefaultsAreProduction() {
   const ImportResult r = job->result();
   CKF(Is(r, Outcome::kWrongDisc), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
   CK(!r.detail.empty());
-  CKF(r.bytes_needed == 2969344094ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
+  CKF(r.bytes_needed == 3444742452ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
   CK(r.bytes_free > 0);  // the production free_bytes ran
   CK_SAME(before, SnapTree(w.root), "the root after a refused default import");
   // 2. The fake tables with the production read and convert hooks: the real ReadSuitInputs cannot read the real entries out of
@@ -748,7 +748,8 @@ static void TestCancelInEachPhase() {
   for (Phase p : phases) {
     World w(std::string("cancel_in_") + PhaseName(p));
     w.WriteCurrent(w.Cur(), "cur", true);
-    for (int& d : w.delay_ms) d = 50;  // a converter that sleeps 50 ms per suit
+    if (p == Phase::kConverting)
+      for (int& d : w.delay_ms) d = 50;  // a converter that sleeps 50 ms per suit so converting is caught mid-phase
     w.phase_hook = [p](Phase now) {
       if (now == p) SleepMs(50);  // the phase lasts long enough to be hit
     };
@@ -904,10 +905,10 @@ static void TestAllFail() {
 static void TestOverBudgetSkipped() {
   Group("over_budget_skipped");
   World w("over_budget_skipped");
-  // vks is suits 0-3 (.tpr sizes 2000, 2037, 2074, 2111), extra suits 34-36 (3258, 3295, 3332), and 25 Wave 1 suits;
+  // vks is suits 0-3 (.tpr sizes 2000, 2037, 2074, 2111), extra suits 34-36 (3258, 3295, 3332), and 32 Wave 1+2 suits;
   // vay is suits 4-6 (.cat sizes 544, 555, 566) and 38 Wave 1 suits. A file is over budget when it is LARGER than the budget:
   // suit 2 (== budget) is kept, suit 3 skipped; suit 5 kept, suit 6 skipped; every later vks (.tpr > 2074) and vay (.cat > 555)
-  // suit is skipped too (29 vks + 39 vay = 68 skipped).
+  // suit is skipped too (36 vks + 39 vay = 75 skipped).
   CK(w.outs[2].tpr.size() == 2074 && w.outs[3].tpr.size() == 2111 && w.outs[5].cat.size() == 555 &&
      w.outs[6].cat.size() == 566);
   CK(std::string(w.suits[3].girl) == "vks" && std::string(w.suits[6].girl) == "vay");
@@ -922,7 +923,7 @@ static void TestOverBudgetSkipped() {
       expect_skip.insert(i);
     }
   }
-  CKF(expect_skip_vec.size() == 68, "expected %zu over-budget suits", expect_skip_vec.size());
+  CKF(expect_skip_vec.size() == 75, "expected %zu over-budget suits", expect_skip_vec.size());
   for (GirlRecipe& g : w.girls) {
     if (std::string(g.girl) == "vks") g.budget_tpr = 2074;
     if (std::string(g.girl) == "vay") g.budget_cat = 555;
@@ -962,7 +963,7 @@ static void TestReferenceMismatchKept() {
   CK(w.LogCount("suit " + LabelOf(11) + ": output differs from the reference build (" + cat_sha + ")") == 1);
   CK(w.LogCount("suit " + LabelOf(12) + ": output differs from the reference build (" + tpr_sha + ")") == 1);
   CKF(w.LogCount("differs from the reference") == 2, "%d log lines", w.LogCount("differs from the reference"));
-  CheckImportFolder(w, w.Cur(), {}, "all 286 kept");  // the suits are in the folder and the manifest, with their own hashes
+  CheckImportFolder(w, w.Cur(), {}, "all 327 kept");  // the suits are in the folder and the manifest, with their own hashes
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1306,7 +1307,7 @@ static void TestEachSwapState() {
     CK(held != nullptr);
     const ImportResult r = RunJob(w, w.MakeHooks(), 2);
     CKF(Is(r, Outcome::kSwapPending), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
-    // .new now holds the FRESH import (286 suits), not the leftover (5).
+    // .new now holds the FRESH import (327 suits), not the leftover (5).
     CK(SuitLines(ReadText(w.New() / "manifest.txt")) == kSuits);
     CK(w.LogCount("blocked") >= 1);
     held.reset();
@@ -2776,8 +2777,8 @@ static void TestRealImportEqualsOracle() {
   const Oracle& oracle = LoadOracle(env);
   const RealRun run = RunRealImport(env, "equals_oracle", {});
   CheckRealImport("real import", run, oracle);
-  CK(run.files.size() == size_t(kTotalWrites));  // the 572 suit files, manifest.txt and the marker
-  // The folder the job wrote is accepted by the game's own loader: all 286 suits pass every check, none skipped. (The loader
+  CK(run.files.size() == size_t(kTotalWrites));  // the 654 suit files, manifest.txt and the marker
+  // The folder the job wrote is accepted by the game's own loader: all 327 suits pass every check, none skipped. (The loader
   // keeps the files open for the rest of the process.)
   {
     std::string why;

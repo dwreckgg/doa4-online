@@ -810,14 +810,15 @@ static void TestFinalSnapshotDecidesCount() {
 }
 
 static void TestReimportNote() {
-  // Wave 1: proto-4w1 (286 suits, Level::kX044) is current; proto-3c and older imports are told to re-import.
+  // Wave 2: proto-4w2 (327 suits, Level::kX044) is current; proto-4w1 and older imports are told to re-import.
   CHECK(!ReimportNote("proto-1e").empty());
   CHECK(ReimportNote("proto-2a") == std::string(kReimportLine));
   CHECK(ReimportNote("proto-2b") == std::string(kReimportLine));
   CHECK(ReimportNote("proto-3a") == std::string(kReimportLine));
   CHECK(ReimportNote("proto-3b") == std::string(kReimportLine));
   CHECK(ReimportNote("proto-3c") == std::string(kReimportLine));
-  CHECK(ReimportNote("proto-4w1").empty());
+  CHECK(ReimportNote("proto-4w1") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-4w2").empty());
   CHECK(ReimportNote(sc::kConverterWord).empty());
   // Task 6c: imports made before the Helena map fix carry proto-1d and are told to re-import.
   CHECK(ReimportNote("proto-1d") == std::string(kReimportLine));

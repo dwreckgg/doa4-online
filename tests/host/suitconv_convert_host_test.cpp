@@ -4356,7 +4356,6 @@ static tpr::Decl MakeSynthStrideDecl(uint32_t stride) {
 static uint32_t ReadBe32(const std::vector<uint8_t>& b, size_t o) {
   return (uint32_t(b[o]) << 24) | (uint32_t(b[o + 1]) << 16) | (uint32_t(b[o + 2]) << 8) | b[o + 3];
 }
-static float ReadBeF32(const std::vector<uint8_t>& b, size_t o) { return std::bit_cast<float>(ReadBe32(b, o)); }
 
 // Review Focus #4: duplicate-joint accessory tie-breaking (vcr_sk_l sid=39).
 static void TestAccessoryDuplicateJoint() {

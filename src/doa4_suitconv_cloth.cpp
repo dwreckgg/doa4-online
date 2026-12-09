@@ -672,7 +672,7 @@ void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const SheetSpec& 
         const Vec3 delta_src{sv[0] - (n_old[0] + sj[0]), sv[1] - (n_old[1] + sj[1]), sv[2] - (n_old[2] + sj[2])};
         const double err_src = MathDist(delta_src, Vec3{0.0, 0.0, 0.0});
         const Vec3 delta_new{v_loc[0] - n_new[0], v_loc[1] - n_new[1], v_loc[2] - n_new[2]};
-        if (err_src < 0.001 || MathDist(delta_new, delta_src) >= 0.002) worst = PyMax(worst, err_new);
+        if (!(err_src >= 0.001 && MathDist(delta_new, delta_src) < 0.002)) worst = PyMax(worst, err_new);
       } else {
         worst = PyMax(worst, err_new);
       }
