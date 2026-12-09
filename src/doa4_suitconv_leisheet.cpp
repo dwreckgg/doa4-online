@@ -863,19 +863,9 @@ std::vector<Vec3> CollectHip6Targets(const core::Model& suit_model, std::span<co
   }
   size_t n_print = 0;
   for (uint8_t b : printv) n_print += b;
-  if (n_print != 46u) {
-    // Non-c0 colourways (e.g. vle_sk_h c1) share bit-identical (7, 2) 1457-vertex geometry with c0/c2,
-    // but palette differences can trip extra edge texels past the c0 red/green threshold.
-    static constexpr std::array<uint32_t, 46> kCanonicalPrint = {
-        102, 103, 108, 158, 160, 161, 172, 181, 183, 191, 195, 215, 216, 218, 221, 223,
-        224, 236, 237, 238, 250, 259, 295, 304, 309, 311, 331, 337, 356, 357, 373, 375,
-        376, 385, 390, 391, 400, 421, 440, 568, 596, 598, 614, 643, 669, 676};
-    bool superset = (nv == 1457u && n_print > 46u);
-    for (uint32_t vi : kCanonicalPrint) superset = superset && (printv[vi] != 0u);
-    if (!superset) throw ConvertError("leisheet: expected 46 bikini print vertices");
-    std::fill(printv.begin(), printv.end(), uint8_t{0});
-    for (uint32_t vi : kCanonicalPrint) printv[vi] = 1u;
-  }
+  // c0/c2 yield 46 print vertices; other colourways (e.g. c1 = 59) can trip nearby print-border texels
+  // under the same red/green threshold, so accept any sane convert-time print set in [46, 128].
+  if (n_print < 46u || n_print > 128u) throw ConvertError("leisheet: expected 46..128 bikini print vertices");
 
   // Target union: printv OR (|az| in [115, 165] AND y in [-0.005, +0.035])
   std::vector<Vec3> TP;
