@@ -3680,12 +3680,13 @@ static void TestT1RefusalConvert() {
   if (!set) return;
   const struct {
     const char* recipe;
+    const char* girl;
     const char* design;
-    int colour;  // the design's own row: FixFor looks up both
+    int colour;  // the design's own row: FixFor looks up (girl, design, colour)
     const char* what;
   } rows[] = {
-      {"vcr_on_n", "vls_on_j", 1, "wrist twist: side 0x04: layout A, the fix table says B"},
-      {"vls_on_j", "vcr_on_n", 0, "wrist twist: side 0x04: layout B, the fix table says A"},
+      {"vcr_on_n", "vls", "vls_on_j", 1, "wrist twist: side 0x04: layout A, the fix table says B"},
+      {"vls_on_j", "vcr", "vcr_on_n", 0, "wrist twist: side 0x04: layout B, the fix table says A"},
   };
   int n = 0;
   for (const auto& r : rows) {
@@ -3698,6 +3699,7 @@ static void TestT1RefusalConvert() {
     if (!girl) continue;
     const SuitInputs in = ReadSuitInputs(*set, *src, *girl);
     SuitRecipe wrong = *src;
+    wrong.girl = r.girl;
     wrong.design = r.design;
     wrong.colour = r.colour;
     ConvertFailure fo, fx;
@@ -3784,8 +3786,9 @@ static void TestE1GateByTable() {
   if (!girl) return;
   const SuitInputs in = ReadSuitInputs(*set, *src, *girl);
   SuitRecipe as = *src;
+  as.girl = "vht";
   as.design = "vht_cs_f";
-  as.colour = 0;  // FixFor looks up design and colour
+  as.colour = 0;  // FixFor looks up (girl, design, colour)
   CKF(FixFor(as).wrist_w && !FixFor(as).holder_palette_ref && FixFor(*src).holder_palette_ref,
       "fixture: vht_cs_f's row has wrist_w and no E1, vco_sk_c's has E1");
   MemTrace to, ta;
@@ -4105,6 +4108,144 @@ static void TestOracle041Kasumi() {
               tpr_ok ? "equal" : "DIFF", x->cat.size(), got_cat_sha.c_str(), cat_ok ? "equal" : "DIFF");
 }
 
+// X044 Task 4: deterministic core-joint fallback in SelectCopy when overall mean >= 0.005 due to outlier accessory
+// joints, plus ambiguity refusal when two copies both have core30 < 0.01, plus NaN rejection and no-fit fallback.
+static void TestSelectCopyCoreJointFallback() {
+  Group("select_copy_core_joint_fallback");
+  auto make_body = [](int n) {
+    core::Model body;
+    for (int i = 0; i < n; ++i) {
+      tpr::Node nd;
+      nd.id = i;
+      nd.parent = i == 0 ? -1 : 0;
+      if (i == 0) {
+        for (int c = 1; c < n; ++c) nd.children.push_back(c);
+      }
+      body.hie.push_back(nd);
+      body.id2node.Set(i, i);
+      body.joint.Set(i, {double(i) * 0.1, 0.0, 0.0});
+    }
+    return body;
+  };
+  auto add_copy = [](core::Model& suit, int base_id, const std::vector<core::Vec3>& pts) {
+    const int64_t root_idx = static_cast<int64_t>(suit.hie.size());
+    for (size_t i = 0; i < pts.size(); ++i) {
+      tpr::Node nd;
+      nd.id = base_id + static_cast<int64_t>(i);
+      nd.parent = i == 0 ? -1 : root_idx;
+      if (i == 0) {
+        for (size_t c = 1; c < pts.size(); ++c) nd.children.push_back(root_idx + static_cast<int64_t>(c));
+      }
+      const int64_t node_idx = static_cast<int64_t>(suit.hie.size());
+      suit.hie.push_back(nd);
+      suit.id2node.Set(nd.id, node_idx);
+      suit.joint.Set(nd.id, pts[i]);
+    }
+  };
+
+  const core::Model body = make_body(39);
+  std::vector<core::Vec3> exact_with_outliers, shifted;
+  for (int i = 0; i < 39; ++i) {
+    exact_with_outliers.push_back({double(i) * 0.1, i >= 37 ? 0.24 : 0.0, 0.0});
+    shifted.push_back({double(i) * 0.1, 0.0154, 0.0});
+  }
+
+  // Case 1: copy 0 matches 37/39 joints to 0.0 + 2 outliers at 0.24 (mean 0.012308 >= 0.005, core30 0.0, exact 37),
+  // copy 1 shifted by 0.0154 -> returns copy 0 ids deterministically.
+  {
+    core::Model suit;
+    add_copy(suit, 0, exact_with_outliers);
+    add_copy(suit, 100, shifted);
+    std::optional<std::set<int64_t>> keep;
+    std::string err;
+    try {
+      keep = core::SelectCopy(suit, body);
+    } catch (const std::exception& e) {
+      err = e.what();
+    }
+    CKF(keep.has_value(), "copy 0 fallback should succeed (err: %s)", err.c_str());
+    std::set<int64_t> want;
+    for (int i = 0; i < 39; ++i) want.insert(i);
+    CKF(keep && *keep == want, "copy 0 ids mismatch (size %zu)", keep ? keep->size() : size_t(0));
+  }
+
+  // Case 2: reversed order (copy 0 shifted, copy 1 exact+outliers) -> returns copy 1 ids.
+  {
+    core::Model suit;
+    add_copy(suit, 0, shifted);
+    add_copy(suit, 100, exact_with_outliers);
+    std::optional<std::set<int64_t>> keep;
+    std::string err;
+    try {
+      keep = core::SelectCopy(suit, body);
+    } catch (const std::exception& e) {
+      err = e.what();
+    }
+    CKF(keep.has_value(), "copy 1 fallback should succeed (err: %s)", err.c_str());
+    std::set<int64_t> want;
+    for (int i = 100; i < 139; ++i) want.insert(i);
+    CKF(keep && *keep == want, "copy 1 ids mismatch (size %zu)", keep ? keep->size() : size_t(0));
+  }
+
+  // Case 3: both copies have core30 < 0.01 (copy 0: 0.0, copy 1: 0.005) -> throws "two suit copies fit the body".
+  {
+    std::vector<core::Vec3> close_with_outliers;
+    for (int i = 0; i < 39; ++i) {
+      close_with_outliers.push_back({double(i) * 0.1, i >= 37 ? 0.24 : 0.005, 0.0});
+    }
+    core::Model suit;
+    add_copy(suit, 0, exact_with_outliers);
+    add_copy(suit, 100, close_with_outliers);
+    const std::string err = ErrOf([&] { (void)core::SelectCopy(suit, body); });
+    CKF(err.find("two suit copies fit the body") != std::string::npos, "ambiguous fallback err: '%s'", err.c_str());
+  }
+
+  // Case 4: NaN joint distance -> throws "select_copy: NaN joint distance".
+  {
+    std::vector<core::Vec3> with_nan = exact_with_outliers;
+    with_nan[38][1] = std::numeric_limits<double>::quiet_NaN();
+    core::Model suit;
+    add_copy(suit, 0, with_nan);
+    add_copy(suit, 100, shifted);
+    const std::string err = ErrOf([&] { (void)core::SelectCopy(suit, body); });
+    CKF(err.find("select_copy: NaN joint distance") != std::string::npos, "NaN fallback err: '%s'", err.c_str());
+  }
+
+  // Case 5: neither copy fits (both shifted by 0.0154) -> throws "no suit copy fits the body".
+  {
+    core::Model suit;
+    add_copy(suit, 0, shifted);
+    add_copy(suit, 100, shifted);
+    const std::string err = ErrOf([&] { (void)core::SelectCopy(suit, body); });
+    CKF(err.find("no suit copy fits the body") != std::string::npos, "no-fit err: '%s'", err.c_str());
+  }
+}
+
+// X044 Task 4: FixFor disambiguates by (girl, design, colour) — looking up vle_hn_a c0 for girl="vks" returns
+// Kasumi's SuitFix row (neck=kKasAA, slim=true), whereas girl="vle" (not yet in the 58-suit table) falls back to the
+// all-off default row rather than returning Kasumi's SuitFix.
+static void TestFixForDisambiguatesByGirl() {
+  Group("fix_for_disambiguates_by_girl");
+  CK(Level::kX044 > Level::kX043);
+  SuitRecipe kas = Suits()[0];
+  kas.design = "vle_hn_a";
+  kas.colour = 0;
+  kas.girl = "vks";
+  const SuitFix& kf = FixFor(kas);
+  CKF(std::string_view(kf.girl) == "vks" && std::string_view(kf.design) == "vle_hn_a" && kf.colour == 0 &&
+          kf.neck == NeckHead::kKasAA && kf.slim,
+      "vks vle_hn_a c0: girl='%s' design='%s' colour=%d neck=%d slim=%d", kf.girl, kf.design, kf.colour, int(kf.neck),
+      int(kf.slim));
+
+  SuitRecipe lei = kas;
+  lei.girl = "vle";
+  const SuitFix& lf = FixFor(lei);
+  CKF(std::string_view(lf.girl).empty() && std::string_view(lf.design).empty() && lf.colour == 0 &&
+          lf.neck == NeckHead::kNone && !lf.slim,
+      "vle vle_hn_a c0 should fall back to all-off row, got girl='%s' design='%s' colour=%d neck=%d slim=%d", lf.girl,
+      lf.design, lf.colour, int(lf.neck), int(lf.slim));
+}
+
 // suitconv_fixes_host_test.cpp (linked into this exe): the 0.4.0 fixes' groups, counted into this summary line.
 void RunFixesGroups(int* checks, int* failures);
 
@@ -4173,6 +4314,8 @@ int main() {
   RunGroup(TestH4AbsM1, "h4_abs_m1");
   RunGroup(TestWaistBandShortFails, "waist_band_short_fails");
   RunGroup(TestWaistSynthetic, "waist_synthetic");
+  RunGroup(TestSelectCopyCoreJointFallback, "select_copy_core_joint_fallback");
+  RunGroup(TestFixForDisambiguatesByGirl, "fix_for_disambiguates_by_girl");
   RunGroup([] { RunFixesGroups(&g_checks, &g_failures); }, "suitconv_fixes");  // suitconv_fixes_host_test.cpp
   std::printf("skipped sections: %d\n", g_skipped);
   if (g_failures) {

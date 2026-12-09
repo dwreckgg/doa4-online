@@ -522,6 +522,7 @@ std::optional<std::set<int64_t>> SelectCopy(const Model& suit, const Model& body
       double best = 0.0;
       for (const auto& [j, bj] : body.joint.items()) {
         const double d = Dist(sj, bj);
+        Assert(!std::isnan(d), "select_copy: NaN joint distance");
         if (first || d < best) best = d;
         first = false;
       }
@@ -539,14 +540,68 @@ std::optional<std::set<int64_t>> SelectCopy(const Model& suit, const Model& body
       t += (i ? ", (" : "(") + ReprD(v[i].s) + ", " + ReprI(v[i].r) + ", " + ReprInts(v[i].ids) + ")";
     return t + "]";
   };
-  Assert(best.s < 0.005, "('no suit copy fits the body', " + repr_scored(scored, 3) + ")");
-  const Scored& second = sorted[1];
-  if (best.s == 0.0 && second.s > 0.0) {
-    // (report only)
-  } else {
-    Assert(second.s > 0.01, "('two suit copies fit the body', " + repr_scored(sorted, 2) + ")");
+  if (best.s < 0.005) {
+    const Scored& second = sorted[1];
+    if (best.s == 0.0 && second.s > 0.0) {
+      // (report only)
+    } else {
+      Assert(second.s > 0.01, "('two suit copies fit the body', " + repr_scored(sorted, 2) + ")");
+    }
+    return std::set<int64_t>(best.ids.begin(), best.ids.end());
   }
-  return std::set<int64_t>(best.ids.begin(), best.ids.end());
+  // Core-joint fallback (kX044): when outlier accessory joints push the overall mean >= 0.005, score each copy by the
+  // mean of its smallest K = min(30, N) nearest-body distances and count exact matches (< 0.001).
+  struct CoreScored {
+    double core_s;
+    int64_t r;
+    std::vector<int64_t> ids;
+    size_t exact;
+    bool operator<(const CoreScored& o) const {
+      return std::tie(core_s, r, ids) < std::tie(o.core_s, o.r, o.ids);
+    }
+  };
+  std::vector<CoreScored> core_sorted;
+  core_sorted.reserve(big.size());
+  for (const auto& [r, ids] : big) {
+    std::vector<double> dists;
+    dists.reserve(ids.size());
+    for (int64_t i : ids) {
+      const Vec3& sj = suit.joint.At(i);
+      bool first = true;
+      double nearest = 0.0;
+      for (const auto& [j, bj] : body.joint.items()) {
+        const double d = Dist(sj, bj);
+        Assert(!std::isnan(d), "select_copy: NaN joint distance");
+        if (first || d < nearest) nearest = d;
+        first = false;
+      }
+      if (first) Fail("ValueError: min() arg is an empty sequence");
+      Assert(!std::isnan(nearest), "select_copy: NaN joint distance");
+      dists.push_back(nearest);
+    }
+    std::sort(dists.begin(), dists.end());
+    size_t exact = 0;
+    for (double d : dists)
+      if (d < 0.001) ++exact;
+    const size_t k = std::min<size_t>(30, dists.size());
+    num::PySum core_sum;
+    for (size_t idx = 0; idx < k; ++idx) core_sum.Add(dists[idx]);
+    const double core_s = num::PyRoundDigits(PyDiv(core_sum.Result(), double(k)), 6);
+    core_sorted.push_back({core_s, r, ids, exact});
+  }
+  std::stable_sort(core_sorted.begin(), core_sorted.end());
+  if (core_sorted[0].core_s < 0.001 && core_sorted[0].exact >= 30) {
+    auto repr_core = [](const std::vector<CoreScored>& v, size_t n) {
+      std::string t = "[";
+      for (size_t i = 0; i < v.size() && i < n; ++i)
+        t += (i ? ", (" : "(") + ReprD(v[i].core_s) + ", " + ReprI(v[i].r) + ", " + ReprInts(v[i].ids) + ")";
+      return t + "]";
+    };
+    Assert(core_sorted[1].core_s > 0.01, "('two suit copies fit the body', " + repr_core(core_sorted, 2) + ")");
+    return std::set<int64_t>(core_sorted[0].ids.begin(), core_sorted[0].ids.end());
+  }
+  Assert(best.s < 0.005, "('no suit copy fits the body', " + repr_scored(scored, 3) + ")");
+  return std::nullopt;
 }
 
 // ------------------------------------------------------------------ accessory_ids (line 317)

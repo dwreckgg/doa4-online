@@ -973,7 +973,7 @@ struct ImportJob::Impl {
     const SuitRecipe& suit = hooks.suits[i];
     const auto skip = [&](const std::string& stage, const std::string& why) {
       slot.skipped = true;
-      slot.skip = SkippedSuit{pick.Label(), stage, why};
+      slot.skip = SkippedSuit{pick.Key(), stage, why};
       Finished(n_suits);
     };
     const GirlRecipe* girl = nullptr;
@@ -1027,7 +1027,7 @@ struct ImportJob::Impl {
     const bool cat_differs = slot.cat_sha != suit.out_cat_sha1;
     if (tpr_differs || cat_differs) {
       slot.differs = true;
-      Log("suit " + pick.Label() + ": output differs from the reference build (" +
+      Log("suit " + pick.Key() + ": output differs from the reference build (" +
           (tpr_differs ? slot.tpr_sha : slot.cat_sha) + ")");
     }
 
@@ -1073,9 +1073,13 @@ struct ImportJob::Impl {
     const int n_suits = int(picks.size());
 
     if (hooks.suits.size() != picks.size()) return fin(Outcome::kFailed, "the recipe tables do not match the picks");
-    for (size_t i = 0; i < picks.size(); ++i)
-      if (picks[i].design != hooks.suits[i].design || picks[i].colour != hooks.suits[i].colour)
+    for (size_t i = 0; i < picks.size(); ++i) {
+      const SuitRecipe& s = hooks.suits[i];
+      const dsuits::Suit& p = picks[i];
+      const GirlRecipe* g = s.girl ? FindGirl(s.girl) : nullptr;
+      if (!g || g->character != p.character || !s.design || p.design != s.design || p.colour != s.colour)
         return fin(Outcome::kFailed, "the recipe tables do not match the picks");
+    }
     uint64_t check_total = 0;
     for (const EntryRef& e : hooks.disc) check_total += e.size;
     for (const EntryRef& e : hooks.game) check_total += e.size;
@@ -1160,7 +1164,7 @@ struct ImportJob::Impl {
     std::vector<Slot> slots(picks.size());
     std::atomic<size_t> next{0};
     int workers = req.workers;
-    if (workers <= 0) workers = int(std::clamp<int>(int(std::thread::hardware_concurrency()) - 1, 1, 4));
+    if (workers <= 0) workers = int(std::clamp<int>(int(std::thread::hardware_concurrency()) - 1, 1, 8));
     workers = std::min(workers, n_suits);
     std::vector<std::thread> pool;
     pool.reserve(size_t(workers));  // before any thread exists: the emplace_backs below cannot allocate
@@ -1243,7 +1247,7 @@ struct ImportJob::Impl {
     for (size_t i = 0; i < slots.size(); ++i) {
       if (slots[i].skipped) r.skipped.push_back(slots[i].skip);
       if (slots[i].converted) ++converted;
-      if (slots[i].differs) r.differs_from_reference.push_back(picks[i].Label());
+      if (slots[i].differs) r.differs_from_reference.push_back(picks[i].Key());
     }
     if (converted == 0) {
       Discard(nw);
@@ -1377,7 +1381,11 @@ std::unique_ptr<ImportJob> ImportJob::StartForTest(ImportRequest request, Hooks 
   auto impl = std::make_shared<Impl>();
   impl->req = std::move(request);
   impl->hooks = std::move(hooks);
-  impl->io.reserve(64);  // the job's thread and at most 58 workers (one per suit) register without allocating
+  int workers = impl->req.workers;
+  if (workers <= 0) workers = int(std::clamp<int>(int(std::thread::hardware_concurrency()) - 1, 1, 8));
+  if (!impl->hooks.suits.empty() && size_t(workers) > impl->hooks.suits.size())
+    workers = int(impl->hooks.suits.size());
+  impl->io.reserve(std::max<size_t>(64, size_t(std::max(workers, 1)) + 4));
   std::shared_ptr<Impl> self = impl;
   std::unique_ptr<ImportJob> job(new ImportJob(std::move(impl)));
   Impl* raw = self.get();

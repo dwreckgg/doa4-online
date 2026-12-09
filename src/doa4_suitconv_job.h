@@ -83,13 +83,13 @@
 
 namespace doa4::suitconv {
 
-// The level the import converts at: every m1 and 0.4.0 fix stage plus Stage 1 (X041), Stage 2 (X042), and seamless
-// reflection/shadow copies (X043 / CopyMode::kSlimV2).
-inline constexpr Level kImportLevel = Level::kX043;
+// The level the import converts at: every m1 and 0.4.0 fix stage plus Stage 1 (X041), Stage 2 (X042), seamless
+// reflection/shadow copies (X043 / CopyMode::kSlimV2), and X044 (core-joint SelectCopy fallback).
+inline constexpr Level kImportLevel = Level::kX044;
 
 struct ImportRequest {
   std::filesystem::path doax2, game_root, user_data;
-  int workers = 0;  // 0: clamp(hardware_concurrency - 1, 1, 4)
+  int workers = 0;  // 0: clamp(hardware_concurrency - 1, 1, 8)
   std::function<void(std::string_view)> log;  // may be empty; called from worker threads (calls are serialised); may throw
 };
 

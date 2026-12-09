@@ -25,10 +25,10 @@ namespace doa4::suitconv {
 
 class InputSet;
 
-enum class Level { kL0, kL1, kL2, kL3, kM1, kX040, kX041, kX042, kX043 };
+enum class Level { kL0, kL1, kL2, kL3, kM1, kX040, kX041, kX042, kX043, kX044 };
 // The converter's `>= kL1/kL2/kL3/kM1/kX040/kX041/kX042/kX043` gates give each higher level every lower level's stages.
-static_assert(Level::kX043 > Level::kX042 && Level::kX042 > Level::kX041 && Level::kX041 > Level::kX040 &&
-              Level::kX040 > Level::kM1);
+static_assert(Level::kX044 > Level::kX043 && Level::kX043 > Level::kX042 && Level::kX042 > Level::kX041 &&
+              Level::kX041 > Level::kX040 && Level::kX040 > Level::kM1);
 
 using Bytes = std::shared_ptr<const std::vector<uint8_t>>;
 

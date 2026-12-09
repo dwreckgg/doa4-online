@@ -585,8 +585,8 @@ static void TestBytesNeeded() {
 static void TestDefaultsAreProduction() {
   Group("defaults_are_production");
   {
-    // X043: the import checks the recipe entries plus the 0.4.0/0.4.2 fix entries (3 disc + 8 game),
-    // and converts at kX043 (proto-3c, CopyMode::kSlimV2).
+    // X044: the import checks the recipe entries plus the 0.4.0/0.4.2 fix entries (3 disc + 8 game),
+    // and converts at kX044 (proto-3c, CopyMode::kSlimV2 + core-joint SelectCopy fallback).
     const Hooks d;
     CKF(d.disc.size() == 137 && d.game.size() == 29, "default tables %zu / %zu", d.disc.size(), d.game.size());
     CK(d.disc.data() == CheckedDiscEntries().data() && d.game.data() == CheckedGameEntries().data());
@@ -601,7 +601,7 @@ static void TestDefaultsAreProduction() {
     for (size_t i = 0; head && i < 134; ++i) head = same(d.disc[i], DiscEntries()[i]);
     for (size_t i = 0; head && i < 21; ++i) head = same(d.game[i], GameEntries()[i]);
     CK(head);
-    CK(kImportLevel == Level::kX043);
+    CK(kImportLevel == Level::kX044);
   }
   World w("defaults_are_production");
   // 1. Everything defaulted, through Start: the real tables, the real disk, InputSet::Open over paths that do not exist.
@@ -850,7 +850,7 @@ static void TestCancelDuringStalledRead() {
 // per-suit outcomes
 // ---------------------------------------------------------------------------------------------------------------
 
-static std::string LabelOf(int i) { return dsuits::PickSuits()[size_t(i)].Label(); }
+static std::string LabelOf(int i) { return dsuits::PickSuits()[size_t(i)].Key(); }
 
 static void TestOneSuitFails() {
   Group("one_suit_fails");
@@ -1444,10 +1444,31 @@ static void TestManifestOrderIndependentOfFinish() {
   CheckImportFolder(w, w.Cur(), {}, "the import");
 }
 
+static void TestJobValidatesCharacterOnPick() {
+  Group("job_validates_character_on_pick");
+  // picks[0] is Kasumi (character 5, vks_ch_d c0). Change suits[0].girl to "vay" (Ayane, character 13) while keeping
+  // (design, colour) identical: ImportJob must reject the character mismatch.
+  {
+    World w("job_validates_character_mismatch");
+    w.suits[0].girl = "vay";
+    const ImportResult r = RunJob(w, w.MakeHooks(), 2);
+    CKF(Is(r, Outcome::kFailed), "character mismatch: outcome %d (%s)", int(r.outcome), r.detail.c_str());
+    CKF(Has(r.detail, "the recipe tables do not match the picks"), "detail: '%s'", r.detail.c_str());
+  }
+  // Unknown girl string must also be rejected cleanly.
+  {
+    World w("job_validates_character_unknown_girl");
+    w.suits[0].girl = "vzz";
+    const ImportResult r = RunJob(w, w.MakeHooks(), 2);
+    CKF(Is(r, Outcome::kFailed), "unknown girl: outcome %d (%s)", int(r.outcome), r.detail.c_str());
+    CKF(Has(r.detail, "the recipe tables do not match the picks"), "detail: '%s'", r.detail.c_str());
+  }
+}
+
 static void TestWorkers() {
   Group("workers");
   const unsigned hw = std::thread::hardware_concurrency();
-  const int cap = int(std::clamp<int>(int(hw) - 1, 1, 4));
+  const int cap = int(std::clamp<int>(int(hw) - 1, 1, 8));
   for (int req : {0, 1, 3}) {
     World w("workers_" + std::to_string(req));
     for (int& d : w.delay_ms) d = 12;
@@ -3056,6 +3077,7 @@ int main() {
       TestSecondImportOverKeptPythonOld();
       TestWritesOnlyUnderUserData();
       TestManifestOrderIndependentOfFinish();
+      TestJobValidatesCharacterOnPick();
       TestWorkers();
       TestVerifyImportFolder();
       TestHookThrowsLeavesForeignNew();

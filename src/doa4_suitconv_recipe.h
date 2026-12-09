@@ -131,8 +131,9 @@ enum class T1Layout : uint8_t { kA, kB };                 // the forearm layout 
 enum class NeckHead : uint8_t { kNone, kKasAA, kAyaAA };  // --neck-cover head (with --neck-top-snap)
 enum class HeadFit : uint8_t { kNone, kVks, kVcr };       // --head-fit: DOAX2 head + DOA4 head (kasAA / criAA)
 struct SuitFix {
+  const char* girl;         // girl wearing the suit ("vks", ...); with design & colour: the row's suit
   const char* design;       // same order as Suits()
-  int colour;               // with design: the row's suit
+  int colour;               // with girl & design: the row's suit
   T1Layout t1;              // expected layout; every suit gets T1
   bool wrist_w;             // --wrist-sleeve 3 4 1 1 --hand-tuck 0 0 0 0 --hand-pose-fade 20 45
   bool holder_palette_ref;  // --holder-palette-ref
@@ -152,8 +153,8 @@ struct SuitFix {
   bool retail_sheet_ayane;  // kX042: Ayane as1_v2 G1+K1+soft_hem+unstick + retail kind-2 sheet (vay_sk_d c0)
 };
 std::span<const SuitFix> SuitFixes();  // 58, Suits() order
-// The row whose design and colour are the suit's (a design can be on two girls: vhe_on_l c0 is Kokoro's, c2 Helena's); a pair
-// not in the table (a synthetic suit) gets an all-off row (t1 = kA).
+// The row whose (girl, design, colour) matches the suit; a triple not in the table (a synthetic suit or a design not
+// yet present for that girl) gets an all-off row (t1 = kA).
 const SuitFix& FixFor(const SuitRecipe& suit);
 
 EntryRef WaistTemplate(bool tpr);  // DOA4 chrtwo 20 / 21 (hel05)
