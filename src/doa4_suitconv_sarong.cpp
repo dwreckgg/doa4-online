@@ -837,7 +837,9 @@ std::pair<std::vector<Vec3>, uint32_t> HelenaDeclPositions(const core::Model& mv
   const uint32_t stride = dc.Stride();
   const uint32_t nverts = dc.head[5];
   if (nverts > 0u) {
-    Assert(stride == 0u || static_cast<uint64_t>(nverts - 1u) <= mv.x.data.size() / static_cast<uint64_t>(stride),
+    Assert(stride > 0u, "sarong helena: decl has zero vertex stride");
+    Assert(base <= mv.x.data.size() &&
+               static_cast<uint64_t>(nverts - 1u) <= (mv.x.data.size() - base) / static_cast<uint64_t>(stride),
            "sarong helena: decl vertex count exceeds XPR data size");
   }
   Vec3 own{0.0, 0.0, 0.0};
@@ -961,12 +963,13 @@ SarongGrid HelenaExtractStrands(std::span<const uint8_t> mc_in, uint64_t C, std:
     for (uint32_t v : vs) {
       Assert(v < pts_mesh.size(), "sarong helena: written vertex index out of bounds");
       const double sp = NormRow3(Sub(pts_mesh[v], q0));
+      Assert(std::isfinite(sp) && (sp <= 1e-4), "sarong helena: written vertex spread exceeds 0.1 mm");
       if (sp > max_spread) max_spread = sp;
       flat.push_back(pts_mesh[v][0]);
       flat.push_back(pts_mesh[v][1]);
       flat.push_back(pts_mesh[v][2]);
     }
-    Assert(max_spread <= 1e-4, "sarong helena: written vertex spread exceeds 0.1 mm");
+    Assert(std::isfinite(max_spread) && (max_spread <= 1e-4), "sarong helena: written vertex spread exceeds 0.1 mm");
     Vec3 mean{};
     num::NpMeanAxis0(flat, 3u, mean);
     node_pos.emplace(nid, mean);
@@ -1253,9 +1256,11 @@ void ApplyHelenaStyle(core::Bytes* tpr_bytes, core::Bytes* cat_bytes) {
   double g_row7_min = G[0][7][1];
   for (size_t c = 0; c < kHelenaCols; ++c) {
     col_az[c] = HelenaCwAz(G[c][3]);
+    Assert(std::isfinite(col_az[c]), "sarong helena: non-finite column azimuth");
     if (G[c][0][1] > g_top_max) g_top_max = G[c][0][1];
     if (G[c][7][1] < g_row7_min) g_row7_min = G[c][7][1];
   }
+  Assert(std::is_sorted(col_az.begin(), col_az.end()), "sarong helena: column azimuths are not sorted");
 
   constexpr double kMinGap = 0.006;
   Blob tpr_out = *tpr_bytes;
@@ -1264,7 +1269,7 @@ void ApplyHelenaStyle(core::Bytes* tpr_bytes, core::Bytes* cat_bytes) {
     const double a = HelenaCwAz(pt);
     const double y = pt[1];
     const double r = num::Hypot2(pt[0], pt[2]);
-    if (a < 28.0 || a > 332.0 || r < 1e-4) continue;
+    if (!std::isfinite(a) || !std::isfinite(y) || !std::isfinite(r) || a < 28.0 || a > 332.0 || r < 1e-4) continue;
     if (y > g_top_max || y < g_row7_min) continue;
     const int c1_raw = static_cast<int>(std::lower_bound(col_az.begin(), col_az.end(), a) - col_az.begin());
     const int c0 = std::max(0, std::min(static_cast<int>(kHelenaCols) - 2, c1_raw - 1));
@@ -1279,7 +1284,9 @@ void ApplyHelenaStyle(core::Bytes* tpr_bytes, core::Bytes* cat_bytes) {
         col_pts[ri][k] = (1.0 - tc) * G[static_cast<size_t>(c0)][ri][k] + tc * G[static_cast<size_t>(c1)][ri][k];
       }
       neg_col_y[ri] = -col_pts[ri][1];
+      Assert(std::isfinite(neg_col_y[ri]), "sarong helena: non-finite column row height");
     }
+    Assert(std::is_sorted(neg_col_y.begin(), neg_col_y.end()), "sarong helena: column row heights are not monotonic");
     if (y > col_pts[0][1] || y < col_pts[kHelenaRows - 1][1]) continue;
     const int r1_raw = static_cast<int>(std::lower_bound(neg_col_y.begin(), neg_col_y.end(), -y) - neg_col_y.begin());
     const int r0 = std::max(0, std::min(static_cast<int>(kHelenaRows) - 2, r1_raw - 1));

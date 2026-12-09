@@ -520,8 +520,8 @@ double ComputeThighV4(const core::Model& ref_model, const std::vector<sheet::Sha
   const auto d_ref = pair_dists(ref_model);
   const auto d_ours = pair_dists(suit_model);
   const std::array<double, 2> far = {
-      std::max(ref_shapes[kThighs[0][0]].params[4], ref_shapes[kThighs[0][0]].params[5]),
-      std::max(ref_shapes[kThighs[1][0]].params[4], ref_shapes[kThighs[1][0]].params[5]),
+      NpMax2(ref_shapes[kThighs[0][0]].params[4], ref_shapes[kThighs[0][0]].params[5]),
+      NpMax2(ref_shapes[kThighs[1][0]].params[4], ref_shapes[kThighs[1][0]].params[5]),
   };
   const double scale = num::NpMean1D(d_ours) / num::NpMean1D(d_ref);
   const double far_mean = num::NpMean1D(far);
@@ -561,7 +561,7 @@ std::vector<sheet::Shape> MakeAyaneStart(const std::vector<sheet::Shape>& ref_sh
     const Vec3 e0 = make_end(s.params[4]);
     const Vec3 e1 = make_end(s.params[5]);
     const Vec3 c{(e0[0] + e1[0]) / 2.0, (e0[1] + e1[1]) / 2.0, (e0[2] + e1[2]) / 2.0};
-    th[ti] = ThInit{static_cast<uint8_t>(bone), c[0], c[2], (s.params[2] + s.params[3]) / 2.0, std::max(e0[1], e1[1])};
+    th[ti] = ThInit{static_cast<uint8_t>(bone), c[0], c[2], (s.params[2] + s.params[3]) / 2.0, NpMax2(e0[1], e1[1])};
   }
   const std::array<double, 2> his = {th[0].hi, th[1].hi};
   const double hi = num::NpMean1D(his);

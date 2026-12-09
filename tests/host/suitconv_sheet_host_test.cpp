@@ -745,9 +745,13 @@ void TestRealOracle042SheetsAndBindPoints(bool dump_bind) {
     const auto s = sheet::DecodeSheet(*cat_b, 0);
     const auto enc = sheet::EncodeSheet(s, 0x10);
     const uint32_t sec_at = be::Reader(*cat_b).U32(8);
-    CK(sec_at + 0x10 + enc.size() <= cat_b->size());
-    const bool exact = std::equal(enc.begin(), enc.end(), cat_b->begin() + sec_at + 0x10);
-    CKF(exact, "%s EncodeSheet byte-exact vs oracle_042 (%zu B)", stem, enc.size());
+    const bool in_bounds = sec_at <= cat_b->size() && 0x10u <= cat_b->size() - sec_at &&
+                           enc.size() <= cat_b->size() - sec_at - 0x10u;
+    CK(in_bounds);
+    if (in_bounds) {
+      const bool exact = std::equal(enc.begin(), enc.end(), cat_b->begin() + sec_at + 0x10);
+      CKF(exact, "%s EncodeSheet byte-exact vs oracle_042 (%zu B)", stem, enc.size());
+    }
 
     if (std::strcmp(stem, "vay_sk_d_0") == 0) {
       const auto m = core::LoadModel("vay_sk_d_0.tpr", *tpr_b, std::make_shared<core::Bytes>(*cat_b));

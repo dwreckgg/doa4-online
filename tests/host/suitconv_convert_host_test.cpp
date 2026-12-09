@@ -3852,14 +3852,16 @@ static void TestOracle041All() {
       all = all && ok;
     }
     const bool fits = x->tpr.size() <= girl->budget_tpr && x->cat.size() <= girl->budget_cat;
-    CKF(fits, "%s: sizes (%zu, %zu) within budgets (0x%x, 0x%x)", stem.c_str(), x->tpr.size(), x->cat.size(),
-        girl->budget_tpr, girl->budget_cat);
+    CKF(fits, "%s: sizes (%zu, %zu) within budgets (0x%llx, 0x%llx)", stem.c_str(), x->tpr.size(), x->cat.size(),
+        static_cast<unsigned long long>(girl->budget_tpr), static_cast<unsigned long long>(girl->budget_cat));
     if (stem == "vks_sp_d_0") {
       checked_vks_sp_d = true;
       CKF(girl->budget_tpr == 0xB00000u && x->tpr.size() == 10686464u && x->tpr.size() <= girl->budget_tpr,
-          "vks_sp_d_0: .tpr %zu bytes (want 10686464 <= budget 0x%x)", x->tpr.size(), girl->budget_tpr);
-      std::printf("  vks_sp_d_0 budget check: .tpr %zu B <= 0x%x (%u B)\n", x->tpr.size(), girl->budget_tpr,
-                  girl->budget_tpr);
+          "vks_sp_d_0: .tpr %zu bytes (want 10686464 <= budget 0x%llx)", x->tpr.size(),
+          static_cast<unsigned long long>(girl->budget_tpr));
+      std::printf("  vks_sp_d_0 budget check: .tpr %zu B <= 0x%llx (%llu B)\n", x->tpr.size(),
+                  static_cast<unsigned long long>(girl->budget_tpr),
+                  static_cast<unsigned long long>(girl->budget_tpr));
     }
     if (stem == "vco_sk_c_0") {
       checked_vco_sk_c = true;
@@ -3939,12 +3941,13 @@ static void TestOracle042All() {
         x->tpr.size(), static_cast<unsigned long long>(s.out_tpr_size), tpr_sha.c_str(), s.out_tpr_sha1, x->cat.size(),
         static_cast<unsigned long long>(s.out_cat_size), cat_sha.c_str(), s.out_cat_sha1);
     const bool fits = x->tpr.size() <= girl->budget_tpr && x->cat.size() <= girl->budget_cat;
-    CKF(fits, "%s: sizes (%zu, %zu) within budgets (0x%x, 0x%x)", stem.c_str(), x->tpr.size(), x->cat.size(),
-        girl->budget_tpr, girl->budget_cat);
+    CKF(fits, "%s: sizes (%zu, %zu) within budgets (0x%llx, 0x%llx)", stem.c_str(), x->tpr.size(), x->cat.size(),
+        static_cast<unsigned long long>(girl->budget_tpr), static_cast<unsigned long long>(girl->budget_cat));
     if (stem == "vks_sp_d_0") {
       checked_vks_sp_d = true;
       CKF(girl->budget_tpr == 0xB00000u && x->tpr.size() == 10686464u && x->tpr.size() <= girl->budget_tpr,
-          "vks_sp_d_0: .tpr %zu bytes (want 10686464 <= budget 0x%x)", x->tpr.size(), girl->budget_tpr);
+          "vks_sp_d_0: .tpr %zu bytes (want 10686464 <= budget 0x%llx)", x->tpr.size(),
+          static_cast<unsigned long long>(girl->budget_tpr));
     }
     if (stem == "vco_sk_c_0") {
       checked_vco_sk_c = true;
@@ -4102,7 +4105,8 @@ static void TestOracle041Kasumi() {
     std::printf("  first .cat diff at 0x%zx (%s)\n", d, WhereInCat(x->cat, d).c_str());
   }
   CKF(x->tpr.size() <= girl->budget_tpr && x->cat.size() <= girl->budget_cat,
-      "vks_on_o_0 budgets: (%zu, %zu) <= (0x%x, 0x%x)", x->tpr.size(), x->cat.size(), girl->budget_tpr, girl->budget_cat);
+      "vks_on_o_0 budgets: (%zu, %zu) <= (0x%llx, 0x%llx)", x->tpr.size(), x->cat.size(),
+      static_cast<unsigned long long>(girl->budget_tpr), static_cast<unsigned long long>(girl->budget_cat));
   std::printf("oracle041_kasumi: .tpr %zu B (%s) %s, .cat %zu B (%s) %s\n", x->tpr.size(), got_tpr_sha.c_str(),
               tpr_ok ? "equal" : "DIFF", x->cat.size(), got_cat_sha.c_str(), cat_ok ? "equal" : "DIFF");
 }

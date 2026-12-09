@@ -726,7 +726,9 @@ std::vector<std::vector<Vec3>> SheetBindPoints(const core::Model& m, const Kind2
       const Vec3& p = s.anchor[c];
       const double y_arg = (s.axis == 0) ? p[1] : ((s.axis == 1) ? p[2] : p[1]);
       const double x_arg = (s.axis == 0) ? p[2] : ((s.axis == 1) ? p[0] : p[0]);
-      a = static_cast<int64_t>(std::trunc(num::Atan2(y_arg, x_arg) * 65536.0 / kTau));
+      const double raw_ang = num::Atan2(y_arg, x_arg) * 65536.0 / kTau;
+      if (!std::isfinite(raw_ang)) throw ConvertError("SheetBindPoints: non-finite anchor angle");
+      a = static_cast<int64_t>(std::trunc(raw_ang));
     } else if (s.axis != 0) {
       a += 0x4000;
     }
@@ -757,6 +759,7 @@ std::vector<std::vector<Vec3>> SheetBindPoints(const core::Model& m, const Kind2
       const Vec3& prior = has_prev ? prev[c] : bias[c];
       for (int k = 0; k < 3; ++k) v[k] = (prior[k] - v[k]) * align + v[k];
       const double nv = Norm1D(v);
+      if (nv == 0.0 || !std::isfinite(nv)) throw ConvertError("SheetBindPoints: degenerate direction vector");
       for (int k = 0; k < 3; ++k) v[k] = (v[k] / nv) * seglen[c];
       for (int k = 0; k < 3; ++k) bias[c][k] = bias[c][k] * decay;
       dirs[c] = v;
@@ -771,6 +774,7 @@ std::vector<std::vector<Vec3>> SheetBindPoints(const core::Model& m, const Kind2
       const double mag = Norm1D(dl);
       const double L = lateral[r];
       if ((s.flags & 16u) != 0u || mag > L) {
+        if (mag == 0.0 || !std::isfinite(mag)) throw ConvertError("SheetBindPoints: degenerate lateral span");
         const double f = ((mag - L) * 0.5) / mag;
         for (int k = 0; k < 3; ++k) {
           dirs[b_idx][k] = dirs[b_idx][k] - dl[k] * f;
@@ -902,8 +906,7 @@ double ShapeSd(uint8_t kind, const std::array<double, 6>& v, const Vec3& L) {
   double hi = 0.0;
   double r = 0.0;
   if (kind == 2) {
-    int a = static_cast<int>(std::trunc(v[0]));
-    if (a != 0 && a != 1) a = 2;
+    const int a = (v[0] >= 0.0 && v[0] < 2.0) ? static_cast<int>(std::trunc(v[0])) : 2;
     const int c0 = (a == 0) ? 2 : 0;
     const int c1 = (a == 0) ? 1 : ((a == 1) ? 2 : 1);
     d = num::Hypot2(L[c0] - v[1], L[c1] - v[2]);
@@ -1177,6 +1180,8 @@ RgbImage DecodeXenosDxt1(std::span<const uint8_t> tpr_bytes, int tex_index) {
 
   const uint32_t bw = static_cast<uint32_t>(W / 4);
   const uint32_t bh = static_cast<uint32_t>(H / 4);
+  if (static_cast<uint64_t>(x.data.size() - base) < static_cast<uint64_t>(bw) * static_cast<uint64_t>(bh) * 8u)
+    throw ConvertError("DecodeXenosDxt1: texture data truncated for dimensions");
 
   RgbImage img;
   img.w = W;

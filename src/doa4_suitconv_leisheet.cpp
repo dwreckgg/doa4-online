@@ -60,6 +60,18 @@ constexpr std::array<std::pair<int, int>, 5> kUnder = {{{7, 0}, {7, 2}, {17, 0},
 constexpr double kNaN() { return std::numeric_limits<double>::quiet_NaN(); }
 constexpr double kInf() { return std::numeric_limits<double>::infinity(); }
 
+// NumPy-style NaN-propagating min/max/hinge reductions.
+double NpMin2(double a, double b) {
+  if (std::isnan(a) || std::isnan(b)) return kNaN();
+  return (b < a) ? b : a;
+}
+double NpMax2(double a, double b) {
+  if (std::isnan(a) || std::isnan(b)) return kNaN();
+  return (b > a) ? b : a;
+}
+double Hinge0(double x) { return std::isnan(x) ? kNaN() : (x > 0.0 ? x : 0.0); }
+bool IsFiniteVec3(const Vec3& v) { return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]); }
+
 Vec3 Add(const Vec3& a, const Vec3& b) { return Vec3{a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
 Vec3 Sub(const Vec3& a, const Vec3& b) { return Vec3{a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
 double Norm1D(const Vec3& v) { return std::sqrt(num::NpDotFused(v.data(), v.data(), 3)); }
@@ -70,7 +82,7 @@ double NormRow3(const Vec3& v) {
 double AzDeg(const Vec3& p) { return num::NpDegrees(num::Atan2(p[0], p[2])); }
 double Wrap180(double d) { return num::PyFloorMod(d + 180.0, 360.0) - 180.0; }
 double MaxAbs3(const Vec3& a, const Vec3& b) {
-  return std::max({std::fabs(a[0] - b[0]), std::fabs(a[1] - b[1]), std::fabs(a[2] - b[2])});
+  return NpMax2(NpMax2(std::fabs(a[0] - b[0]), std::fabs(a[1] - b[1])), std::fabs(a[2] - b[2]));
 }
 
 Vec3 JointOf(const core::Model& m, int bone) {
@@ -194,8 +206,8 @@ ExtractedStrands ExtractStrands(const sheet::G1ClothData& g1, const std::vector<
     std::vector<double> A(m);
     for (size_t i = 0; i < m; ++i) {
       X[i] = mesh[ring[i]];
-      if (std::isnan(X[i][0]) || std::isnan(X[i][1]) || std::isnan(X[i][2]))
-        throw ConvertError("leisheet: G1 ring node has no mesh position");
+      if (!IsFiniteVec3(X[i]))
+        throw ConvertError("leisheet: G1 ring node has no finite mesh position");
       A[i] = AzDeg(X[i]);
     }
     const std::vector<int64_t> o_raw = num::NpArgsort(A);
@@ -208,8 +220,8 @@ ExtractedStrands ExtractStrands(const sheet::G1ClothData& g1, const std::vector<
 
     double max_even = gaps[0];
     double max_odd = gaps[1];
-    for (size_t i = 2; i < m; i += 2) max_even = std::max(max_even, gaps[i]);
-    for (size_t i = 3; i < m; i += 2) max_odd = std::max(max_odd, gaps[i]);
+    for (size_t i = 2; i < m; i += 2) max_even = NpMax2(max_even, gaps[i]);
+    for (size_t i = 3; i < m; i += 2) max_odd = NpMax2(max_odd, gaps[i]);
     const size_t par = (max_even < max_odd) ? 0u : 1u;
 
     std::vector<Station> st;
@@ -223,14 +235,19 @@ ExtractedStrands ExtractStrands(const sheet::G1ClothData& g1, const std::vector<
       const size_t pn = (r0 >= r1) ? i1 : i0;
       st.push_back(Station{static_cast<int>(ring[sn]), static_cast<int>(ring[pn]), A[sn], X[sn], Sub(X[pn], X[sn])});
     }
-    std::stable_sort(st.begin(), st.end(), [](const Station& a, const Station& b) { return a.az < b.az; });
+    std::stable_sort(st.begin(), st.end(), [](const Station& a, const Station& b) {
+      if (std::isnan(a.az)) return false;
+      if (std::isnan(b.az)) return true;
+      return a.az < b.az;
+    });
     if (sense < 0) std::reverse(st.begin(), st.end());
 
     size_t c0 = 0;
     double best_d = std::fabs(Wrap180(st[0].az - aaz[0]));
     for (size_t j = 1; j < kNCols; ++j) {
+      if (std::isnan(best_d)) break;
       const double d = std::fabs(Wrap180(st[j].az - aaz[0]));
-      if (d < best_d) {
+      if (std::isnan(d) || d < best_d) {
         best_d = d;
         c0 = j;
       }
@@ -267,8 +284,8 @@ double ComputeThighV4(const core::Model& ref_model, const std::vector<sheet::Sha
   const auto d_ref = pair_dists(ref_model);
   const auto d_ours = pair_dists(suit_model);
   const std::array<double, 2> far = {
-      std::max(ref_shapes[3].params[4], ref_shapes[3].params[5]),
-      std::max(ref_shapes[4].params[4], ref_shapes[4].params[5]),
+      NpMax2(ref_shapes[3].params[4], ref_shapes[3].params[5]),
+      NpMax2(ref_shapes[4].params[4], ref_shapes[4].params[5]),
   };
   const double scale = num::NpMean1D(d_ours) / num::NpMean1D(d_ref);
   const double far_mean = num::NpMean1D(far);
@@ -310,7 +327,7 @@ std::vector<sheet::Shape> MakeLei10Start(const std::vector<sheet::Shape>& ref_sh
     const Vec3 e0 = make_end(s.params[4]);
     const Vec3 e1 = make_end(s.params[5]);
     const Vec3 c{(e0[0] + e1[0]) / 2.0, (e0[1] + e1[1]) / 2.0, (e0[2] + e1[2]) / 2.0};
-    th[ti] = ThInit{static_cast<uint8_t>(bone), c[0], c[2], (s.params[2] + s.params[3]) / 2.0, std::max(e0[1], e1[1])};
+    th[ti] = ThInit{static_cast<uint8_t>(bone), c[0], c[2], (s.params[2] + s.params[3]) / 2.0, NpMax2(e0[1], e1[1])};
   }
   const std::array<double, 2> his = {th[0].hi, th[1].hi};
   const double hi = num::NpMean1D(his);
@@ -354,16 +371,18 @@ struct Margins {
   double under = 0.0;
   double thigh_below = 0.0;
   double mirror = 0.0;
-  double MinVal() const { return std::min({node, clear, under, thigh_below, mirror}); }
+  double MinVal() const { return NpMin2(NpMin2(NpMin2(NpMin2(node, clear), under), thigh_below), mirror); }
 };
 
 Margins ComputeLei10Margins(std::span<const sheet::Shape> shapes, const Lei10Ctx& ctx) {
   Margins m;
   // 1. node: min over edges - kNodeMargin
+  bool any_e = false;
   double emin = kInf();
   for (const auto& e : ctx.edges) {
     const double sd = FastPointStandoffId(shapes, ctx.origins, e);
-    if (sd < emin) emin = sd;
+    emin = any_e ? NpMin2(emin, sd) : sd;
+    any_e = true;
   }
   m.node = emin - kNodeMargin;
 
@@ -373,12 +392,11 @@ Margins ComputeLei10Margins(std::span<const sheet::Shape> shapes, const Lei10Ctx
     const int k = kThighs[ti][0];
     const auto c = sheet::CapsuleClearanceAll(shapes[static_cast<size_t>(k)].params, ctx.skin_local[ti]);
     if (c.size() < 50) {
-      clear = -kInf();
+      clear = NpMin2(clear, -kInf());
     } else {
       double cm = c[0];
-      for (size_t i = 1; i < c.size(); ++i)
-        if (c[i] < cm) cm = c[i];
-      clear = std::min(clear, std::min(cm - kClearLo, kClearHi - cm));
+      for (size_t i = 1; i < c.size(); ++i) cm = NpMin2(cm, c[i]);
+      clear = NpMin2(clear, NpMin2(cm - kClearLo, kClearHi - cm));
     }
   }
   m.clear = clear;
@@ -394,11 +412,9 @@ Margins ComputeLei10Margins(std::span<const sheet::Shape> shapes, const Lei10Ctx
       const double tg = (sec >= 0 && sec < 8) ? ctx.target5f[static_cast<size_t>(r_idx)][static_cast<size_t>(sec)]
                                               : kNaN();
       const double under_m = std::isnan(tg) ? -kInf() : ((ud.rc_val[q] - ud.rad[q]) - tg);
-      const double mg = std::max(-sd, under_m);
-      if (!any_u || mg < umin) {
-        umin = mg;
-        any_u = true;
-      }
+      const double mg = NpMax2(-sd, under_m);
+      umin = any_u ? NpMin2(umin, mg) : mg;
+      any_u = true;
     }
   }
   m.under = any_u ? umin : -kInf();
@@ -412,10 +428,8 @@ Margins ComputeLei10Margins(std::span<const sheet::Shape> shapes, const Lei10Ctx
       if (lp[1] >= sh.params[4]) {
         const double sd = sheet::ShapeSd(sh.kind, sh.params, lp);
         const double mg = -sd;
-        if (!any_tb || mg < tbmin) {
-          tbmin = mg;
-          any_tb = true;
-        }
+        tbmin = any_tb ? NpMin2(tbmin, mg) : mg;
+        any_tb = true;
       }
     }
   }
@@ -435,8 +449,9 @@ std::vector<sheet::Shape> ResetInactive(const std::vector<sheet::Shape>& shapes,
       size_t best_k = 0;
       double best_d = sheet::ShapeSd(shapes[0].kind, shapes[0].params, Sub(p, ctx.origins[0]));
       for (size_t k = 1; k < shapes.size(); ++k) {
+        if (std::isnan(best_d)) break;
         const double d = sheet::ShapeSd(shapes[k].kind, shapes[k].params, Sub(p, ctx.origins[k]));
-        if (d < best_d) {
+        if (std::isnan(d) || d < best_d) {
           best_d = d;
           best_k = k;
         }
@@ -537,7 +552,7 @@ std::vector<sheet::Shape> FitShapes5(const std::vector<sheet::Shape>& start, con
 
     // bound
     for (size_t i = 0; i < slots.size(); ++i) {
-      const double over = std::max(0.0, std::fabs(x[i] - x0[i]) - kBound);
+      const double over = Hinge0(std::fabs(x[i] - x0[i]) - kBound);
       bound_sq[i] = over * over;
     }
     double t_bound = num::NpSum1D(bound_sq) * 1e6;
@@ -546,18 +561,18 @@ std::vector<sheet::Shape> FitShapes5(const std::vector<sheet::Shape>& start, con
       if (sh.kind == 4) {
         num::PySum s;
         for (size_t j = 3; j < 6; ++j) {
-          const double d = std::max(0.0, 0.01 - v[j]);
+          const double d = Hinge0(0.01 - v[j]);
           s.Add(d * d);
         }
         t_bound += s.Result() * 1e4;
       } else if (sh.kind == 2) {
-        const double d3 = std::max(0.0, 0.01 - v[3]);
-        const double d45 = std::max(0.0, (v[4] + 0.01) - v[5]);
+        const double d3 = Hinge0(0.01 - v[3]);
+        const double d45 = Hinge0((v[4] + 0.01) - v[5]);
         t_bound += (d3 * d3) * 1e4 + (d45 * d45) * 1e4;
       } else if (sh.kind == 7) {
-        const double d2 = std::max(0.0, 0.01 - v[2]);
-        const double d3 = std::max(0.0, 0.01 - v[3]);
-        const double d45 = std::max(0.0, (v[4] + 0.01) - v[5]);
+        const double d2 = Hinge0(0.01 - v[2]);
+        const double d3 = Hinge0(0.01 - v[3]);
+        const double d45 = Hinge0((v[4] + 0.01) - v[5]);
         t_bound += ((d2 * d2 + d3 * d3) + d45 * d45) * 1e4;
       }
     }
@@ -574,7 +589,7 @@ std::vector<sheet::Shape> FitShapes5(const std::vector<sheet::Shape>& start, con
     num::PySum sq_sum, d5_sum;
     for (double d : diff) {
       sq_sum.Add(d * d);
-      const double h = std::max(0.0, std::fabs(d) - kD5Hinge);
+      const double h = Hinge0(std::fabs(d) - kD5Hinge);
       d5_sum.Add(h * h);
     }
     const double t_sq = sq_sum.Result();
@@ -584,7 +599,7 @@ std::vector<sheet::Shape> FitShapes5(const std::vector<sheet::Shape>& start, con
     const double node_thresh = kNodeMargin + kFitInset;
     for (size_t ei = 0; ei < ctx.edges.size(); ++ei) {
       const double sq = FastPointStandoffId(shp, ctx.origins, ctx.edges[ei]);
-      const double v = std::max(0.0, node_thresh - sq);
+      const double v = Hinge0(node_thresh - sq);
       node_sq[ei] = v * v;
     }
     const double t_node = num::NpSum1D(node_sq) * 1e6;
@@ -592,7 +607,7 @@ std::vector<sheet::Shape> FitShapes5(const std::vector<sheet::Shape>& start, con
     // mirror ((3, 4),)
     num::PySum mir_sum;
     {
-      const double d = std::max(0.0, kFitInset - sheet::MirrorMargin(shp[3], shp[4]));
+      const double d = Hinge0(kFitInset - sheet::MirrorMargin(shp[3], shp[4]));
       mir_sum.Add(d * d);
     }
     const double t_mirror = mir_sum.Result() * 1e6;
@@ -615,11 +630,10 @@ std::vector<sheet::Shape> FitShapes5(const std::vector<sheet::Shape>& start, con
         continue;
       }
       double cm = clear_buf[0];
-      for (size_t i = 1; i < clear_buf.size(); ++i)
-        if (clear_buf[i] < cm) cm = clear_buf[i];
+      for (size_t i = 1; i < clear_buf.size(); ++i) cm = NpMin2(cm, clear_buf[i]);
       const double dmid = cm - mid;
-      const double dlo = std::max(0.0, lo - cm);
-      const double dhi = std::max(0.0, cm - hi);
+      const double dlo = Hinge0(lo - cm);
+      const double dhi = Hinge0(cm - hi);
       t_clear += (dmid * dmid) * 0.1 + (dlo * dlo + dhi * dhi) * 1e6;
     }
 
@@ -664,7 +678,7 @@ std::vector<sheet::Shape> FitLei10Shapes(const core::Model& ref_model, const she
     if (mr >= target_all.size()) throw ConvertError("leisheet: ref sheet has too few rows for ROW_MAP");
     for (size_t i = 0; i < 8; ++i) {
       const double v = target_all[mr][i];
-      ctx.target5f[r][i] = std::isnan(v) ? kNaN() : std::max(v, kNodeMargin);
+      ctx.target5f[r][i] = NpMax2(v, kNodeMargin);
     }
   }
   for (size_t ti = 0; ti < 2; ++ti) {
@@ -751,7 +765,10 @@ std::vector<sheet::Shape> FitLei10Shapes(const core::Model& ref_model, const she
   }
 
   // choose_start (ruling D5c)
-  const double top = std::max(alts[0].min_margin, alts[1].min_margin);
+  const double m0 = alts[0].min_margin;
+  const double m1 = alts[1].min_margin;
+  if (std::isnan(m0) && std::isnan(m1)) throw ConvertError("leisheet: FitLei10Shapes produced NaN margins");
+  const double top = std::isnan(m0) ? m1 : (std::isnan(m1) ? m0 : NpMax2(m0, m1));
   size_t best_idx = 0;
   int best_at_start = -1;
   bool any_tied = false;
@@ -913,7 +930,7 @@ sheet::Shape FitHip6Shape(const std::vector<sheet::Shape>& shapes5, const std::m
   double t_old_max = -kInf();
   for (size_t i = 0; i < TP.size(); ++i) {
     old_tp[i] = FastPointStandoffId(old, old_origins, TP[i]);
-    if (old_tp[i] > t_old_max) t_old_max = old_tp[i];
+    t_old_max = (i == 0) ? old_tp[i] : NpMax2(t_old_max, old_tp[i]);
   }
   if (!(t_old_max > 0.0)) throw ConvertError("leisheet: C9 control failed (old five already cover target)");
 
@@ -936,34 +953,40 @@ sheet::Shape FitHip6Shape(const std::vector<sheet::Shape>& shapes5, const std::m
     double tmax = -kInf();
     for (size_t i = 0; i < TP.size(); ++i) {
       const double sd6 = sheet::ShapeSd(4, s.params, TP[i]);
-      const double v = (std::isnan(old_tp[i]) || std::isnan(sd6)) ? kNaN() : std::min(old_tp[i], sd6);
-      if (i == 0 || v > tmax) tmax = v;
+      const double v = NpMin2(old_tp[i], sd6);
+      tmax = (i == 0) ? v : NpMax2(tmax, v);
     }
     d.tmax = tmax;
 
+    bool any_e = false;
     double e_edge = kInf();
     for (const auto& p : E) {
       const double sd = sheet::ShapeSd(4, s.params, p);
-      if (sd < e_edge) e_edge = sd;
+      e_edge = any_e ? NpMin2(e_edge, sd) : sd;
+      any_e = true;
     }
+    bool any_na = false;
     double e_na = kInf();
     for (const auto& p : NA) {
       const double sd = sheet::ShapeSd(4, s.params, p);
-      if (sd < e_na) e_na = sd;
+      e_na = any_na ? NpMin2(e_na, sd) : sd;
+      any_na = true;
     }
-    d.emin = std::min(e_edge, e_na);
+    d.emin = NpMin2(e_edge, e_na);
 
     double reach = -kInf();
+    bool any_front = false;
     double front = -kInf();
     for (size_t i = 0; i < U.size(); ++i) {
       const Vec3 surf{s.params[0] + U[i][0] * s.params[3], s.params[1] + U[i][1] * s.params[4],
                       s.params[2] + U[i][2] * s.params[5]};
       const double oi = FastPointStandoffId(old, old_origins, surf);
-      if (i == 0 || oi > reach) reach = oi;
-      pos_o[i] = std::isnan(oi) ? kNaN() : (oi > 0.0 ? oi : 0.0);
+      reach = (i == 0) ? oi : NpMax2(reach, oi);
+      pos_o[i] = Hinge0(oi);
       const int sec = sheet::SectorIndex(AzDeg(surf));
       if (sec == 0 || sec == 1 || sec == 7) {
-        if (oi > front) front = oi;
+        front = any_front ? NpMax2(front, oi) : oi;
+        any_front = true;
       }
     }
     d.reach = reach;
@@ -974,10 +997,10 @@ sheet::Shape FitHip6Shape(const std::vector<sheet::Shape>& shapes5, const std::m
 
   auto cost = [&](std::span<const double> x) -> double {
     const HipTerms d = eval_terms(mk(x));
-    const double hT = std::max(d.tmax + kNeedT + 1e-6, 0.0);
-    const double hE = std::max(kNeedE - d.emin, 0.0);
-    const double hF = std::max(d.front, 0.0);
-    return (((std::max(d.reach, 0.0) + 0.5 * d.spread) + 50.0 * hT) + 50.0 * hE) + 50.0 * hF;
+    const double hT = Hinge0(d.tmax + kNeedT + 1e-6);
+    const double hE = Hinge0(kNeedE - d.emin);
+    const double hF = Hinge0(d.front);
+    return (((Hinge0(d.reach) + 0.5 * d.spread) + 50.0 * hT) + 50.0 * hE) + 50.0 * hF;
   };
 
   struct Cand {
@@ -995,7 +1018,8 @@ sheet::Shape FitHip6Shape(const std::vector<sheet::Shape>& shapes5, const std::m
     }
     const sheet::Shape s = mk(x);
     const HipTerms d = eval_terms(s);
-    const bool feas = (d.tmax <= -kNeedT && d.emin >= kNeedE && d.front <= 0.0);
+    const bool feas = (d.tmax <= -kNeedT && d.emin >= kNeedE && d.front <= 0.0 && std::isfinite(d.reach) &&
+                       std::isfinite(d.spread));
     cands.push_back(Cand{s, d, feas});
   }
 
@@ -1005,8 +1029,7 @@ sheet::Shape FitHip6Shape(const std::vector<sheet::Shape>& shapes5, const std::m
   if (feas_idx.empty()) throw ConvertError("leisheet: FitHip6Shape found no feasible start");
 
   double rmin = cands[feas_idx[0]].d.reach;
-  for (size_t i : feas_idx)
-    if (cands[i].d.reach < rmin) rmin = cands[i].d.reach;
+  for (size_t i : feas_idx) rmin = NpMin2(rmin, cands[i].d.reach);
 
   size_t chosen = feas_idx[0];
   bool set_chosen = false;
@@ -1118,6 +1141,14 @@ core::Bytes TrimUnderBand(std::span<const uint8_t> tpr_bytes, const std::vector<
     const uint32_t nv = dc.head[5];
     const uint32_t stride = dc.Stride();
     const uint64_t data_base = 12ull + uint64_t(*x.hs) + uint64_t(base);
+    if (nv > 0u) {
+      if (stride == 0u) throw ConvertError("leisheet: TrimUnderBand decl has zero stride");
+      if (data_base > tpr_bytes.size() || uint64_t(pe->b) > tpr_bytes.size() - data_base ||
+          tpr_bytes.size() - data_base - uint64_t(pe->b) < 12u ||
+          uint64_t(nv - 1u) > (tpr_bytes.size() - data_base - uint64_t(pe->b) - 12u) / uint64_t(stride)) {
+        throw ConvertError("leisheet: TrimUnderBand vertex count exceeds TPR size");
+      }
+    }
 
     const auto jit = joint.find(static_cast<int64_t>(obj));
     const Vec3 jpos = (jit != joint.end()) ? jit->second : Vec3{0.0, 0.0, 0.0};
@@ -1158,9 +1189,9 @@ core::Bytes TrimUnderBand(std::span<const uint8_t> tpr_bytes, const std::vector<
   for (size_t i = 0; i < PB.size(); ++i) {
     if (PB[i][1] > ry[i] + kRingGap) {
       mask[i] = 1;
+      lower = any_mask ? NpMin2(lower, PB[i][1]) : PB[i][1];
+      top = any_mask ? NpMax2(top, PB[i][1]) : PB[i][1];
       any_mask = true;
-      if (PB[i][1] < lower) lower = PB[i][1];
-      if (PB[i][1] > top) top = PB[i][1];
     }
   }
   if (!any_mask) throw ConvertError("leisheet: no band vertex above row 1");
@@ -1202,7 +1233,7 @@ core::Bytes TrimUnderBand(std::span<const uint8_t> tpr_bytes, const std::vector<
       const double rh = hits[0];
       if (std::isnan(rh)) continue;
       const double r = num::Hypot2(P[i][0], P[i][2]);
-      if (!(r > rh - kTrimMargin)) continue;
+      if (!(r > 0.0) || !(r > rh - kTrimMargin)) continue;
       const double s = (rh - kTrimMargin) / r;
       rule.push_back(RuleMove{piece, i, P[i][0] * s, P[i][2] * s});
     }
@@ -1409,10 +1440,10 @@ void Apply(core::Bytes* tpr_bytes, core::Bytes* cat_bytes, std::span<const uint8
         double dist = 0.0;
         for (uint32_t vi : vs) {
           if (vi >= P_decl1.size()) throw ConvertError("leisheet::Apply: vertex index OOB");
-          spread = std::max(spread, NormRow3(Sub(P_decl1[vi], P_decl1[vs[0]])));
-          dist = std::max(dist, NormRow3(Sub(P_decl1[vi], q)));
+          spread = NpMax2(spread, NormRow3(Sub(P_decl1[vi], P_decl1[vs[0]])));
+          dist = NpMax2(dist, NormRow3(Sub(P_decl1[vi], q)));
         }
-        if (spread > kMeshTol || dist > kMeshTol) throw ConvertError("leisheet::Apply: V5 mesh check failed");
+        if (!(spread <= kMeshTol) || !(dist <= kMeshTol)) throw ConvertError("leisheet::Apply: V5 mesh check failed");
 
         grp.push_back((k == 0) ? Vec3{0.0, 0.0, 0.0} : ex.poffs[r][c]);
         for (size_t i = 0; i < vs.size(); ++i) {
