@@ -672,9 +672,10 @@ Scan ScanKind(const Suit& suit, const core::Model& ref, const Layout& lay, int k
 // ---------------------------------------------------------------- CopyMode::kSlimV2 scan (Level::kX043)
 namespace {
 
-constexpr double kV2WeightMin = 0.05;
 constexpr double kV2JointBand = 0.032;
 constexpr double kV2JointBand2 = kV2JointBand * kV2JointBand;
+constexpr double kV2JointCap = 0.050;
+constexpr double kV2JointCap2 = kV2JointCap * kV2JointCap;
 constexpr double kV2CoverCell = 0.015;
 constexpr double kV2MarginLo = 0.0002;
 constexpr double kV2MarginHi = 0.018;
@@ -694,32 +695,6 @@ std::array<double, 3> UnitNrm(const std::array<double, 3>& n, uint8_t nn) {
   const double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
   if (!(len > 1e-12) || !std::isfinite(len)) return {0.0, 1.0, 0.0};
   return {n[0] / len, n[1] / len, n[2] / len};
-}
-
-// Sum weights per bone as Heaviest does, returning all bones with summed weight >= kV2WeightMin in ascending bone
-// order (or the single heaviest bone if none reach the threshold).
-std::vector<int64_t> InfluencingBones(const std::vector<int64_t>& slots, const tpr::ElemValue& ws) {
-  std::vector<std::pair<int64_t, double>> w;
-  for (size_t k = 0; k < slots.size(); ++k) {
-    if (static_cast<int>(k) >= ws.n) continue;
-    const int64_t b = slots[k];
-    auto it = std::find_if(w.begin(), w.end(), [b](const auto& p) { return p.first == b; });
-    if (it == w.end()) {
-      w.emplace_back(b, 0.0 + ws.v[k]);
-    } else {
-      it->second = it->second + ws.v[k];
-    }
-  }
-  if (w.empty()) Fail("ValueError: max() iterable argument is empty");
-  std::sort(w.begin(), w.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-  std::vector<int64_t> out;
-  size_t best = 0;
-  for (size_t i = 0; i < w.size(); ++i) {
-    if (w[i].second > w[best].second) best = i;
-    if (w[i].second >= kV2WeightMin) out.push_back(w[i].first);
-  }
-  if (out.empty()) out.push_back(w[best].first);
-  return out;
 }
 
 struct CellKey3 {
@@ -930,39 +905,34 @@ ScanV2 ScanKindV2(const Suit& suit, const core::Model& ref, const Layout& lay, i
     }
   const auto own = WorldT(suit.nodes);
 
-  // Adjacent parent/child copy nodes and the shared joint's world translation (deterministic std::map order).
-  std::map<int64_t, int64_t> g_to_main;
-  for (const auto& [code, gid] : noc) {
-    for (const auto& [mc, oid] : suit.main) {
-      if (mc == code) {
-        g_to_main.emplace(gid, oid);
-        break;
-      }
-    }
+  // Adjacent parent/child copy nodes and the shared joint's world translation, derived directly from the copy group's
+  // own rigid hierarchy (deterministic std::set/std::map order). Using the copy tree (rather than suit.nodes, where
+  // shins parent to hips and forearms use alias channels) guarantees exact anatomical edges at every joint.
+  std::set<int64_t> active_gids;
+  for (const auto& [code, gid] : noc) active_gids.insert(gid);
+  std::map<int64_t, int64_t> copy_parent;
+  for (const auto& nd : lay.Of(kind).nodes) {
+    if (nd.parent >= 0) copy_parent[nd.id] = At(lay.allnodes, nd.parent).id;
   }
   struct JointEdge {
     int64_t nb;
     std::array<double, 3> jpos;
   };
   std::map<int64_t, std::vector<JointEdge>> adj;
-  for (const auto& [gid, mid] : g_to_main) {
-    const auto jo = own.find(mid);
-    if (jo == own.end()) continue;
-    const std::array<double, 3> jpos = jo->second;
-    std::optional<int64_t> cur = parent.count(mid) ? parent[mid] : std::nullopt;
-    for (size_t steps = 0; cur && steps <= walk_limit; ++steps) {
-      const auto c = id2chan.find(*cur);
-      if (c != id2chan.end()) {
-        const auto n = noc.find(c->second);
-        if (n != noc.end() && n->second != gid) {
-          const int64_t pgid = n->second;
-          adj[gid].push_back({pgid, jpos});
-          adj[pgid].push_back({gid, jpos});
-          break;
-        }
+  const size_t copy_limit = lay.Of(kind).nodes.size() + 1;
+  for (int64_t gid : active_gids) {
+    const auto fr = lay.frame.find(gid);
+    if (fr == lay.frame.end()) continue;
+    const std::array<double, 3> jpos = fr->second.t;
+    auto pit = copy_parent.find(gid);
+    for (size_t steps = 0; pit != copy_parent.end() && steps <= copy_limit; ++steps) {
+      const int64_t pgid = pit->second;
+      if (pgid != gid && active_gids.count(pgid)) {
+        adj[gid].push_back({pgid, jpos});
+        adj[pgid].push_back({gid, jpos});
+        break;
       }
-      const auto p = parent.find(*cur);
-      cur = p == parent.end() ? std::nullopt : p->second;
+      pit = copy_parent.find(pgid);
     }
   }
 
@@ -977,13 +947,13 @@ ScanV2 ScanKindV2(const Suit& suit, const core::Model& ref, const Layout& lay, i
   std::vector<const MatKey*> matkey_of;
 
   std::vector<uint32_t> vstamp(0x10000, 0), vcache(0x10000, 0), bstamp(0x10000, 0);
-  std::vector<std::vector<int64_t>> bcache(0x10000);
+  std::vector<int64_t> bcache(0x10000, 0);
   uint32_t stamp = 0;
 
   std::vector<std::array<double, 3>> vpos, vnrm, vnrm_unit;
   std::vector<std::array<double, 2>> vuv;
   std::vector<std::pair<uint8_t, uint8_t>> vn;
-  std::vector<std::vector<int64_t>> vbones;
+  std::vector<int64_t> vbone;
 
   // Per-(vid, tex, pass) surface vertices (uvid) for covered-vertex detection.
   std::vector<uint32_t> uv_vid, uv_tex, uv_pass;
@@ -1016,16 +986,14 @@ ScanV2 ScanKindV2(const Suit& suit, const core::Model& ref, const Layout& lay, i
           kind == 2 && !en && eu && ep ? DerivedNormals(meshes, g, idx, vb, stride, data, *ep)
                                        : std::unordered_map<uint16_t, std::array<double, 3>>{};
       ++stamp;
-      const auto bones_of = [&](uint16_t v) -> const std::vector<int64_t>& {
+      const auto bone_of = [&](uint16_t v) -> int64_t {
+        if (!slots || !ew) return static_cast<int64_t>(oid);
         if (bstamp[v] == stamp) return bcache[v];
-        if (!slots || !ew) {
-          bcache[v] = {static_cast<int64_t>(oid)};
-        } else {
-          const tpr::ElemValue ws = tpr::DecodeElem(S(data), vb + static_cast<int64_t>(v) * stride + ew->b, ew->c);
-          bcache[v] = InfluencingBones(*slots, ws);
-        }
+        const tpr::ElemValue ws = tpr::DecodeElem(S(data), vb + static_cast<int64_t>(v) * stride + ew->b, ew->c);
+        const int64_t b = Heaviest(*slots, ws);
         bstamp[v] = stamp;
-        return bcache[v];
+        bcache[v] = b;
+        return b;
       };
       const auto corner = [&](uint16_t v) -> uint32_t {
         if (vstamp[v] == stamp) return vcache[v];
@@ -1062,7 +1030,7 @@ ScanV2 ScanKindV2(const Suit& suit, const core::Model& ref, const Layout& lay, i
         vnrm_unit.push_back(UnitNrm(nrm, nn));
         vuv.push_back(uv);
         vn.emplace_back(nn, un);
-        vbones.push_back(bones_of(v));
+        vbone.push_back(bone_of(v));
         vstamp[v] = stamp;
         vcache[v] = vid;
         return vid;
@@ -1140,27 +1108,33 @@ ScanV2 ScanKindV2(const Suit& suit, const core::Model& ref, const Layout& lay, i
     tri_nodes.clear();
     for (int ci = 0; ci < 3; ++ci) {
       const uint32_t vid = uv_vid[rt.uvid[ci]];
-      for (int64_t b : vbones[vid]) {
-        const int64_t nd = target(b);
-        if (std::find(tri_nodes.begin(), tri_nodes.end(), nd) == tri_nodes.end()) tri_nodes.push_back(nd);
-      }
+      const int64_t nd = target(vbone[vid]);
+      if (std::find(tri_nodes.begin(), tri_nodes.end(), nd) == tri_nodes.end()) tri_nodes.push_back(nd);
     }
+    const auto& p0 = uv_pos[rt.uvid[0]];
+    const auto& p1 = uv_pos[rt.uvid[1]];
+    const auto& p2 = uv_pos[rt.uvid[2]];
+    const double cx = (p0[0] + p1[0] + p2[0]) / 3.0;
+    const double cy = (p0[1] + p1[1] + p2[1]) / 3.0;
+    const double cz = (p0[2] + p1[2] + p2[2]) / 3.0;
     const size_t base_n = tri_nodes.size();
     for (size_t ni = 0; ni < base_n; ++ni) {
       const auto ait = adj.find(tri_nodes[ni]);
       if (ait == adj.end()) continue;
       for (const JointEdge& edge : ait->second) {
         if (std::find(tri_nodes.begin(), tri_nodes.end(), edge.nb) != tri_nodes.end()) continue;
-        bool near_joint = false;
+        const double cdx = cx - edge.jpos[0], cdy = cy - edge.jpos[1], cdz = cz - edge.jpos[2];
+        if (cdx * cdx + cdy * cdy + cdz * cdz > kV2JointBand2) continue;
+        bool within_cap = true;
         for (int ci = 0; ci < 3; ++ci) {
           const auto& p = uv_pos[rt.uvid[ci]];
           const double dx = p[0] - edge.jpos[0], dy = p[1] - edge.jpos[1], dz = p[2] - edge.jpos[2];
-          if (dx * dx + dy * dy + dz * dz <= kV2JointBand2) {
-            near_joint = true;
+          if (dx * dx + dy * dy + dz * dz > kV2JointCap2) {
+            within_cap = false;
             break;
           }
         }
-        if (near_joint) tri_nodes.push_back(edge.nb);
+        if (within_cap) tri_nodes.push_back(edge.nb);
       }
     }
     std::sort(tri_nodes.begin(), tri_nodes.end());

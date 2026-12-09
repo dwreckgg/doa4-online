@@ -566,9 +566,9 @@ static void TestBytesNeeded() {
   for (const SuitRecipe& s : Suits()) refs += s.out_tpr_size + s.out_cat_size;
   const std::string manifest = ReferenceManifestText(Suits());
   // Wave 1 (286 suits, proto-4w1): the reference manifest is 48,846 bytes and the space an import needs is
-  // 2,971,687,006 bytes (the 572 reference sizes = 2,904,529,296, that manifest once, and 64 MiB).
+  // 2,969,344,094 bytes (the 572 reference sizes = 2,902,186,384, that manifest once, and 64 MiB).
   CKF(manifest.size() == 48846, "manifest %zu", manifest.size());
-  CKF(BytesNeeded() == 2971687006ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
+  CKF(BytesNeeded() == 2969344094ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
   CK(BytesNeeded() == refs + manifest.size() + (uint64_t(64) << 20));
   CK(BytesNeeded() != refs + 2 * manifest.size() + (uint64_t(64) << 20));
   // The table overload follows the table it is given (a fake table has other sizes, hence another manifest length).
@@ -611,7 +611,7 @@ static void TestDefaultsAreProduction() {
   const ImportResult r = job->result();
   CKF(Is(r, Outcome::kWrongDisc), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
   CK(!r.detail.empty());
-  CKF(r.bytes_needed == 2971687006ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
+  CKF(r.bytes_needed == 2969344094ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
   CK(r.bytes_free > 0);  // the production free_bytes ran
   CK_SAME(before, SnapTree(w.root), "the root after a refused default import");
   // 2. The fake tables with the production read and convert hooks: the real ReadSuitInputs cannot read the real entries out of

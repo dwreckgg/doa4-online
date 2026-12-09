@@ -4033,6 +4033,87 @@ static void TestSlimV2() {
   std::string err_s;
   CHECK(sl::SlimCopies("v2_base", f.tpr, f.cat, f.ref_tpr, f.ref_cat, sl::CopyMode::kSlim, &r_slim, &err_s));
   CHECK(!r1.tpr.empty() && !r_slim.tpr.empty());
+
+  // 4. Regression test for ScanKindV2 bone ownership, copy-tree adjacency, and bounded joint cap:
+  //    Main skeleton mirrors DOA4's quirk where shin (0x9007) is parented to hips (0x9002), while the copy group
+  //    (0x02 / 0x04) has the clean anatomical chain hips (0x9002) -> thigh (0x9006) -> shin (0x9007).
+  {
+    scan::Scene sc;
+    sc.suit_nodes = {{0, -1, 0.0, 0.0, 0.0},       // 0x9002 hips
+                     {1, 0, 0.08, -0.02, 0.0},     // 0x9006 thigh
+                     {2, 0, 0.08, -0.42, 0.0}};    // 0x9007 shin (parent=hips in main model!)
+    sc.main = {{0x9002, 0}, {0x9006, 1}, {0x9007, 2}};
+    sc.ref_main = sc.main;
+    sc.ref_nodes = sc.suit_nodes;
+    // Group 0x02 copy nodes (old ids 20..22 -> new ids 3..5): clean chain 20 -> 21 -> 22.
+    sc.ref_nodes.push_back({20, -1, 0.0, 0.0, 0.0});
+    sc.ref_nodes.push_back({21, 20, 0.08, -0.02, 0.0});
+    sc.ref_nodes.push_back({22, 21, 0.0, -0.40, 0.0});
+    // Group 0x04 copy nodes (old ids 30..32 -> new ids 6..8): clean chain 30 -> 31 -> 32.
+    sc.ref_nodes.push_back({30, -1, 0.0, 0.0, 0.0});
+    sc.ref_nodes.push_back({31, 30, 0.08, -0.02, 0.0});
+    sc.ref_nodes.push_back({32, 31, 0.0, -0.40, 0.0});
+    sc.g2 = {{0x9002, 20}, {0x9006, 21}, {0x9007, 22}};
+    sc.g4 = {{0x9002, 30}, {0x9006, 31}, {0x9007, 32}};
+
+    using MS = synth::MeshSpec;
+    // Obj 0 (hips): one dummy pelvis tri well above hip joint.
+    sc.objs.push_back({{},
+                       {{{scan::V({0.0, 0.10, 0.0}), scan::V({0.02, 0.10, 0.0}), scan::V({0.0, 0.12, 0.0})},
+                         {0, 1, 2}}},
+                       {MS{.decl = 0, .istart = 0, .icount = 3, .tex = 1}}});
+    // Obj 1 (thigh, local origin (0.08, -0.02, 0)): palette [1 (thigh), 0 (hips)].
+    //   Tri A (v0..2): mid-thigh at world y=-0.25..-0.28 with 90% thigh / 10% hips -> MUST go ONLY to thigh (new id 4).
+    //   Tri B (v3..5): hip-seam straddler (v3 60% hips, v4/v5 60% thigh) -> MUST go to BOTH hips (3) and thigh (4).
+    //   Tri C (v6..8): long thigh tri, v6 at world y=-0.04 (2cm from hip joint), v7/v8 at y=-0.14 (12cm away),
+    //                  all 100% thigh -> MUST stay ONLY on thigh (4), NOT leak onto hips (3).
+    sc.objs.push_back(
+        {{1, 0},
+         {{{scan::V({0.0, -0.23, 0.0}, {0.90, 0.10, 0, 0}), scan::V({0.02, -0.23, 0.0}, {0.90, 0.10, 0, 0}),
+            scan::V({0.0, -0.26, 0.0}, {0.90, 0.10, 0, 0}),
+            scan::V({0.0, -0.08, 0.0}, {0.40, 0.60, 0, 0}), scan::V({0.02, -0.10, 0.0}, {0.60, 0.40, 0, 0}),
+            scan::V({0.0, -0.10, 0.0}, {0.60, 0.40, 0, 0}),
+            scan::V({0.0, -0.02, 0.0}, {1.0, 0.0, 0, 0}), scan::V({0.02, -0.12, 0.0}, {1.0, 0.0, 0, 0}),
+            scan::V({0.0, -0.12, 0.0}, {1.0, 0.0, 0, 0})},
+           {0, 1, 2, 0xFFFF, 3, 4, 5, 0xFFFF, 6, 7, 8}}},
+         {MS{.decl = 0, .istart = 0, .icount = 11, .tex = 1}}});
+    // Obj 2 (shin, local origin (0.08, -0.42, 0)): unskinned (100% shin).
+    //   Tri D (v0..2): right below knee joint (world y=-0.425..-0.440, centroid 1.3cm from knee, all corners < 3cm)
+    //                  -> MUST bridge onto thigh (4), and MUST NOT bridge onto hips (3)!
+    sc.objs.push_back({{},
+                       {{{scan::V({0.0, -0.005, 0.0}), scan::V({0.015, -0.005, 0.0}), scan::V({0.0, -0.020, 0.0})},
+                         {0, 1, 2}}},
+                       {MS{.decl = 0, .istart = 0, .icount = 3, .tex = 1}}});
+
+    const scan::ScanCase c{"v2_hips_leak", sc};
+    const scan::Loaded ld = scan::Load(c.name, scan::BuildCase(c));
+    sl::BindGuard(ld.suit, ld.ref);
+    const sl::Layout lay = sl::MakeLayout(ld.suit, ld.ref);
+    const sl::ScanV2 v2 = sl::ScanKindV2(ld.suit, ld.ref, lay, 2);
+
+    const int64_t hips_nd = lay.g2.node_of_code.at(0x9002);
+    const int64_t thigh_nd = lay.g2.node_of_code.at(0x9006);
+    const int64_t shin_nd = lay.g2.node_of_code.at(0x9007);
+
+    auto nodes_of_tri = [&](uint32_t oid, uint16_t v0) {
+      std::set<int64_t> out;
+      for (const sl::Tri& tr : v2.scan.tris) {
+        const auto& s0 = v2.scan.vid_src[tr.vid[0]];
+        if (s0[0] == oid && s0[2] == v0) out.insert(v2.scan.keys[tr.key].node);
+      }
+      return out;
+    };
+    const auto tri_a = nodes_of_tri(1, 0);  // mid-thigh 90/10
+    const auto tri_b = nodes_of_tri(1, 3);  // hip seam straddler
+    const auto tri_c = nodes_of_tri(1, 6);  // long thigh tri
+    const auto tri_d = nodes_of_tri(2, 0);  // knee-adjacent shin tri
+
+    CHECKF(tri_a == std::set<int64_t>{thigh_nd}, "mid-thigh 90/10 tri leaked to %zu nodes", tri_a.size());
+    CHECKF(tri_b == (std::set<int64_t>{hips_nd, thigh_nd}), "hip seam straddler got %zu nodes", tri_b.size());
+    CHECKF(tri_c == std::set<int64_t>{thigh_nd}, "long thigh tri leaked to %zu nodes", tri_c.size());
+    CHECKF(tri_d == (std::set<int64_t>{thigh_nd, shin_nd}), "knee shin tri got %zu nodes (hips=%zu, thigh=%zu, shin=%zu)",
+           tri_d.size(), tri_d.count(hips_nd), tri_d.count(thigh_nd), tri_d.count(shin_nd));
+  }
 }
 
 // Not through RunGroup: unset, the group prints only its SKIPPED line and counts nothing.
