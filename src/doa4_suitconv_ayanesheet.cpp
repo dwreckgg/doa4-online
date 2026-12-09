@@ -60,6 +60,18 @@ constexpr std::array<std::pair<int, int>, 3> kFloorPieces = {{{3, 0}, {3, 2}, {3
 constexpr double kNaN() { return std::numeric_limits<double>::quiet_NaN(); }
 constexpr double kInf() { return std::numeric_limits<double>::infinity(); }
 
+// NumPy-style NaN-propagating min/max/hinge reductions.
+double NpMin2(double a, double b) {
+  if (std::isnan(a) || std::isnan(b)) return kNaN();
+  return (b < a) ? b : a;
+}
+double NpMax2(double a, double b) {
+  if (std::isnan(a) || std::isnan(b)) return kNaN();
+  return (b > a) ? b : a;
+}
+double Hinge0(double x) { return std::isnan(x) ? kNaN() : (x > 0.0 ? x : 0.0); }
+bool IsFiniteVec3(const Vec3& v) { return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]); }
+
 Vec3 Add(const Vec3& a, const Vec3& b) { return Vec3{a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
 Vec3 Sub(const Vec3& a, const Vec3& b) { return Vec3{a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
 Vec3 Cross(const Vec3& a, const Vec3& b) {
@@ -306,11 +318,12 @@ ExtractedStrands ExtractStrands(const sheet::G1ClothData& g1, const std::vector<
         throw ConvertError("ayanesheet: G1 write is not a decl-1 vertex");
       const size_t vi = static_cast<size_t>(byte_off) / kMapStride;
       if (vi >= P_decl1.size()) throw ConvertError("ayanesheet: G1 write vertex index OOB");
+      if (!IsFiniteVec3(P_decl1[vi])) throw ConvertError("ayanesheet: non-finite G1 cloth vertex position");
       V.push_back(P_decl1[vi]);
     }
     double spread = 0.0;
-    for (const auto& v : V) spread = std::max(spread, NormRow3(Sub(v, V[0])));
-    if (spread > kV5Tol) throw ConvertError("ayanesheet: V5 node vertex spread exceeded tolerance");
+    for (const auto& v : V) spread = NpMax2(spread, NormRow3(Sub(v, V[0])));
+    if (!(spread <= kV5Tol)) throw ConvertError("ayanesheet: V5 node vertex spread exceeded tolerance");
     pts[n] = V[0];
   }
 
@@ -467,6 +480,10 @@ std::vector<double> NormHeights(const std::vector<std::vector<Vec3>>& rows, cons
 
 std::vector<size_t> ComputeRowMap(const std::vector<double>& our_h, const std::vector<double>& aya_h) {
   if (aya_h.size() < 2) throw ConvertError("ayanesheet: row_map needs at least two aya03 rows");
+  for (double h : our_h)
+    if (!std::isfinite(h)) throw ConvertError("ayanesheet: non-finite normalized row height");
+  for (double a : aya_h)
+    if (!std::isfinite(a)) throw ConvertError("ayanesheet: non-finite reference normalized row height");
   std::vector<size_t> out;
   out.reserve(our_h.size());
   for (double h : our_h) {
@@ -576,10 +593,12 @@ std::vector<uint8_t> SelectUnder(const std::vector<std::vector<Vec3>>& rows, std
 }
 
 double NearestDistPoint(const Vec3& q, std::span<const Vec3> E) {
+  bool any = false;
   double best = kInf();
   for (const auto& e : E) {
     const double d = NormRow3(Sub(q, e));
-    if (d < best) best = d;
+    best = any ? NpMin2(best, d) : d;
+    any = true;
   }
   return best;
 }
@@ -601,26 +620,30 @@ struct AyMargins {
   double node = 0.0;
   double mirror = 0.0;
   double floor = 0.0;
-  double MinGated() const { return std::min({node, mirror, floor}); }
+  double MinGated() const { return NpMin2(NpMin2(node, mirror), floor); }
   bool Feasible() const { return node >= 0.0 && mirror >= 0.0 && floor >= 0.0; }
 };
 
 AyMargins ComputeAyMargins(std::span<const sheet::Shape> shapes, const AyaneCtx& ctx) {
   AyMargins m;
+  bool any_e = false;
   double emin = kInf();
   for (const auto& e : ctx.edges) {
     const double sd = FastPointStandoffId(shapes, ctx.origins, e);
-    if (sd < emin) emin = sd;
+    emin = any_e ? NpMin2(emin, sd) : sd;
+    any_e = true;
   }
   m.node = emin - kNodeMargin;
   m.mirror = sheet::MirrorMargin(shapes[2], shapes[3]);
   if (ctx.cover_floor.empty()) {
     m.floor = kInf();
   } else {
+    bool any_f = false;
     double fmax = -kInf();
     for (const auto& p : ctx.cover_floor) {
       const double sd = FastPointStandoffId(shapes, ctx.origins, p);
-      if (sd > fmax) fmax = sd;
+      fmax = any_f ? NpMax2(fmax, sd) : sd;
+      any_f = true;
     }
     m.floor = -fmax - kGateSlack;
   }
@@ -746,7 +769,7 @@ std::vector<sheet::Shape> FitShapes4(const std::vector<sheet::Shape>& start, con
 
     // 1. bound
     for (size_t i = 0; i < slots.size(); ++i) {
-      const double over = std::max(0.0, std::fabs(x[i] - x0[i]) - kBound);
+      const double over = Hinge0(std::fabs(x[i] - x0[i]) - kBound);
       bound_sq[i] = over * over;
     }
     double t_bound = num::NpSum1D(bound_sq) * 1e6;
@@ -755,18 +778,18 @@ std::vector<sheet::Shape> FitShapes4(const std::vector<sheet::Shape>& start, con
       if (sh.kind == 4) {
         num::PySum s;
         for (size_t j = 3; j < 6; ++j) {
-          const double d = std::max(0.0, 0.01 - v[j]);
+          const double d = Hinge0(0.01 - v[j]);
           s.Add(d * d);
         }
         t_bound += s.Result() * 1e4;
       } else if (sh.kind == 2) {
-        const double d3 = std::max(0.0, 0.01 - v[3]);
-        const double d45 = std::max(0.0, (v[4] + 0.01) - v[5]);
+        const double d3 = Hinge0(0.01 - v[3]);
+        const double d45 = Hinge0((v[4] + 0.01) - v[5]);
         t_bound += (d3 * d3) * 1e4 + (d45 * d45) * 1e4;
       } else if (sh.kind == 7) {
-        const double d2 = std::max(0.0, 0.01 - v[2]);
-        const double d3 = std::max(0.0, 0.01 - v[3]);
-        const double d45 = std::max(0.0, (v[4] + 0.01) - v[5]);
+        const double d2 = Hinge0(0.01 - v[2]);
+        const double d3 = Hinge0(0.01 - v[3]);
+        const double d45 = Hinge0((v[4] + 0.01) - v[5]);
         t_bound += ((d2 * d2 + d3 * d3) + d45 * d45) * 1e4;
       }
     }
@@ -783,7 +806,7 @@ std::vector<sheet::Shape> FitShapes4(const std::vector<sheet::Shape>& start, con
     num::PySum sq_sum, d5_sum;
     for (double d : diff) {
       sq_sum.Add(d * d);
-      const double h = std::max(0.0, std::fabs(d) - kD5Hinge);
+      const double h = Hinge0(std::fabs(d) - kD5Hinge);
       d5_sum.Add(h * h);
     }
     const double t_sq = sq_sum.Result();
@@ -793,7 +816,7 @@ std::vector<sheet::Shape> FitShapes4(const std::vector<sheet::Shape>& start, con
     const double node_thresh = kNodeMargin + kFitInset;
     for (size_t ei = 0; ei < ctx.edges.size(); ++ei) {
       const double sq = FastPointStandoffId(shp, ctx.origins, ctx.edges[ei]);
-      const double v = std::max(0.0, node_thresh - sq);
+      const double v = Hinge0(node_thresh - sq);
       node_sq[ei] = v * v;
     }
     const double t_node = num::NpSum1D(node_sq) * 1e6;
@@ -801,7 +824,7 @@ std::vector<sheet::Shape> FitShapes4(const std::vector<sheet::Shape>& start, con
     // 5. mirror ((2, 3),)
     num::PySum mir_sum;
     {
-      const double d = std::max(0.0, kFitInset - sheet::MirrorMargin(shp[2], shp[3]));
+      const double d = Hinge0(kFitInset - sheet::MirrorMargin(shp[2], shp[3]));
       mir_sum.Add(d * d);
     }
     const double t_mirror = mir_sum.Result() * 1e6;
@@ -812,7 +835,7 @@ std::vector<sheet::Shape> FitShapes4(const std::vector<sheet::Shape>& start, con
     // 7. cover (must)
     for (size_t i = 0; i < ctx.cover_must.size(); ++i) {
       const double sm = FastPointStandoffId(shp, ctx.origins, ctx.cover_must[i]);
-      const double v = std::max(0.0, sm + kGateMargin);
+      const double v = Hinge0(sm + kGateMargin);
       must_sq[i] = v * v;
     }
     const double t_cover = num::NpSum1D(must_sq) * kMustWeight;
@@ -822,7 +845,7 @@ std::vector<sheet::Shape> FitShapes4(const std::vector<sheet::Shape>& start, con
     if (!ctx.cover_want.empty()) {
       for (size_t i = 0; i < ctx.cover_want.size(); ++i) {
         const double sw = FastPointStandoffId(shp, ctx.origins, ctx.cover_want[i]);
-        const double v = std::max(0.0, sw + kGateMargin);
+        const double v = Hinge0(sw + kGateMargin);
         want_sq[i] = v * v;
       }
       t_deep = num::NpSum1D(want_sq) * kTightWeight;
@@ -843,7 +866,7 @@ std::vector<sheet::Shape> FitShapes4(const std::vector<sheet::Shape>& start, con
     if (!ctx.cover_floor.empty()) {
       for (size_t i = 0; i < ctx.cover_floor.size(); ++i) {
         const double sf = FastPointStandoffId(shp, ctx.origins, ctx.cover_floor[i]);
-        const double v = std::max(0.0, sf + kFitInset);
+        const double v = Hinge0(sf + kFitInset);
         floor_sq[i] = v * v;
       }
       total.Add(num::NpSum1D(floor_sq) * 1e6);
@@ -950,7 +973,9 @@ std::vector<sheet::Shape> FitAyane4Shapes(const core::Model& ref_model, const sh
   }
 
   // choose_start (ruling D5c)
-  const double top = std::max(alts[0].mg.MinGated(), alts[1].mg.MinGated());
+  const double m0 = alts[0].mg.MinGated();
+  const double m1 = alts[1].mg.MinGated();
+  const double top = std::isnan(m0) ? m1 : (std::isnan(m1) ? m0 : std::max(m0, m1));
   size_t best_idx = 0;
   int best_at_start = -1;
   bool any_tied = false;
@@ -1013,34 +1038,36 @@ HipTerms EvalHipTerms(std::span<const sheet::Shape> four, std::span<const Vec3> 
   double tmax = -kInf();
   for (size_t i = 0; i < TP.size(); ++i) {
     const double sd5 = sheet::ShapeSd(4, s.params, Sub(TP[i], hip_origin));
-    const double v = (std::isnan(four_tp[i]) || std::isnan(sd5)) ? kNaN() : std::min(four_tp[i], sd5);
-    if (i == 0 || v > tmax) tmax = v;
+    const double v = NpMin2(four_tp[i], sd5);
+    tmax = (i == 0) ? v : NpMax2(tmax, v);
   }
   d.tmax = tmax;
 
   double e_edge = kInf();
-  for (const auto& p : e_bind) {
-    const double sd = sheet::ShapeSd(4, s.params, Sub(p, hip_origin));
-    if (sd < e_edge) e_edge = sd;
+  for (size_t i = 0; i < e_bind.size(); ++i) {
+    const double sd = sheet::ShapeSd(4, s.params, Sub(e_bind[i], hip_origin));
+    e_edge = (i == 0) ? sd : NpMin2(e_edge, sd);
   }
   double e_na = kInf();
-  for (const auto& p : na_bind) {
-    const double sd = sheet::ShapeSd(4, s.params, Sub(p, hip_origin));
-    if (sd < e_na) e_na = sd;
+  for (size_t i = 0; i < na_bind.size(); ++i) {
+    const double sd = sheet::ShapeSd(4, s.params, Sub(na_bind[i], hip_origin));
+    e_na = (i == 0) ? sd : NpMin2(e_na, sd);
   }
-  d.emin = std::min(e_edge, e_na);
+  d.emin = NpMin2(e_edge, e_na);
 
   double reach = -kInf();
+  bool has_front = false;
   double front = -kInf();
   for (size_t i = 0; i < U.size(); ++i) {
     const Vec3 surf{s.params[0] + U[i][0] * s.params[3], s.params[1] + U[i][1] * s.params[4],
                     s.params[2] + U[i][2] * s.params[5]};
     const double oi = FastPointStandoffId(four, origins4, surf);
-    if (i == 0 || oi > reach) reach = oi;
-    pos_o[i] = std::isnan(oi) ? kNaN() : (oi > 0.0 ? oi : 0.0);
+    reach = (i == 0) ? oi : NpMax2(reach, oi);
+    pos_o[i] = Hinge0(oi);
     const int sec = sheet::SectorIndex(AzDeg(surf));
     if (sec == 0 || sec == 1 || sec == 7) {
-      if (oi > front) front = oi;
+      front = has_front ? NpMax2(front, oi) : oi;
+      has_front = true;
     }
   }
   d.reach = reach;
@@ -1136,16 +1163,17 @@ HipV2Result FitHipV2(const std::vector<sheet::Shape>& four, const core::Model& s
   std::vector<double> pos_o(U.size());
 
   auto mk = [](std::span<const double> x) -> sheet::Shape {
+    auto axis_r = [](double v) { return NpMax2(1e-4, std::fabs(v)); };
     return sheet::Shape{static_cast<uint8_t>(kSheetBone), 4,
-                        {0.0, x[0], x[1], std::fabs(x[2]), std::fabs(x[3]), std::fabs(x[4])}};
+                        {0.0, x[0], x[1], axis_r(x[2]), axis_r(x[3]), axis_r(x[4])}};
   };
 
   auto eval_dp_max = [&](const sheet::Shape& s) -> double {
     double mx = -kInf();
     for (size_t i = 0; i < TP_deep.size(); ++i) {
       const double sd5 = sheet::ShapeSd(4, s.params, Sub(TP_deep[i], hip_origin));
-      const double v = (std::isnan(four_tp_deep[i]) || std::isnan(sd5)) ? kNaN() : std::min(four_tp_deep[i], sd5);
-      if (i == 0 || v > mx) mx = v;
+      const double v = NpMin2(four_tp_deep[i], sd5);
+      mx = (i == 0) ? v : NpMax2(mx, v);
     }
     return mx;
   };
@@ -1154,11 +1182,11 @@ HipV2Result FitHipV2(const std::vector<sheet::Shape>& four, const core::Model& s
     const sheet::Shape s = mk(x);
     const HipTerms d = EvalHipTerms(four, origins4, hip_origin, s, TP, four_tp, e_bind, na_bind, U, pos_o);
     const double dp_max = eval_dp_max(s);
-    double c = std::max(d.reach, 0.0) + 0.5 * d.spread;
-    c += kHard * std::max((dp_max + kNeedDeep) + kDeepInset, 0.0);
-    c += 50.0 * std::max(d.tmax + kNeedAll, 0.0);
-    c += kHard * std::max((kNeedE + kEInset) - d.emin, 0.0);
-    c += kHard * std::max(d.front, 0.0);
+    double c = Hinge0(d.reach) + 0.5 * d.spread;
+    c += kHard * Hinge0((dp_max + kNeedDeep) + kDeepInset);
+    c += 50.0 * Hinge0(d.tmax + kNeedAll);
+    c += kHard * Hinge0((kNeedE + kEInset) - d.emin);
+    c += kHard * Hinge0(d.front);
     return c;
   };
 
@@ -1174,7 +1202,8 @@ HipV2Result FitHipV2(const std::vector<sheet::Shape>& four, const core::Model& s
     const sheet::Shape s = mk(x);
     const HipTerms d = EvalHipTerms(four, origins4, hip_origin, s, TP, four_tp, e_bind, na_bind, U, pos_o);
     const double dp_max = eval_dp_max(s);
-    const bool ok = (d.tmax < 0.0) && (dp_max <= -kNeedDeep + 1e-4) && (d.emin >= kNeedE) && (d.front <= 0.0);
+    const bool ok = (d.tmax < 0.0) && (dp_max <= -kNeedDeep + 1e-4) && (d.emin >= kNeedE) && (d.front <= 0.0) &&
+                    std::isfinite(d.reach);
     if (ok && (!has_best || d.reach < best_reach)) {
       has_best = true;
       best_reach = d.reach;
@@ -1298,10 +1327,10 @@ void Apply(std::span<const uint8_t> tpr_bytes, core::Bytes* cat_bytes, std::span
         double dist = 0.0;
         for (uint32_t vi : vs) {
           if (vi >= P_decl1.size()) throw ConvertError("ayanesheet::Apply: vertex index OOB");
-          spread = std::max(spread, NormRow3(Sub(P_decl1[vi], P_decl1[vs[0]])));
-          dist = std::max(dist, NormRow3(Sub(P_decl1[vi], q)));
+          spread = NpMax2(spread, NormRow3(Sub(P_decl1[vi], P_decl1[vs[0]])));
+          dist = NpMax2(dist, NormRow3(Sub(P_decl1[vi], q)));
         }
-        if (spread > kV5Tol || dist > kV5Tol) throw ConvertError("ayanesheet::Apply: V5 mesh check failed");
+        if (!(spread <= kV5Tol) || !(dist <= kV5Tol)) throw ConvertError("ayanesheet::Apply: V5 mesh check failed");
         if (!used.insert(node).second) throw ConvertError("ayanesheet::Apply: duplicate G1 node member");
 
         grp.push_back((k == 0) ? Vec3{0.0, 0.0, 0.0} : st.offs[r][c]);
@@ -1333,14 +1362,14 @@ void Apply(std::span<const uint8_t> tpr_bytes, core::Bytes* cat_bytes, std::span
   for (uint32_t v : m3) {
     if (P32[v][1] < -0.010) {
       const double sd = FastPointStandoffId(dec.shapes, dec_origins, P32[v]);
-      if (!any_q3 || sd > q3_max) q3_max = sd;
+      q3_max = any_q3 ? NpMax2(q3_max, sd) : sd;
       any_q3 = true;
     }
   }
   double dp_dec = -kInf();
   for (size_t i = 0; i < hv2.TP_deep.size(); ++i) {
     const double sd = FastPointStandoffId(dec.shapes, dec_origins, hv2.TP_deep[i]);
-    if (i == 0 || sd > dp_dec) dp_dec = sd;
+    dp_dec = (i == 0) ? sd : NpMax2(dp_dec, sd);
   }
   std::vector<double> dec_four_tp(hv2.TP.size());
   const std::span<const sheet::Shape> dec_four(dec.shapes.data(), 4);

@@ -4607,7 +4607,180 @@ void TestAyaneSheetGuards() {
   // 4. Wrong GRID_WRITE object ID (!= 3)
   expect_throws("wrong GRID_WRITE obj_id (7 != 3)", MakeSyntheticG1Cat(7), dummy_tpr, good_ref_cat, "GRID_WRITE");
 
-  std::printf("ayanesheet_guards: null, empty/truncated/open/bad-axis/no-shapes ref_cat, missing MULTI_CLOTH, wrong GRID_WRITE obj verified\n");
+  // 5. Non-finite (NaN) G1 cloth vertex position rejected cleanly with ConvertError (no sort UB, cat unchanged)
+  {
+    auto make_node = [](int64_t id, double x, double y, double z) {
+      const double mat[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1};
+      return tpr::Node::FromFloats(std::span<const double>(mat, 16), id, -1, {});
+    };
+    const std::vector<tpr::Node> nodes = {
+        make_node(0, 0.0, 0.1, 0.0),    // 0x9000
+        make_node(1, 0.0, 0.0, 0.0),    // 0x9002 (hips)
+        make_node(2, 0.1, 0.0, 0.0),    // 0x9006 (L thigh)
+        make_node(3, 0.1, -0.35, 0.0),  // 0x9007 (L knee, also obj 3)
+        make_node(4, -0.1, 0.0, 0.0),   // 0x900C (R thigh)
+        make_node(5, -0.1, -0.35, 0.0), // 0x900D (R knee)
+    };
+    const tpr::T2Group t2{tpr::T2Group::Kind::kMain, 0,
+                          {{0x9000u, 0}, {0x9002u, 1}, {0x9006u, 2}, {0x9007u, 3}, {0x900Cu, 4}, {0x900Du, 5}}};
+    const core::Bytes t2_bytes = tpr::T2Bytes(t2);
+
+    auto make_tpr = [&](bool inject_nan) {
+      std::vector<tpr::ObjGeo> geos(6);
+      std::vector<tpr::ObjInfo> infos(6);
+      for (uint32_t i = 0; i < 6; ++i) {
+        be::Writer pw;
+        pw.U32(0x00020000u);
+        pw.U32(i);
+        pw.U32(0);
+        pw.U32(0);
+        geos[i].pre = pw.Take();
+        infos[i].words[0] = 0x00010001u;
+        infos[i].words[1] = i;
+        infos[i].bounds.assign(48, 0);
+      }
+      tpr::Decl d;
+      d.head = {0, 1, 0, 0, 3, 4, 0, 0, 1, 0, 0, 0};
+      d.elems = {tpr::DeclElem{0, 0, 0x2A23B9u, 0, 0, 0, 0}, tpr::DeclElem{0xFFu, 0, 0, 0, 0, 0, 0}};
+      be::Writer tw;
+      tw.U32(0);   // vb 0
+      tw.U32(60);  // stride 60
+      tw.U32(0);
+      tw.U32(0);
+      d.tails = {tw.Take()};
+      geos[3].decls = {d, d};
+
+      be::Writer vbw;
+      const double pts[4][3] = {
+          {inject_nan ? std::numeric_limits<double>::quiet_NaN() : 0.1, -0.05, 0.1},
+          {-0.1, -0.05, 0.1},
+          {0.1, -0.15, -0.1},
+          {-0.1, -0.15, -0.1},
+      };
+      for (int vi = 0; vi < 4; ++vi) {
+        for (int c = 0; c < 3; ++c) {
+          const uint32_t bits =
+              std::isnan(pts[vi][c]) ? 0x7FC00000u : std::bit_cast<uint32_t>(static_cast<float>(pts[vi][c]));
+          vbw.U32(bits);
+        }
+        vbw.Zeros(48);
+      }
+      const std::vector<core::Bytes> vbs = {vbw.Take()};
+      const std::vector<core::Bytes> ibs = {core::Bytes(16, 0)};
+      return core::BuildTpr(nodes, geos, infos, vbs, ibs, {});
+    };
+
+    const core::Bytes ref_tpr = make_tpr(false);
+    const core::Bytes nan_suit_tpr = make_tpr(true);
+
+    // ref_cat with type-2 map + kind-2 sheet
+    sheet::Kind2Sheet rs;
+    rs.ring = 0;
+    rs.axis = 1;
+    rs.bone = 2;
+    rs.obj = 3;
+    rs.cols = 2;
+    rs.segs = 2;
+    rs.flags = 0x11u;
+    rs.coeff = {0.04, 0.01, 0.0, 0.5, 0.1, 0.1, 0.9, 0.5, 0.0, 0.0};
+    rs.lateral = {0.05, 0.06};
+    rs.segment = {0.04, 0.04};
+    rs.angle = {-1, -1};
+    rs.anchor = {{0.0, 0.1, 0.1}, {0.0, 0.1, -0.1}};
+    rs.map_words = {0x01000000u, 0x0100003Cu, 0x01000078u, 0x010000B4u};
+    rs.shapes = {
+        sheet::Shape{2, 4, {0.0, 0.0, 0.0, 0.1, 0.1, 0.1}},
+        sheet::Shape{0, 4, {0.0, 0.0, 0.0, 0.1, 0.1, 0.1}},
+        sheet::Shape{0x82, 7, {0.0, 0.0, 0.08, 0.06, -0.02, 0.30}},
+        sheet::Shape{0x86, 7, {0.0, 0.0, 0.08, 0.06, -0.02, 0.30}},
+    };
+    const core::Bytes srec = sheet::EncodeSheet(rs, 0x10);
+    be::Writer rcw;
+    rcw.U32(0);
+    rcw.U32(0x20);  // +4: cat dir
+    rcw.U32(0x60);  // +8: kind-2 sheet section
+    rcw.Zeros(0x14);
+    rcw.U8(1);
+    rcw.U8(0);
+    rcw.U8(2);
+    rcw.U8(0);
+    rcw.U32(0x30);  // type-2 map at 0x30
+    rcw.Zeros(8);   // dir end
+    rcw.Bytes(t2_bytes);
+    rcw.U8(0);
+    rcw.Zeros(0x60u - rcw.size());
+    rcw.U8(2);
+    rcw.Zeros(3);
+    rcw.U32(0x10);
+    rcw.U8(0xFF);
+    rcw.Zeros(7);
+    rcw.Bytes(srec);
+    rcw.Zeros((16u - (rcw.size() % 16u)) % 16u);
+    const core::Bytes ref_cat = rcw.Take();
+
+    // suit_cat with type-2 map + MULTI_CLOTH targeting obj 3, node 0 writing decl 1 byte 0 (the NaN vertex)
+    be::Writer scw;
+    scw.U32(0);
+    scw.U32(0x20);  // +4: cat dir
+    scw.U32(0);     // +8: no sheet
+    scw.Zeros(8);
+    scw.U32(0x60);  // +0x14: MULTI_CLOTH at 0x60
+    scw.Zeros(8);
+    scw.U8(1);
+    scw.U8(0);
+    scw.U8(2);
+    scw.U8(0);
+    scw.U32(0x30);
+    scw.Zeros(8);
+    scw.Bytes(t2_bytes);
+    scw.U8(0);
+    scw.Zeros(0x60u - scw.size());
+    static constexpr uint8_t kMc[16] = {'M', 'U', 'L', 'T', 'I', '_', 'C', 'L', 'O', 'T', 'H', 0, 0, 0, 0, 0};
+    scw.Bytes(kMc);
+    scw.U32(0);
+    scw.U32(0);
+    scw.U32(1);
+    scw.U32(0x20);
+    scw.U32(0x30);
+    scw.Zeros(0x0C);
+    static constexpr uint8_t kCd[16] = {'C', 'L', 'O', 'T', 'H', '_', 'D', 'A', 'T', 'A', 0, 0, 0, 0, 0, 0};
+    scw.Bytes(kCd);
+    scw.Zeros(0x14);
+    scw.U32(0x40);  // GRID_DATA rel
+    scw.Zeros(0x08);
+    scw.U32(0xB0);  // GRID_WRITE rel
+    scw.Zeros(0x0C);
+    scw.Zeros(0x20);
+    scw.U32(0x40);  // node offset
+    scw.U32(1);     // 1 node
+    scw.U32(0x70);  // face offset
+    scw.U32(0);     // 0 faces
+    scw.Zeros(0x10);
+    scw.Zeros(48);
+    scw.Zeros(0x18);
+    scw.U32(3);     // obj_id = 3
+    scw.U32(0x20);  // writes rel
+    scw.U32(0x80000000u);  // node 0 header
+    scw.U32(0x01000000u);  // decl 1, byte 0
+    scw.U32(0xFFFFFFFFu);  // stop
+    core::Bytes nan_cat = scw.Take();
+    const core::Bytes nan_cat_orig = nan_cat;
+
+    bool threw = false;
+    std::string msg;
+    try {
+      ayanesheet::Apply(nan_suit_tpr, &nan_cat, ref_tpr, ref_cat);
+    } catch (const ConvertError& e) {
+      threw = true;
+      msg = e.what();
+    }
+    CKF(threw, "NaN vertex position: expected ConvertError");
+    CKF(nan_cat == nan_cat_orig, "NaN vertex position: cat unchanged on error (%s)", msg.c_str());
+    CKF(msg.find("non-finite") != std::string::npos, "NaN vertex position: error '%s' missing 'non-finite'",
+        msg.c_str());
+  }
+
+  std::printf("ayanesheet_guards: null, empty/truncated/open/bad-axis/no-shapes ref_cat, missing MULTI_CLOTH, wrong GRID_WRITE obj, NaN vertex verified\n");
 }
 
 void TestAyaneSheetRealVaySkD() {
