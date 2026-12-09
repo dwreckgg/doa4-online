@@ -107,10 +107,11 @@ struct Outfit {
   std::string label;
   int underwear = 0;                 // U, 1 to kMaxUnderwear
   std::vector<PartRef> parts;        // R = parts.size(), 1 to kMaxRows, in row order
-  std::vector<FilePair> bodies;      // U, in underwear order (A, X, Y, Start); `body default` gives body 0's pair
+  std::vector<FilePair> bodies;      // U, in underwear order (A, X, Y, Start); `body default` gives body 0's pair (or R when colour_rows)
   std::vector<PackageRef> packages;  // one per model: each body in body order, then each kPart row in row order
   std::string source;                // set by Load (logs only)
   std::array<uint8_t, 20> identity{};  // set by Load
+  bool colour_rows = false;          // true for design-grouped doax2_suits: underwear = 1, bodies[r] pairs with parts[r]
 };
 
 // The records of an outfit: variant v = row * U + body (R2 Q1), v in [0, U * R).
@@ -122,12 +123,13 @@ int RecordOf(const Outfit& o, int body, int row);
 RecordLook LookOf(const Outfit& o, int v);
 
 // SHA-1 over the text below (ASCII, each line ending in one LF, numbers in decimal without leading zeros, sha1 as the
-// file's 40 lower-case hex digits). Reads only character, U, the bodies, the parts and the packages:
+// file's 40 lower-case hex digits). Reads only character, U, colour_rows, the bodies, the parts and the packages:
 //   doa4-outfit-2
+//   [colour-rows]                                      emitted iff o.colour_rows is true
 //   character <c>
 //   underwear <U>
 //   rows <R>
-//   body <tpr sha1> <cat sha1>                         U lines, body order
+//   body <tpr sha1> <cat sha1>                         bodies.size() lines, body order
 //   row <tpr sha1> <cat sha1> | row none | row retail:<n>   R lines, row order
 //   package <role>=<sha1> ... | package -              one per model, in `packages` order, roles sorted by role name
 // All zero bytes when a sha1 is not 40 lower-case hex digits (outside the parser's contract).
@@ -184,6 +186,12 @@ ParseResult ParseLibraryManifest(std::string_view text);
 // that cannot be mapped makes the error "<label>: not one of her head parts" or "<label>: names no head part, but she has
 // K", with no costumes (Load maps suit by suit, so one refused suit leaves the others).
 ParseResult FromSuitsManifest(const suits::Manifest& m, const std::function<std::vector<HeadPair>(uint32_t)>& heads);
+
+// True iff `source` is the legacy DOAX2 swimsuits folder ("doax2_suits", exact byte compare).
+bool IsDoax2SuitsSource(std::string_view source);
+
+// Per-(character, design) Extra::key for a grouped DOAX2 swimsuit: "doax2_suits/c<character>/<design>".
+std::string Doax2GroupKey(uint8_t character, std::string_view design);
 
 // A source folder's name (one path component) as UTF-8 with '?' for each unpaired surrogate and each byte below 0x20 or
 // 0x7F; never throws. Load names its sources with it; exposed for the host test.

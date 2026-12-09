@@ -34,8 +34,10 @@ std::string PartKey(const Outfit& o, const PartRef& p) {
 }
 
 // D2's mixed outfit (Task 11c): R >= 2 rows, one that can resolve to a part (part, or retail: Order cannot see the head
-// list) and one that can resolve to none (none, or retail on a list too short for it).
+// list) and one that can resolve to none (none, or retail on a list too short for it). A colour_rows outfit shares one
+// head across all R colour bodies, so it is never mixed.
 bool Mixed(const Outfit& o) {
+  if (o.colour_rows) return false;
   if (o.parts.size() < 2) return false;
   bool part = false, none = false;
   for (const PartRef& p : o.parts) {
@@ -134,20 +136,35 @@ std::vector<costumes::Extra> Layout::TableRows(const std::function<std::vector<H
     if (e.outfit) {
       const Outfit& o = *e.outfit;
       const std::vector<HeadPair> pairs = heads ? heads(e.costume.character) : std::vector<HeadPair>{};
-      const size_t u_count = e.body_numbers.size();
-      for (size_t v = 0; v < u_count * o.parts.size(); ++v) {
-        const size_t u = v % u_count, r = v / u_count;  // v = r * U + u (R2 Q1)
-        HeadPair part{kNone, kNone};
-        if (o.parts[r].kind == PartRef::Kind::kPart && r < e.row_numbers.size()) {
-          part = e.row_numbers[r];
-        } else if (o.parts[r].kind == PartRef::Kind::kRetail && o.parts[r].retail < pairs.size()) {
-          part = pairs[o.parts[r].retail];
+      if (o.colour_rows) {
+        x.key = Doax2GroupKey(e.costume.character, o.label);
+        const size_t r_count = std::min(e.body_numbers.size(), o.parts.size());
+        for (size_t r = 0; r < r_count; ++r) {
+          HeadPair part{kNone, kNone};
+          if (o.parts[r].kind == PartRef::Kind::kPart && r < e.row_numbers.size()) {
+            part = e.row_numbers[r];
+          } else if (o.parts[r].kind == PartRef::Kind::kRetail && o.parts[r].retail < pairs.size()) {
+            part = pairs[o.parts[r].retail];
+          }
+          const HeadPair body = e.body_numbers[r];
+          x.records.push_back({body.first, body.second, part.first, part.second});
         }
-        // Task 11c: in a mixed outfit a record with no part takes body u's no-part pair (the loader's flags-0 path,
-        // sub_823FE150 :51-88, would otherwise keep the previous record's part on).
-        const bool no_part = part.first == kNone && part.second == kNone;
-        const HeadPair body = no_part && u < e.no_part_numbers.size() ? e.no_part_numbers[u] : e.body_numbers[u];
-        x.records.push_back({body.first, body.second, part.first, part.second});
+      } else {
+        const size_t u_count = e.body_numbers.size();
+        for (size_t v = 0; v < u_count * o.parts.size(); ++v) {
+          const size_t u = v % u_count, r = v / u_count;  // v = r * U + u (R2 Q1)
+          HeadPair part{kNone, kNone};
+          if (o.parts[r].kind == PartRef::Kind::kPart && r < e.row_numbers.size()) {
+            part = e.row_numbers[r];
+          } else if (o.parts[r].kind == PartRef::Kind::kRetail && o.parts[r].retail < pairs.size()) {
+            part = pairs[o.parts[r].retail];
+          }
+          // Task 11c: in a mixed outfit a record with no part takes body u's no-part pair (the loader's flags-0 path,
+          // sub_823FE150 :51-88, would otherwise keep the previous record's part on).
+          const bool no_part = part.first == kNone && part.second == kNone;
+          const HeadPair body = no_part && u < e.no_part_numbers.size() ? e.no_part_numbers[u] : e.body_numbers[u];
+          x.records.push_back({body.first, body.second, part.first, part.second});
+        }
       }
       x.replaces = -1;
       if (!x.records.empty()) {
@@ -189,9 +206,12 @@ Layout Order(const std::vector<Entry>& builtin, const std::vector<Checked>& load
   std::vector<Entry> all;
   all.reserve(builtin.size() + loaded.size() + outfits.size());
   all.insert(all.end(), builtin.begin(), builtin.end());
-  // Design 6 (DOA2U Task 6, ruling Q6.1): the doa2u outfits before the format 1 costumes (the swimsuits among them).
+  // Design 6 (DOA2U Task 6, ruling Q6.1): builtin -> doa2u outfits -> doax2_suits outfits -> format 1 costumes -> other outfits.
   for (const CheckedOutfit& c : outfits) {
     if (IsDoa2uSource(c.outfit.source)) all.push_back(OutfitEntry(c));
+  }
+  for (const CheckedOutfit& c : outfits) {
+    if (IsDoax2SuitsSource(c.outfit.source)) all.push_back(OutfitEntry(c));
   }
   for (const Checked& c : loaded) {
     Entry e;
@@ -202,7 +222,7 @@ Layout Order(const std::vector<Entry>& builtin, const std::vector<Checked>& load
     all.push_back(std::move(e));
   }
   for (const CheckedOutfit& c : outfits) {
-    if (!IsDoa2uSource(c.outfit.source)) all.push_back(OutfitEntry(c));
+    if (!IsDoa2uSource(c.outfit.source) && !IsDoax2SuitsSource(c.outfit.source)) all.push_back(OutfitEntry(c));
   }
   // D1: characters ascending; stable, so builtin stays before the doa2u outfits, those before loaded, loaded before the
   // other outfits, and each keeps its own order inside a character.
@@ -343,7 +363,7 @@ std::string Layout::OutfitLine(size_t k) const {
   char character[8];
   std::snprintf(character, sizeof character, "%#x", unsigned(e.costume.character));  // fmt's {:#x}: 0x0, 0x3, 0x18
   return "k " + std::to_string(k) + ": " + Name(e.costume) + " charId " + character + " outfit U" +
-         std::to_string(e.outfit->bodies.size()) + " R" + std::to_string(e.outfit->parts.size()) + " files " +
+         std::to_string(e.outfit->underwear) + " R" + std::to_string(e.outfit->parts.size()) + " files " +
          std::to_string(low) + "-" + std::to_string(high);
 }
 
@@ -450,7 +470,7 @@ std::vector<costumes::SplitRecord> Layout::SplitRecords(const std::vector<costum
     if (e.outfit) {
       const Outfit& o = *e.outfit;
       for (const FilePair& b : o.bodies) r.bodies.push_back({file(b.tpr), file(b.cat)});
-      const size_t u_count = std::max<size_t>(o.bodies.size(), 1);
+      const size_t u_count = o.colour_rows ? 1u : std::max<size_t>(o.bodies.size(), 1);
       for (size_t row = 0; row < o.parts.size(); ++row) {
         const size_t v = row * u_count;  // the row's first record (v = r * U + u)
         const bool part = v < x.records.size() && has_part(x.records[v].part_tpr, x.records[v].part_cat);

@@ -1025,7 +1025,8 @@ static void TestLoadGood() {
   }
 }
 
-// D3's order: doax2_suits first, then the sub-folders by the bytes of their names ("Zed" before "alpha").
+// D3's order: doax2_suits first (grouped by (character, design) into outfits), then the sub-folders by the bytes of
+// their names ("Zed" before "alpha").
 static void TestLoadOrder() {
   const fs::path user = g_root / "order";
   const fs::path legacy = user / "doax2_suits";
@@ -1040,13 +1041,19 @@ static void TestLoadOrder() {
   }
   const Loaded l = Load(user, TestHeads);
   CheckLines("load order: skipped", l.skipped, {});
-  CheckLines("load order: costumes", Names(l),
-             {"doax2_suits/vks_ch_d c0", "doax2_suits/tina_x c1", "Zed/Zed1", "alpha/alpha1", "beta/beta1"});
-  if (l.costumes.size() != 5) return;
-  CHECK(l.costumes[0].costume.head == 1 && l.costumes[0].costume.character == 5 && l.costumes[1].costume.head == 0 &&
-        l.costumes[1].costume.character == 1);
-  CHECK(l.costumes[0].body_tpr && l.costumes[0].body_tpr->size() == 40 && l.costumes[0].body_cat &&
-        l.costumes[0].body_cat->size() == 50 && !l.costumes[0].part_tpr && !l.costumes[0].part_cat);
+  CheckLines("load order: costumes", Names(l), {"Zed/Zed1", "alpha/alpha1", "beta/beta1"});
+  CHECK(l.outfits.size() == 2);
+  if (l.outfits.size() != 2) return;
+  CHECK(l.outfits[0].outfit.source == "doax2_suits" && l.outfits[0].outfit.label == "vks_ch_d" &&
+        l.outfits[0].outfit.colour_rows && l.outfits[0].outfit.underwear == 1 && l.outfits[0].outfit.character == 5 &&
+        l.outfits[0].outfit.parts.size() == 1 && l.outfits[0].outfit.parts[0].kind == PartRef::Kind::kRetail &&
+        l.outfits[0].outfit.parts[0].retail == 1);
+  CHECK(l.outfits[1].outfit.source == "doax2_suits" && l.outfits[1].outfit.label == "tina_x" &&
+        l.outfits[1].outfit.colour_rows && l.outfits[1].outfit.underwear == 1 && l.outfits[1].outfit.character == 1 &&
+        l.outfits[1].outfit.parts.size() == 1 && l.outfits[1].outfit.parts[0].kind == PartRef::Kind::kNone);
+  CHECK(l.outfits[0].bodies.size() == 1 && l.outfits[0].bodies[0].tpr && l.outfits[0].bodies[0].tpr->size() == 40 &&
+        l.outfits[0].bodies[0].cat && l.outfits[0].bodies[0].cat->size() == 50 && l.outfits[0].parts.size() == 1 &&
+        !l.outfits[0].parts[0].tpr && !l.outfits[0].parts[0].cat);
 }
 
 // Review Focus 3: a source that cannot be read is skipped by name; the others load, in D3's order.
@@ -1165,9 +1172,18 @@ static void TestLoadLegacy() {
              {"doax2_suits/vks_b c0: not one of her head parts", "doax2_suits/vks_c c0: names no head part, but she has 2",
               "doax2_suits/vks_e c0: e.cat does not match its checksum",
               "doax2_suits/vks_f c0: character 22 takes no costumes"});
-  CheckLines("load legacy: kept", Names(l), {"doax2_suits/vks_a c0", "doax2_suits/tina_d c3"});
-  CHECK(l.costumes.size() == 2 && l.costumes[0].costume.head == 1 && l.costumes[1].costume.head == 0 &&
-        !ZeroIdentity(l.costumes[0].costume));
+  CheckLines("load legacy: costumes empty", Names(l), {});
+  CHECK(l.outfits.size() == 2);
+  if (l.outfits.size() == 2) {
+    CHECK(l.outfits[0].outfit.source == "doax2_suits" && l.outfits[0].outfit.label == "vks_a" &&
+          l.outfits[0].outfit.colour_rows && l.outfits[0].outfit.parts.size() == 1 &&
+          l.outfits[0].outfit.parts[0].kind == PartRef::Kind::kRetail && l.outfits[0].outfit.parts[0].retail == 1 &&
+          l.outfits[0].outfit.identity != (std::array<uint8_t, 20>{}));
+    CHECK(l.outfits[1].outfit.source == "doax2_suits" && l.outfits[1].outfit.label == "tina_d" &&
+          l.outfits[1].outfit.colour_rows && l.outfits[1].outfit.parts.size() == 1 &&
+          l.outfits[1].outfit.parts[0].kind == PartRef::Kind::kNone &&
+          l.outfits[1].outfit.identity != (std::array<uint8_t, 20>{}));
+  }
 
   const fs::path user2 = g_root / "legacy_bad";
   WriteText(user2 / "doax2_suits" / "manifest.txt", "doax2-suits 2\n");
@@ -1181,13 +1197,13 @@ static void TestLoadLegacy() {
   fs::create_directories(user3 / "doax2_suits");
   const Loaded l3 = Load(user3, TestHeads);
   CheckLines("load legacy without manifest: skipped", l3.skipped, {"doax2_suits: no manifest.txt"});
-  CHECK(l3.costumes.empty());
+  CHECK(l3.costumes.empty() && l3.outfits.empty());
 
   // Nothing there: no source, nothing skipped (C48).
   const fs::path user4 = g_root / "empty";
   fs::create_directories(user4);
   const Loaded l4 = Load(user4, TestHeads);
-  CHECK(l4.costumes.empty() && l4.skipped.empty());
+  CHECK(l4.costumes.empty() && l4.outfits.empty() && l4.skipped.empty());
 }
 
 // Fix round 2: SourceName directly, no folder created. Each byte below 0x20 and 0x7F becomes '?'; a space, '~' (0x7E)
@@ -1368,6 +1384,150 @@ static void TestLoadOutfits() {
   CHECK(good.parts[0].cat && good.parts[0].cat->Read(0, &first, 1) && first == Content("hair-part.cat", 70)[0]);
 }
 
+// Design-grouped doax2_suits: valid suits grouped by (character, design) into colour_rows CheckedOutfits,
+// preserving first-seen design order and sorting colours ascending.
+static void TestLoadGroupsDoax2SuitsByDesign() {
+  CHECK(doa4::library::IsDoax2SuitsSource("doax2_suits"));
+  CHECK(!doa4::library::IsDoax2SuitsSource("DOAX2_SUITS") && !doa4::library::IsDoax2SuitsSource("doax2_suits_2") &&
+        !doa4::library::IsDoax2SuitsSource("doa2u") && !doa4::library::IsDoax2SuitsSource(""));
+  CheckText("Doax2GroupKey kasumi", doa4::library::Doax2GroupKey(5, "vks_ch_d"), "doax2_suits/c5/vks_ch_d");
+  CheckText("Doax2GroupKey hitomi", doa4::library::Doax2GroupKey(21, "vks_wi_b"), "doax2_suits/c21/vks_wi_b");
+
+  const fs::path user = g_root / "doax2_grouped";
+  const fs::path legacy = user / "doax2_suits";
+  std::string m = "doax2-suits 1\nconverter proto-4a\n";
+  // Give vks_ch_d c1 before c0 to verify ascending colour sort inside the group, while vks_ch_d stays first-seen.
+  m += "suit 5 append 1640 1641 511 512 vks_ch_d 1 " + Put(legacy, "vks_ch_d_1.tpr", Content("ch_d_1.tpr", 41)) + " " +
+       Put(legacy, "vks_ch_d_1.cat", Content("ch_d_1.cat", 51)) + "\n";
+  m += "suit 5 append 1642 1643 509 510 vks_cs_a 0 " + Put(legacy, "vks_cs_a_0.tpr", Content("cs_a_0.tpr", 42)) + " " +
+       Put(legacy, "vks_cs_a_0.cat", Content("cs_a_0.cat", 52)) + "\n";
+  m += "suit 1 append 1644 1645 - - vtn_cs_e 2 " + Put(legacy, "vtn_cs_e_2.tpr", Content("tn_e_2.tpr", 43)) + " " +
+       Put(legacy, "vtn_cs_e_2.cat", Content("tn_e_2.cat", 53)) + "\n";
+  m += "suit 5 append 1646 1647 511 512 vks_ch_d 0 " + Put(legacy, "vks_ch_d_0.tpr", Content("ch_d_0.tpr", 40)) + " " +
+       Put(legacy, "vks_ch_d_0.cat", Content("ch_d_0.cat", 50)) + "\n";
+  m += "suit 1 append 1648 1649 - - vtn_cs_e 0 " + Put(legacy, "vtn_cs_e_0.tpr", Content("tn_e_0.tpr", 44)) + " " +
+       Put(legacy, "vtn_cs_e_0.cat", Content("tn_e_0.cat", 54)) + "\n";
+  WriteText(legacy / "manifest.txt", m);
+
+  const Loaded l = Load(user, TestHeads);
+  CheckLines("doax2 grouped: skipped", l.skipped, {});
+  CHECK(l.costumes.empty());
+  CheckLines("doax2 grouped: outfits", OutfitNames(l),
+             {"doax2_suits/vks_ch_d", "doax2_suits/vks_cs_a", "doax2_suits/vtn_cs_e"});
+  if (l.outfits.size() != 3) return;
+
+  // vks_ch_d: sorted [c0, c1], 2 bodies, 2 kRetail(1) parts
+  const CheckedOutfit& chd = l.outfits[0];
+  CHECK(chd.outfit.character == 5 && chd.outfit.colour_rows && chd.outfit.underwear == 1 && chd.outfit.packages.empty());
+  CHECK(chd.outfit.bodies.size() == 2 && chd.bodies.size() == 2 && chd.outfit.parts.size() == 2 && chd.parts.size() == 2);
+  if (chd.outfit.bodies.size() == 2 && chd.bodies.size() == 2 && chd.outfit.parts.size() == 2 && chd.parts.size() == 2) {
+    CHECK(chd.outfit.bodies[0].tpr.name == "vks_ch_d_0.tpr" && chd.outfit.bodies[1].tpr.name == "vks_ch_d_1.tpr");
+    CHECK(chd.bodies[0].tpr && chd.bodies[0].tpr->size() == 40 && chd.bodies[0].cat && chd.bodies[0].cat->size() == 50);
+    CHECK(chd.bodies[1].tpr && chd.bodies[1].tpr->size() == 41 && chd.bodies[1].cat && chd.bodies[1].cat->size() == 51);
+    CHECK(chd.outfit.parts[0].kind == PartRef::Kind::kRetail && chd.outfit.parts[0].retail == 1);
+    CHECK(chd.outfit.parts[1].kind == PartRef::Kind::kRetail && chd.outfit.parts[1].retail == 1);
+    CHECK(!chd.parts[0].tpr && !chd.parts[0].cat && !chd.parts[1].tpr && !chd.parts[1].cat);
+  }
+
+  // vks_cs_a: 1 colour, kRetail(0)
+  const CheckedOutfit& csa = l.outfits[1];
+  CHECK(csa.outfit.character == 5 && csa.outfit.colour_rows && csa.outfit.underwear == 1);
+  CHECK(csa.outfit.bodies.size() == 1 && csa.bodies.size() == 1 && csa.outfit.parts.size() == 1 && csa.parts.size() == 1);
+  if (csa.outfit.parts.size() == 1) {
+    CHECK(csa.outfit.parts[0].kind == PartRef::Kind::kRetail && csa.outfit.parts[0].retail == 0);
+  }
+
+  // vtn_cs_e: Tina (1), sorted [c0, c2], 2 bodies, 2 kNone parts
+  const CheckedOutfit& tne = l.outfits[2];
+  CHECK(tne.outfit.character == 1 && tne.outfit.colour_rows && tne.outfit.underwear == 1);
+  CHECK(tne.outfit.bodies.size() == 2 && tne.bodies.size() == 2 && tne.outfit.parts.size() == 2 && tne.parts.size() == 2);
+  if (tne.outfit.bodies.size() == 2 && tne.bodies.size() == 2 && tne.outfit.parts.size() == 2) {
+    CHECK(tne.outfit.bodies[0].tpr.name == "vtn_cs_e_0.tpr" && tne.outfit.bodies[1].tpr.name == "vtn_cs_e_2.tpr");
+    CHECK(tne.bodies[0].tpr && tne.bodies[0].tpr->size() == 44 && tne.bodies[1].tpr && tne.bodies[1].tpr->size() == 43);
+    CHECK(tne.outfit.parts[0].kind == PartRef::Kind::kNone && tne.outfit.parts[1].kind == PartRef::Kind::kNone);
+  }
+
+  // Distinct non-zero identities, and colour_rows domain never collides with a regular format-2 Outfit.
+  const std::array<uint8_t, 20> zero{};
+  CHECK(chd.outfit.identity != zero && csa.outfit.identity != zero && tne.outfit.identity != zero);
+  CHECK(chd.outfit.identity != csa.outfit.identity && chd.outfit.identity != tne.outfit.identity &&
+        csa.outfit.identity != tne.outfit.identity);
+  for (const CheckedOutfit& c : l.outfits) {
+    Outfit plain = c.outfit;
+    plain.identity = {};
+    plain.source.clear();
+    CHECK(c.outfit.identity == Identity(plain));
+  }
+  Outfit non_colour = csa.outfit;
+  non_colour.colour_rows = false;
+  CHECK(Identity(non_colour) != csa.outfit.identity);
+}
+
+// Hand-edited doax2_suits/manifest.txt edge guards:
+// 1) 17 colours of one (character, design) is refused cleanly into loaded.skipped (never creates an Outfit with rows > 16).
+// 2) Valid 10-colour design (c0..c9, max colour digit accepted by ParseManifest) loads cleanly, while a mixed-head group
+//    and a broken tagged cross-girl suit (reporting s.Key()) are skipped cleanly into loaded.skipped.
+static void TestColourRowsMaxCap() {
+  {
+    const fs::path user = g_root / "doax2_maxcap";
+    const fs::path legacy = user / "doax2_suits";
+    std::string m = "doax2-suits 1\nconverter proto-4a\n";
+    int num = 1640;
+    for (int c = 0; c < 17; ++c) {
+      const std::string stem = "vks_over16_" + std::to_string(c);
+      m += "suit 5 append " + std::to_string(num) + " " + std::to_string(num + 1) + " 509 510 vks_over16 " +
+           std::to_string(c) + " " + Put(legacy, stem + ".tpr", Content(stem + ".tpr", 40)) + " " +
+           Put(legacy, stem + ".cat", Content(stem + ".cat", 50)) + "\n";
+      num += 2;
+    }
+    WriteText(legacy / "manifest.txt", m);
+
+    const Loaded l = Load(user, TestHeads);
+    CHECK(l.costumes.empty());
+    CHECK(l.outfits.empty());
+    CHECK(!l.skipped.empty());
+  }
+
+  {
+    const fs::path user = g_root / "doax2_edge";
+    const fs::path legacy = user / "doax2_suits";
+    std::string m = "doax2-suits 1\nconverter proto-4a\n";
+    int num = 1640;
+    // 10 colours (c0..c9) of (5, vks_c10): max colour range in doax2-suits 1, must succeed.
+    for (int c = 0; c < 10; ++c) {
+      const std::string stem = "vks_c10_" + std::to_string(c);
+      m += "suit 5 append " + std::to_string(num) + " " + std::to_string(num + 1) + " 511 512 vks_c10 " +
+           std::to_string(c) + " " + Put(legacy, stem + ".tpr", Content(stem + ".tpr", 40)) + " " +
+           Put(legacy, stem + ".cat", Content(stem + ".cat", 50)) + "\n";
+      num += 2;
+    }
+    // 2 colours of (5, vks_mixhead) with differing retail heads: must refuse cleanly into loaded.skipped.
+    m += "suit 5 append " + std::to_string(num) + " " + std::to_string(num + 1) + " 509 510 vks_mixhead 0 " +
+         Put(legacy, "vks_mixhead_0.tpr", Content("mh0.tpr", 40)) + " " +
+         Put(legacy, "vks_mixhead_0.cat", Content("mh0.cat", 50)) + "\n";
+    num += 2;
+    m += "suit 5 append " + std::to_string(num) + " " + std::to_string(num + 1) + " 511 512 vks_mixhead 1 " +
+         Put(legacy, "vks_mixhead_1.tpr", Content("mh1.tpr", 40)) + " " +
+         Put(legacy, "vks_mixhead_1.cat", Content("mh1.cat", 50)) + "\n";
+    num += 2;
+    // Broken tagged cross-girl suit: must skip using s.Key() ("vks_wi_b c0 (vks)").
+    m += "suit 5 append " + std::to_string(num) + " " + std::to_string(num + 1) + " 509 510 vks_wi_b 0 " +
+         Absent("vks_wi_b_0_vks.tpr", 40) + " " + Absent("vks_wi_b_0_vks.cat", 50) + "\n";
+    WriteText(legacy / "manifest.txt", m);
+
+    const Loaded l = Load(user, TestHeads);
+    CHECK(l.costumes.empty());
+    CheckLines("edge: only vks_c10 loads", OutfitNames(l), {"doax2_suits/vks_c10"});
+    if (l.outfits.size() == 1) {
+      CHECK(l.outfits[0].outfit.colour_rows && l.outfits[0].outfit.underwear == 1 &&
+            l.outfits[0].outfit.bodies.size() == 10 && l.outfits[0].outfit.parts.size() == 10);
+    }
+    CheckLines("edge: skipped", l.skipped,
+               {"doax2_suits/vks_wi_b c0 (vks): vks_wi_b_0_vks.tpr is missing or in use",
+                "doax2_suits/c5/vks_mixhead: colours do not share one head part"});
+  }
+}
+
 static void TestLoad() {
 #if defined(_WIN32)
   const std::string pid = std::to_string(GetCurrentProcessId());
@@ -1388,6 +1548,8 @@ static void TestLoad() {
   TestLoadSources();
   TestLoadCostumes();
   TestLoadLegacy();
+  TestLoadGroupsDoax2SuitsByDesign();
+  TestColourRowsMaxCap();
   TestSourceName();
   TestLoadNames();
   TestLoadHolds();
