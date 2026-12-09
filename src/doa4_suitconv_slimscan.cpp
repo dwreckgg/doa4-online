@@ -426,12 +426,14 @@ std::set<int64_t> StateOnlyObjects(const Suit& suit) {
   for (size_t k = 0; k < n; ++k) {
     if (suit.nodes[k].parent >= 0) continue;
     std::vector<int64_t> stack = {static_cast<int64_t>(k)};
+    std::vector<uint8_t> visited(n, 0);
     std::set<int64_t> sub;
     bool has_main = false;
     while (!stack.empty()) {
       const int64_t p = stack.back();
       stack.pop_back();
-      if (p < 0 || static_cast<size_t>(p) >= n) continue;
+      if (p < 0 || static_cast<size_t>(p) >= n || visited[static_cast<size_t>(p)]) continue;
+      visited[static_cast<size_t>(p)] = 1;
       const int64_t id = suit.nodes[static_cast<size_t>(p)].id;
       sub.insert(id);
       if (main_ids.count(id)) has_main = true;
@@ -440,6 +442,7 @@ std::set<int64_t> StateOnlyObjects(const Suit& suit) {
     if (has_main) in_main_tree.insert(sub.begin(), sub.end());
   }
   std::set<int64_t> out;
+  std::vector<uint8_t> visited_out(n, 0);
   for (size_t k = 0; k < n; ++k) {
     const int64_t id = suit.nodes[k].id;
     if (!state_ids.count(id) || in_main_tree.count(id)) continue;
@@ -447,9 +450,11 @@ std::set<int64_t> StateOnlyObjects(const Suit& suit) {
     while (!stack.empty()) {
       const int64_t p = stack.back();
       stack.pop_back();
-      if (p < 0 || static_cast<size_t>(p) >= n) continue;
+      if (p < 0 || static_cast<size_t>(p) >= n || visited_out[static_cast<size_t>(p)]) continue;
+      visited_out[static_cast<size_t>(p)] = 1;
       const int64_t sid = suit.nodes[static_cast<size_t>(p)].id;
-      if (in_main_tree.count(sid) || !out.insert(sid).second) continue;
+      if (in_main_tree.count(sid)) continue;
+      out.insert(sid);
       for (int64_t c : suit.nodes[static_cast<size_t>(p)].children) stack.push_back(c);
     }
   }
