@@ -19,6 +19,7 @@ namespace {
 
 constexpr std::string_view kOperaBox = "doa4_helena_opera";
 constexpr std::string_view kKimonosBox = "doa4_kokoro_kimonos";
+constexpr std::string_view kChristieBox = "doa4_christie_costume";
 
 // G0's g0_sha1.txt (ou_runs/extras_refl/g0): the retail files' SHA-1s. Limits: the plan's Global Constraints.
 constexpr Costume kCostumes[] = {
@@ -28,6 +29,11 @@ constexpr Costume kCostumes[] = {
      "6b91dc27df6b8190b92cbed6c08a822b1e0300b2", 0xCB0000, 0x300000},
     {"doa4_kokoro_kimonos", "hak08 (extras copy)", "hak08", 56, 57, "e81b060734d8e908e19dec828c9f9d319f384e71",
      "de0335bd97423465f078421bab0f489642e195ed", 0xCB0000, 0x300000},
+    // Issue #24: Christie's cutscene costume (chrthree.afs 64/65). Its object 0 has a decl with no normal; the slim
+    // core derives one there (doa4_suitconv_slimscan.cpp DerivedNormals). Limits: vcr's budgets (Christie's
+    // swimsuits, doa4_suitconv_recipe.cpp), well above the 9564160 / 701168 bytes the build gives.
+    {"doa4_christie_costume", "cri05 (extras copy)", "cri05", 64, 65, "2ace7baf8e32b586feceb7ab81a6ce24f20fb135",
+     "eb5293220a90c3178c228caf67187432348089e8", 0xC40000, 0x200000, true},
 };
 
 // The callback's answer, with a throw counted as false; a std::exception's text goes to *why.
@@ -45,14 +51,16 @@ bool ReadOne(const ReadEntry& read_entry, uint32_t entry, std::vector<uint8_t>* 
   }
 }
 
-std::string CouldNotRead(uint32_t entry, const std::string& why) {
-  std::string s = "could not read chrtwo.afs entry " + std::to_string(entry);
+std::string CouldNotRead(const Costume& c, uint32_t entry, const std::string& why) {
+  std::string s = std::string("could not read ") + (c.chrthree ? "chrthree" : "chrtwo") + ".afs entry " +
+                  std::to_string(entry);
   if (!why.empty()) s += ": " + why;
   return s;
 }
 
 std::string NotRetail(const Costume& c, const char* ext, uint32_t entry) {
-  return std::string(c.name) + "." + ext + " (chrtwo.afs entry " + std::to_string(entry) + ") is not the retail file";
+  return std::string(c.name) + "." + ext + " (" + (c.chrthree ? "chrthree" : "chrtwo") + ".afs entry " +
+         std::to_string(entry) + ") is not the retail file";
 }
 
 std::string OverLimit(const Costume& c, const char* ext, size_t size, uint32_t limit) {
@@ -64,8 +72,8 @@ std::string OverLimit(const Costume& c, const char* ext, size_t size, uint32_t l
 bool BuildOne(const Costume& c, const ReadEntry& read_entry, suitconv::slim::Result* out, std::string* reason) {
   std::vector<uint8_t> tpr, cat;
   std::string why;
-  if (!ReadOne(read_entry, c.tpr_entry, &tpr, &why)) return *reason = CouldNotRead(c.tpr_entry, why), false;
-  if (!ReadOne(read_entry, c.cat_entry, &cat, &why)) return *reason = CouldNotRead(c.cat_entry, why), false;
+  if (!ReadOne(read_entry, c.tpr_entry, &tpr, &why)) return *reason = CouldNotRead(c, c.tpr_entry, why), false;
+  if (!ReadOne(read_entry, c.cat_entry, &cat, &why)) return *reason = CouldNotRead(c, c.cat_entry, why), false;
   if (gamefiles::Sha1Hex(tpr.data(), tpr.size()) != c.tpr_sha1) return *reason = NotRetail(c, "tpr", c.tpr_entry), false;
   if (gamefiles::Sha1Hex(cat.data(), cat.size()) != c.cat_sha1) return *reason = NotRetail(c, "cat", c.cat_entry), false;
   suitconv::slim::Result built;
@@ -88,10 +96,10 @@ bool BuildOne(const Costume& c, const ReadEntry& read_entry, suitconv::slim::Res
 }
 
 // SHA-1 over every installed replacement's bytes, in order, read back from its source in fixed-size pieces.
-std::string HashInstalled(const std::vector<afs::Replacement>& chrtwo) {
+std::string HashInstalled(const std::vector<afs::Replacement>& installed) {
   gamefiles::Sha1 h;
   uint8_t buf[1 << 14];
-  for (const afs::Replacement& r : chrtwo) {
+  for (const afs::Replacement& r : installed) {
     const uint64_t size = r.data ? r.data->size() : 0;
     for (uint64_t at = 0; at < size;) {
       const size_t n = static_cast<size_t>(std::min<uint64_t>(sizeof buf, size - at));
@@ -127,30 +135,32 @@ bool TwoTries(F&& f) {
 
 std::span<const Costume> Costumes() { return kCostumes; }
 
-Built Build(bool opera_on, bool kimonos_on, const ReadEntry& read_entry, std::span<const Costume> table,
-            const Hasher& hash) {
+Built Build(const Boxes& boxes, const ReadEntry& read_chrtwo, const ReadEntry& read_chrthree,
+            std::span<const Costume> table, const Hasher& hash) {
   const auto start = std::chrono::steady_clock::now();
   Built result;
-  result.boxes_at_start = (opera_on ? 1u : 0u) | (kimonos_on ? 2u : 0u);
+  result.boxes_at_start = (boxes.opera ? 1u : 0u) | (boxes.kimonos ? 2u : 0u) | (boxes.christie ? 4u : 0u);
   // Room for every replacement and line up front, so committing a costume below allocates nothing.
   TwoTries([&] {
     result.chrtwo.reserve(2 * table.size());
+    result.chrthree.reserve(2 * table.size());
     result.log.reserve(table.size() + 1);
   });
   int selected = 0, built_count = 0;
   for (const Costume& c : table) {
-    const size_t mark = result.chrtwo.size();  // a failure while committing rolls the replacements back to here
+    std::vector<afs::Replacement>& list = c.chrthree ? result.chrthree : result.chrtwo;
+    const size_t mark = list.size();  // a failure while committing rolls the replacements back to here
     try {
       const std::string_view box = c.tweak_cvar ? c.tweak_cvar : "";
-      if (box != kOperaBox && box != kKimonosBox) {
+      if (box != kOperaBox && box != kKimonosBox && box != kChristieBox) {
         result.log.push_back(std::string(c.name ? c.name : "?") + ": never built: unknown box " + std::string(box));
         continue;
       }
-      if (!(box == kOperaBox ? opera_on : kimonos_on)) continue;
+      if (!(box == kOperaBox ? boxes.opera : box == kKimonosBox ? boxes.kimonos : boxes.christie)) continue;
       ++selected;
       suitconv::slim::Result out;
       std::string reason;
-      if (!BuildOne(c, read_entry, &out, &reason)) {
+      if (!BuildOne(c, c.chrthree ? read_chrthree : read_chrtwo, &out, &reason)) {
         result.log.push_back(std::string(c.name) + ": kept the stand-in: " + reason);
         continue;
       }
@@ -160,18 +170,18 @@ Built Build(bool opera_on, bool kimonos_on, const ReadEntry& read_entry, std::sp
       std::shared_ptr<const afs::Source> tpr = std::make_shared<afs::MemorySource>(std::move(out.tpr));
       std::shared_ptr<const afs::Source> cat = std::make_shared<afs::MemorySource>(std::move(out.cat));
       // Then the commit: within the reserved room these pushes only move.
-      result.chrtwo.push_back({c.tpr_entry, std::move(tpr)});
-      result.chrtwo.push_back({c.cat_entry, std::move(cat)});
+      list.push_back({c.tpr_entry, std::move(tpr)});
+      list.push_back({c.cat_entry, std::move(cat)});
       result.log.push_back(std::move(line));
       ++built_count;
     } catch (const std::exception& e) {
-      result.chrtwo.erase(result.chrtwo.begin() + static_cast<ptrdiff_t>(mark), result.chrtwo.end());
+      list.erase(list.begin() + static_cast<ptrdiff_t>(mark), list.end());
       try {
         result.log.push_back(std::string(c.name ? c.name : "?") + ": kept the stand-in: unexpected error: " + e.what());
       } catch (...) {
       }
     } catch (...) {
-      result.chrtwo.erase(result.chrtwo.begin() + static_cast<ptrdiff_t>(mark), result.chrtwo.end());
+      list.erase(list.begin() + static_cast<ptrdiff_t>(mark), list.end());
       try {
         result.log.push_back(std::string(c.name ? c.name : "?") +
                              ": kept the stand-in: unexpected non-standard exception");
@@ -179,16 +189,21 @@ Built Build(bool opera_on, bool kimonos_on, const ReadEntry& read_entry, std::sp
       }
     }
   }
-  // sha1 from what was installed, in order; "" when nothing was.
-  if (!result.chrtwo.empty() &&
-      !TwoTries([&] { result.sha1 = hash ? hash(result.chrtwo) : HashInstalled(result.chrtwo); }))
+  // sha1 from what was installed, in order (chrtwo, then chrthree); "" when nothing was. With no chrthree copy the
+  // list is chrtwo alone, so the key is what it was before issue #24.
+  if (!result.Empty() && !TwoTries([&] {
+        std::vector<afs::Replacement> all = result.chrtwo;
+        all.insert(all.end(), result.chrthree.begin(), result.chrthree.end());
+        result.sha1 = hash ? hash(all) : HashInstalled(all);
+      }))
     result.sha1.clear();
   // Keyed on the value, whatever produced it (two throws, or a hasher that answered "" or junk): copies with no real
   // digest are not installed, since Task 9 writes sha1 as the extras_copies meta key (online, record and replay), and
   // installed copies with no key would let two PCs or a replay differ unseen. Nothing here throws.
-  const bool unhashed = !result.chrtwo.empty() && !IsSha1Hex(result.sha1);
+  const bool unhashed = !result.Empty() && !IsSha1Hex(result.sha1);
   if (unhashed) {
     result.chrtwo.clear();
+    result.chrthree.clear();
     result.sha1.clear();
     built_count = 0;
   }
@@ -198,7 +213,7 @@ Built Build(bool opera_on, bool kimonos_on, const ReadEntry& read_entry, std::sp
                          " selected" + (unhashed ? " (the copies could not be hashed; none installed)" : "") + " in " +
                          std::to_string(ms.count()) + " ms");
   });
-  // the closing line's counts, after the unhashed reset (the header: built == chrtwo.size() / 2, built <= selected)
+  // the closing line's counts, after the unhashed reset (the header: built == Copies(), built <= selected)
   result.selected = static_cast<unsigned>(selected);
   result.built = static_cast<unsigned>(built_count);
   return result;
@@ -246,9 +261,10 @@ std::string ExtrasRefusalMessage(std::string_view error) {
          "); check the game files and the swimsuit import, then restart";
 }
 
-bool ShowRestartButton(int at_start_bits, bool opera_now, bool kimonos_now) {
+bool ShowRestartButton(int at_start_bits, bool opera_now, bool kimonos_now, bool christie_now) {
   if (at_start_bits < 0) return false;  // unknown: the build has not run (or no getter)
-  return (opera_now && !(at_start_bits & 1)) || (kimonos_now && !(at_start_bits & 2));
+  return (opera_now && !(at_start_bits & 1)) || (kimonos_now && !(at_start_bits & 2)) ||
+         (christie_now && !(at_start_bits & 4));
 }
 
 ReadEntry ReadEntryFromSource(std::shared_ptr<const afs::Source> archive) {

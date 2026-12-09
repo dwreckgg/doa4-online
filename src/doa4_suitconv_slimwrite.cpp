@@ -370,7 +370,11 @@ std::vector<MapGroup> NewMap(const Suit& suit, const core::Model& ref, const Lay
   const Orphans orphans = MainChainOrphans(ref, groups);
   const int64_t first = static_cast<int64_t>(suit.nodes.size());
   std::set<int64_t> kept;
-  for (const auto& nd : suit.nodes) kept.insert(nd.id);
+  std::set<int64_t> suit_ids;
+  for (const auto& nd : suit.nodes) {
+    kept.insert(nd.id);
+    suit_ids.insert(nd.id);
+  }
   for (const auto& [o, nid] : lay.g2.new_id) kept.insert(nid);
   for (const auto& [o, nid] : lay.g4.new_id) kept.insert(nid);
   for (auto it = kept.begin(); it != kept.end();) it = orphans.Has(*it) ? kept.erase(it) : std::next(it);
@@ -379,11 +383,20 @@ std::vector<MapGroup> NewMap(const Suit& suit, const core::Model& ref, const Lay
   main.kind = MapGroup::Kind::kMain;
   main.items = suit.main;
   out.push_back(std::move(main));
+  const auto in_suit_groups = [&](const MapGroup& g) {
+    for (size_t si = 1; si < suit.groups.size(); ++si) {
+      const MapGroup& sg = suit.groups[si];
+      if (sg.kind == g.kind && sg.value == g.value && sg.items == g.items) return true;
+    }
+    return false;
+  };
   for (size_t gi = 1; gi < groups.size(); ++gi) {
     const MapGroup& g = groups[gi];
     if (g.kind != MapGroup::Kind::kState) continue;
+    const bool own = in_suit_groups(g);
     bool all = true;
-    for (const auto& [c, i] : g.items) all = all && kept.count(i) && static_cast<int64_t>(i) < first;
+    for (const auto& [c, i] : g.items)
+      all = all && (own ? suit_ids.count(i) : kept.count(i)) && static_cast<int64_t>(i) < first;
     if (all) out.push_back(g);
   }
   // built groups, ordered by the position of their marker in lay.kinds (the first such position)
@@ -428,6 +441,34 @@ std::string ListRepr(const std::vector<int64_t>& v) {
   std::string s = "[";
   for (size_t i = 0; i < v.size(); ++i) s += (i ? ", " : "") + Dec(v[i]);
   return s + "]";
+}
+
+// Issue #24: retail costumes with old copy objects (e.g. Christie's cri05) may carry 0xFA vertex-transfer records in
+// the cat's h[2] directory whose destination (or source) object id is one of the stripped copy objects (e.g. obj 31).
+// Slim copies are static single-buffered meshes (decl.head[8] == 0) with different vertex layouts, so leaving an active
+// 0xFA record targeting a replaced copy causes sub_82344940 to write to NULL + offset on load. Zeroing the record's
+// leading u16 flag cleanly disables it (sub_82344940 returns immediately when flag == 0) without shifting any offsets.
+void DisableStrippedCopyTransfers(Bytes* cat, const std::set<int64_t>& stripped_ids) {
+  if (!cat || stripped_ids.empty() || cat->size() < 0x18) return;
+  if ((*cat)[0] != 'C' || (*cat)[1] != 'A' || (*cat)[2] != 'T' || (*cat)[3] != 0) return;
+  const Reader r(S(*cat));
+  const uint32_t h2 = r.U32(8);
+  if (h2 == 0 || static_cast<uint64_t>(h2) + 8 > cat->size()) return;
+  for (uint64_t o = h2; o + 8 <= cat->size(); o += 8) {
+    const uint8_t tag = (*cat)[static_cast<size_t>(o)];
+    if (tag == 0xFF) break;
+    if (tag != 0xFA) continue;
+    const uint32_t rel = r.U32(static_cast<int64_t>(o + 4));
+    const uint64_t rec = static_cast<uint64_t>(h2) + rel;
+    if (rec + 12 > cat->size()) continue;
+    const uint16_t flag = r.U16(static_cast<int64_t>(rec));
+    const uint16_t src = r.U16(static_cast<int64_t>(rec + 2)) & 0x7FFu;
+    const uint16_t dst = r.U16(static_cast<int64_t>(rec + 4)) & 0x7FFu;
+    if (flag != 0 && (stripped_ids.count(src) || stripped_ids.count(dst))) {
+      (*cat)[static_cast<size_t>(rec)] = 0;
+      (*cat)[static_cast<size_t>(rec + 1)] = 0;
+    }
+  }
 }
 
 Result AddCopiesImpl(std::string_view name_in, std::span<const uint8_t> tpr_bytes, std::span<const uint8_t> cat_bytes,
@@ -553,6 +594,7 @@ Result AddCopiesImpl(std::string_view name_in, std::span<const uint8_t> tpr_byte
   r.tpr = x.Build(1);
   const auto map = NewMap(suit, ref, lay);
   r.cat = CatWithMap(S(suit.cat), map);
+  DisableStrippedCopyTransfers(&r.cat, suit.stripped_ids);
   return r;
 }
 

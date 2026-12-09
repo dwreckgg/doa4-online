@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -134,6 +135,7 @@ struct Suit {
   std::vector<MapGroup> groups;                      // the input's type-2 map
   std::vector<std::pair<uint32_t, uint8_t>> main;    // its main group (groups[0])
   std::string stripped;            // "nothing" or "old copies ids A..B, N buffers"
+  std::set<int64_t> stripped_ids;  // old copy node/object ids stripped by ReadSuit (empty when nothing was stripped)
 };
 // slim_addon.read_suit: parse, then strip the old group 0x02/0x04 copies by id. `name` is what the Python tool takes
 // from the .tpr path (os.path.splitext(os.path.basename(path))[0]); it prefixes the refusal texts. (The plan's

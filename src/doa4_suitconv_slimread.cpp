@@ -546,6 +546,7 @@ Suit ReadSuit(std::string_view name_in, std::span<const uint8_t> tpr_bytes, std:
     SetUser0(x);
     s.stripped = "old copies ids " + Dec(copy_ids.front()) + ".." + Dec(copy_ids.back()) + ", " +
                  Dec(static_cast<int64_t>(drop.size())) + " buffers";
+    s.stripped_ids = std::move(cid_set);
   }
   s.x = std::move(x);
   return s;

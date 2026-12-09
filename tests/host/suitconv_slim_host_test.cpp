@@ -3215,6 +3215,266 @@ static void TestSelfReference() {
   CHECK(same);
 }
 
+static void TestStrippedCopyTransfers() {
+  // Issue #24 (cri05): a 0xFA vertex-transfer record in cat h[2] targeting or sourcing a stripped copy object (here
+  // dst=6 and src=7, stripped 6..17) must have its leading u16 flag zeroed, while a 0xFA record between kept main
+  // objects (0 -> 1) stays active. Corrupt/OOB/truncated 0xFA entries must be skipped without crashing or corrupting
+  // valid records.
+  const add::AddCase* c = add::FindAdd("self");
+  CHECK(c != nullptr);
+  if (!c) return;
+  const auto f = add::FilesOf(*c);
+  {
+    Bytes cat = f.cat;
+    // Append a custom h[2] block (aligned to 16 bytes) after the existing contents.
+    // Directory: (0xFA -> rec0 dst=6), (0xFA -> rec1 dst=1), (0xFA -> rec2 src=7), (0xFF -> 0).
+    while (cat.size() % 16 != 0) cat.push_back(0);
+    const uint32_t h2 = static_cast<uint32_t>(cat.size());
+    doa4::suitconv::be::PackIntoU32(cat, 8, h2);
+    // 4 directory entries (32 bytes): rec0 at rel=32 (0 -> 6, stripped dst), rec1 at rel=44 (0 -> 1, kept),
+    // rec2 at rel=56 (7 -> 1, stripped src)
+    doa4::suitconv::be::Writer w;
+    w.U32(0xFA000000u), w.U32(32u);
+    w.U32(0xFA000000u), w.U32(44u);
+    w.U32(0xFA000000u), w.U32(56u);
+    w.U32(0xFF000000u), w.U32(0u);
+    // rec0 (12 bytes): flag=0xFFFF, src=0, dst=6, pad=0, rel_ptr=0
+    w.U16(0xFFFFu), w.U16(0u), w.U16(6u), w.U16(0u), w.U32(0u);
+    // rec1 (12 bytes): flag=0xFFFF, src=0, dst=1, pad=0, rel_ptr=0
+    w.U16(0xFFFFu), w.U16(0u), w.U16(1u), w.U16(0u), w.U32(0u);
+    // rec2 (12 bytes): flag=0xFFFF, src=7, dst=1, pad=0, rel_ptr=0
+    w.U16(0xFFFFu), w.U16(7u), w.U16(1u), w.U16(0u), w.U32(0u);
+    const Bytes tail = w.Take();
+    cat.insert(cat.end(), tail.begin(), tail.end());
+    sl::Result res;
+    std::string why;
+    const bool ok = sl::SlimCopies("self_fa", f.tpr, cat, f.tpr, cat, CopyMode::kSlim, &res, &why);
+    CHECKF(ok, "SlimCopies failed: %s", why.c_str());
+    if (!ok) return;
+    const uint32_t out_h2 = U32Bits(res.cat, 8);
+    CHECKF(out_h2 > 0 && static_cast<size_t>(out_h2) + 68 <= res.cat.size(), "out_h2=%u size=%zu", out_h2,
+           res.cat.size());
+    if (out_h2 == 0 || static_cast<size_t>(out_h2) + 68 > res.cat.size()) return;
+    const uint16_t flag0 = static_cast<uint16_t>((res.cat[out_h2 + 32] << 8) | res.cat[out_h2 + 33]);
+    const uint16_t flag1 = static_cast<uint16_t>((res.cat[out_h2 + 44] << 8) | res.cat[out_h2 + 45]);
+    const uint16_t flag2 = static_cast<uint16_t>((res.cat[out_h2 + 56] << 8) | res.cat[out_h2 + 57]);
+    CHECKF(flag0 == 0x0000u, "stripped dst=6 flag=%#x (expected 0)", flag0);
+    CHECKF(flag1 == 0xFFFFu, "kept dst=1 flag=%#x (expected 0xffff)", flag1);
+    CHECKF(flag2 == 0x0000u, "stripped src=7 flag=%#x (expected 0)", flag2);
+  }
+  {
+    // OOB / truncated 0xFA records and truncated directory (no 0xFF terminator): must not OOB read/write and must still
+    // process valid records safely.
+    Bytes cat = f.cat;
+    while (cat.size() % 16 != 0) cat.push_back(0);
+    const uint32_t h2 = static_cast<uint32_t>(cat.size());
+    doa4::suitconv::be::PackIntoU32(cat, 8, h2);
+    // 4 directory entries (32 bytes), NO 0xFF terminator, followed by 12-byte valid rec0, 6-byte truncated rec1,
+    // and trailing 4-byte partial entry:
+    //   dir[0]: rel=0x100000 (far OOB)
+    //   dir[1]: rel=0xFFFFFFFC (32-bit wrap if added in uint32_t)
+    //   dir[2]: rel=32 (valid rec0: 0 -> 6, stripped)
+    //   dir[3]: rel=44 (truncated: only 6 bytes remain before EOF, < 12)
+    doa4::suitconv::be::Writer w;
+    w.U32(0xFA000000u), w.U32(0x00100000u);
+    w.U32(0xFA000000u), w.U32(0xFFFFFFFCu);
+    w.U32(0xFA000000u), w.U32(32u);
+    w.U32(0xFA000000u), w.U32(44u);
+    // rec0 at rel=32 (12 bytes): flag=0xFFFF, src=0, dst=6
+    w.U16(0xFFFFu), w.U16(0u), w.U16(6u), w.U16(0u), w.U32(0u);
+    // truncated rec1 at rel=44 (only 6 bytes: flag=0xFFFF, src=0, dst=6 -> must NOT be modified because < 12 bytes)
+    w.U16(0xFFFFu), w.U16(0u), w.U16(6u);
+    const Bytes tail = w.Take();
+    cat.insert(cat.end(), tail.begin(), tail.end());
+    sl::Result res;
+    std::string why;
+    const bool ok = sl::SlimCopies("self_fa_oob", f.tpr, cat, f.tpr, cat, CopyMode::kSlim, &res, &why);
+    CHECKF(ok, "SlimCopies(oob) failed: %s", why.c_str());
+    if (ok) {
+      const uint32_t out_h2 = U32Bits(res.cat, 8);
+      CHECKF(out_h2 == h2 && static_cast<size_t>(out_h2) + 50 <= res.cat.size(), "out_h2=%u size=%zu", out_h2,
+             res.cat.size());
+      if (out_h2 == h2 && static_cast<size_t>(out_h2) + 50 <= res.cat.size()) {
+        const uint16_t flag0 = static_cast<uint16_t>((res.cat[out_h2 + 32] << 8) | res.cat[out_h2 + 33]);
+        const uint16_t trunc_flag = static_cast<uint16_t>((res.cat[out_h2 + 44] << 8) | res.cat[out_h2 + 45]);
+        CHECKF(flag0 == 0x0000u, "valid stripped dst=6 after OOB entries flag=%#x (expected 0)", flag0);
+        CHECKF(trunc_flag == 0xFFFFu, "truncated 6-byte rec flag=%#x (expected untouched 0xffff)", trunc_flag);
+      }
+    }
+  }
+}
+
+static void TestOwnStateGroupPreserved() {
+  // Issue #24 (cri05): a state group present in the suit's own type-2 map whose items are valid suit nodes is
+  // preserved even when MainChainOrphans considers one of those nodes an orphan of the reference's main chain
+  // (e.g. disconnected root node 6 with main_max == 7). A reference-only state group referencing the same orphan
+  // node is still dropped.
+  scan::Scene sc = add::AddBase([](scan::Scene& s) {
+    s.ref_nodes.insert(s.ref_nodes.begin() + 6, {{106, -1, 0.0, 0.0, 0.0}, {107, 0, 0.1, 0.0, 0.0}});
+    s.extra_groups = {synth::State(0x11, {{0x9001, 106}}), synth::State(0x12, {{0x9001, 106}})};
+  });
+  sc.suit_nodes.push_back({6, -1, 0.0, 0.0, 0.0});
+  sc.suit_nodes.push_back({7, 0, 0.1, 0.0, 0.0});
+  for (int k = 0; k < 2; ++k) {
+    scan::ObjDef o;
+    o.decls = {scan::DeclDef{{scan::V({0, 0, 0})}, {}}};
+    o.meshes = {synth::MeshSpec{.decl = 0, .istart = 0, .icount = 0, .tex = 1}};
+    sc.objs.push_back(o);
+  }
+  const sl::MapGroup own_state = synth::State(0x11, {{0x9001, 6}});
+  synth::Model suit_m = scan::SuitModel(sc);
+  suit_m.SetGroups({synth::Main(sc.main), own_state});
+  add::AddCase ref_case{"own_state", sc};
+  synth::Model ref_m = add::RefOf(ref_case);
+  sl::Result res;
+  std::string why;
+  const bool ok =
+      sl::SlimCopies("own_state", suit_m.MakeTpr(), suit_m.MakeCat(), ref_m.MakeTpr(), ref_m.MakeCat(),
+                     CopyMode::kSlim, &res, &why);
+  CHECKF(ok, "SlimCopies(own_state) failed: %s", why.c_str());
+  if (!ok) return;
+  const auto out = add::Parse(res);
+  CHECK(out.has_value());
+  if (!out) return;
+  bool has_s11 = false, has_s12 = false;
+  for (const sl::MapGroup& g : out->map) {
+    if (g.kind == sl::MapGroup::Kind::kState && g.value == 0x11 && g.items == own_state.items) has_s11 = true;
+    if (g.kind == sl::MapGroup::Kind::kState && g.value == 0x12) has_s12 = true;
+  }
+  CHECKF(has_s11, "suit's own state 0x11 referencing orphan node 6 was dropped");
+  CHECKF(!has_s12, "ref-only state 0x12 referencing orphan node 6 was kept");
+}
+
+static void TestDerivedNormals() {
+  // Issue #24 (cri05): a reflection-copy decl with position + uv0 but no normal gets per-vertex normals derived from
+  // its triangles; degenerate triangles fall back to (0, 1, 0) instead of refusing; a missing uv0 is still refused.
+  const auto run_case = [](const char* name, std::vector<tp::DeclElem> elems, std::vector<Bytes> verts,
+                           std::vector<uint16_t> idx, sl::Result* out, std::string* why) -> bool {
+    scan::Scene sc = add::AddBase();
+    scan::ObjDef o;
+    scan::DeclDef d;
+    d.elems = std::move(elems);
+    d.verts = std::move(verts);
+    d.idx = std::move(idx);
+    o.decls = {d};
+    o.meshes = {synth::MeshSpec{.decl = 0, .istart = 0, .icount = static_cast<uint32_t>(d.idx.size()), .tex = 1}};
+    sc.objs[0] = o;
+    add::AddCase ac{name, sc};
+    const auto f = add::FilesOf(ac);
+    return sl::SlimCopies(name, f.tpr, f.cat, f.ref_tpr, f.ref_cat, CopyMode::kFull, out, why);
+  };
+  {
+    // Non-degenerate triangle on a no-normal decl: succeeds and writes non-zero derived normals in reflection copy.
+    sl::Result res;
+    std::string why;
+    const bool ok = run_case("no_nrm_ok", synth::StdElems(false, true, false),
+                             {scan::V({0, 0, 0}), scan::V({0.25, 0, 0}), scan::V({0, 0.25, 0})}, {0, 1, 2}, &res, &why);
+    CHECKF(ok, "no_nrm_ok failed: %s", why.c_str());
+    if (ok) {
+      const auto out = add::Parse(res);
+      CHECKF(out && out->geo.size() > 6 && !out->geo[6].decls.empty(), "missing copy node 6");
+      if (out && out->geo.size() > 6 && !out->geo[6].decls.empty()) {
+        const auto& dc = out->geo[6].decls[0];
+        const tp::DeclElem* en = nullptr;
+        for (const auto& e : dc.elems)
+          if (e.e == 3) en = &e;
+        CHECK(en != nullptr);
+        const Bytes vb = add::VbOf(*out, 6);
+        if (en && vb.size() >= static_cast<size_t>(en->b) + 4) {
+          const tp::ElemValue n = tp::DecodeElem(vb, en->b, en->c);
+          const double mag = n.v[0] * n.v[0] + n.v[1] * n.v[1] + n.v[2] * n.v[2];
+          CHECKF(n.n >= 3 && mag > 0.5, "derived normal too small: (%g,%g,%g)", n.v[0], n.v[1], n.v[2]);
+        }
+      }
+    }
+  }
+  {
+    // All-degenerate (collinear) triangle on a no-normal decl: must NOT refuse (falls back to (0, 1, 0)).
+    sl::Result res;
+    std::string why;
+    const bool ok = run_case("no_nrm_degen", synth::StdElems(false, true, false),
+                             {scan::V({0, 0, 0}), scan::V({0.25, 0, 0}), scan::V({0.5, 0, 0})}, {0, 1, 2}, &res, &why);
+    CHECKF(ok, "no_nrm_degen failed: %s", why.c_str());
+  }
+  {
+    // Missing uv0 on kind 2: still refused.
+    sl::Result res;
+    std::string why;
+    const bool ok = run_case("no_uv_refused", synth::StdElems(true, false, false),
+                             {scan::V({0, 0, 0}), scan::V({0.25, 0, 0}), scan::V({0, 0.25, 0})}, {0, 1, 2}, &res, &why);
+    CHECKF(!ok && why == "no_uv_refused: object 0 decl 0 has no normal or uv0", "ok=%d why=%s", ok, why.c_str());
+  }
+}
+
+static void TestStateOnlyObjectsSkipped() {
+  // Issue #24 (cri05): an object belonging only to a state group in the suit's own type-2 map and not in any
+  // main-group hierarchy subtree (node 6, parent -1, state 0x11) is skipped during ScanKind so its geometry is not
+  // baked into the reflection/shadow copies; a state-group object inside a main subtree (node 7, parent 0, state 0x12)
+  // is still scanned.
+  const auto build = [](bool prop_has_tri, sl::Result* out, std::string* why) -> bool {
+    scan::Scene sc = add::AddBase([](scan::Scene& s) {
+      s.ref_nodes.insert(s.ref_nodes.begin() + 6, {{106, -1, 0.0, 0.0, 0.0}, {107, 0, 0.1, 0.0, 0.0}});
+      s.extra_groups = {synth::State(0x11, {{0x9001, 106}}), synth::State(0x12, {{0x9001, 107}})};
+    });
+    sc.suit_nodes.push_back({6, -1, 0.0, 0.0, 0.0});
+    sc.suit_nodes.push_back({7, 0, 0.1, 0.0, 0.0});
+    // Obj 6: hidden state-only prop with unique texture 99 (present when prop_has_tri is true).
+    scan::ObjDef prop;
+    if (prop_has_tri) {
+      prop.decls = {scan::DeclDef{{scan::V({10, 10, 10}), scan::V({11, 10, 10}), scan::V({10, 11, 10})}, {0, 1, 2}}};
+      prop.meshes = {synth::MeshSpec{.decl = 0, .istart = 0, .icount = 3, .tex = 99}};
+    } else {
+      prop.decls = {scan::DeclDef{{scan::V({0, 0, 0})}, {}}};
+      prop.meshes = {synth::MeshSpec{.decl = 0, .istart = 0, .icount = 0, .tex = 99}};
+    }
+    sc.objs.push_back(prop);
+    // Obj 7: child of main root 0, also in state 0x12, with unique texture 88 (must NOT be skipped).
+    scan::ObjDef main_state;
+    main_state.decls = {
+        scan::DeclDef{{scan::V({0.1, 0, 0}), scan::V({0.35, 0, 0}), scan::V({0.1, 0.25, 0})}, {0, 1, 2}}};
+    main_state.meshes = {synth::MeshSpec{.decl = 0, .istart = 0, .icount = 3, .tex = 88}};
+    sc.objs.push_back(main_state);
+    const sl::MapGroup s11 = synth::State(0x11, {{0x9001, 6}});
+    const sl::MapGroup s12 = synth::State(0x12, {{0x9001, 7}});
+    synth::Model suit_m = scan::SuitModel(sc);
+    suit_m.SetGroups({synth::Main(sc.main), s11, s12});
+    add::AddCase ref_case{"state_only", sc};
+    synth::Model ref_m = add::RefOf(ref_case);
+    return sl::SlimCopies("state_only", suit_m.MakeTpr(), suit_m.MakeCat(), ref_m.MakeTpr(), ref_m.MakeCat(),
+                          CopyMode::kFull, out, why);
+  };
+  sl::Result with_prop, without_prop;
+  std::string why1, why2;
+  const bool ok1 = build(true, &with_prop, &why1);
+  const bool ok2 = build(false, &without_prop, &why2);
+  CHECKF(ok1 && ok2, "ok1=%d (%s) ok2=%d (%s)", ok1, why1.c_str(), ok2, why2.c_str());
+  if (!ok1 || !ok2) return;
+  const auto o1 = add::Parse(with_prop), o2 = add::Parse(without_prop);
+  // Copy node 8 (first group 0x02 copy, since suit has 8 nodes 0..7) must have identical vertex/index counts and must
+  // include tex 88 (node 7) but NOT tex 99 (hidden state-only node 6).
+  bool has_tex88 = false, has_tex99 = false;
+  CHECKF(o1 && o2 && o1->geo.size() > 8 && o2->geo.size() > 8, "geo sizes %zu %zu", o1 ? o1->geo.size() : 0,
+         o2 ? o2->geo.size() : 0);
+  if (o1 && o2 && o1->geo.size() > 8 && o2->geo.size() > 8) {
+    CHECKF(o1->geo[8].decls.size() == o2->geo[8].decls.size() && !o1->geo[8].decls.empty(), "copy 8 decls %zu vs %zu",
+           o1->geo[8].decls.size(), o2->geo[8].decls.size());
+    if (!o1->geo[8].decls.empty() && !o2->geo[8].decls.empty()) {
+      CHECKF(o1->geo[8].decls[0].head[5] == o2->geo[8].decls[0].head[5], "copy 8 nverts %u vs %u (state-only leaked)",
+             o1->geo[8].decls[0].head[5], o2->geo[8].decls[0].head[5]);
+    }
+    for (const Bytes& mesh : o1->geo[8].meshes) {
+      const uint32_t nstages = mesh.size() >= 0x1C ? U32Bits(mesh, 0x18) : 0;
+      if (nstages >= 1 && mesh.size() >= static_cast<size_t>(nstages) * 0x40) {
+        const uint32_t tex = U32Bits(mesh, mesh.size() - static_cast<size_t>(nstages) * 0x40 + 8);
+        if (tex == 88u) has_tex88 = true;
+        if (tex == 99u) has_tex99 = true;
+      }
+    }
+    CHECKF(has_tex88, "main-subtree state object (tex 88) was wrongly skipped");
+    CHECKF(!has_tex99, "state-only hidden prop (tex 99) leaked into reflection copy");
+  }
+}
+
 static void TestNrmUvShortRefused() {
   // a packed normal of two values: refused (struct.error), never a crash; Python raises too
   CheckAddBoth("nrm_short");
@@ -3767,6 +4027,10 @@ int main(int argc, char** argv) {
   RunGroup(TestIdsOutOfStepRefused, "ids_out_of_step_refused");
   RunGroup(TestTwiceEqual, "twice_equal");
   RunGroup(TestSelfReference, "self_reference");
+  RunGroup(TestStrippedCopyTransfers, "stripped_copy_transfers");
+  RunGroup(TestOwnStateGroupPreserved, "own_state_group_preserved");
+  RunGroup(TestDerivedNormals, "derived_normals");
+  RunGroup(TestStateOnlyObjectsSkipped, "state_only_objects_skipped");
   RunGroup(TestNrmUvShortRefused, "nrm_uv_short_refused");
   RunGroup(TestVertexLimitEdges, "vertex_limit_edges");
   RunGroup(TestSlimCopiesRefusalContract, "slim_copies_refusal_contract");
