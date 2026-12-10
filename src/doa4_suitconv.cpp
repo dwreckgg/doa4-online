@@ -535,6 +535,7 @@ void RunConvert(Job& job) {
   // (after prep_head_physics and W2, as in convert.main). An untraced step: a refusal fails the suit at stage "chains";
   // with a trace on, one K chain_prep line and the state follow (no S line, so the m1 lines stay a prefix up to here).
   std::optional<chains::Plan> chain_plan;
+  std::optional<chains::SheetPlan> sheet_plan;
   const SuitFix* xfix = job.level >= Level::kX040 ? &FixFor(sr) : nullptr;
   if (xfix && xfix->port_chains != nullptr) {  // X040 Task 7b: the head_fit gate (X040-R39) is gone
     step("chains");
@@ -543,6 +544,10 @@ void RunConvert(Job& job) {
       tr.K("chain_prep", chain_plan ? std::to_string(chain_plan->size()) : std::string("none"));
       tr.State(bo.objects);
     }
+  }
+  if (xfix && xfix->port_sheets) {
+    step("sheets");
+    sheet_plan = chains::PrepSheets(suit, bo.objects, chan2id);
   }
   stage("encode");
   c::Encoded enc = c::EncodeObjects(ctx, bo.objects, bo.bind4);
@@ -577,7 +582,8 @@ void RunConvert(Job& job) {
   std::optional<std::vector<uint8_t>> cloth;  // cloth_blob (None without a cloth); with_spares may make one
   if (!cloth_specs.empty()) {  // line 1519
     stage("cloth");
-    cloth = cloth::BuildCloth(suit, cloth_specs[0], enc.geos, bo.bind4, maps, &cloth_pins, peak);
+    const c::Vec3* chest_j2 = (xfix && xfix->retarget_chest_colliders) ? &body.joint.At(0) : nullptr;
+    cloth = cloth::BuildCloth(suit, cloth_specs[0], enc.geos, bo.bind4, maps, &cloth_pins, peak, chest_j2);
     if (tr.on()) {
       tr.B("cloth", *cloth);
       trace::Ser s;
@@ -754,10 +760,11 @@ void RunConvert(Job& job) {
   // X040 Task 7a (convert.py:2017-2030): the chain section after build_cat; Tina's chains join rule H1's head physics
   // (merge, when that section is non-empty: Python's truthiness), every other suit passes the chain section alone.
   std::optional<std::vector<uint8_t>> chain_head;
-  if (chain_plan) {
-    step("chains");
-    std::vector<uint8_t> sec = chains::Build(*chain_plan, bo.objects, enc.geos, bo.bind4, chan2id, body, maps,
-                                             xfix->chain_rest_pull);
+  if (chain_plan || sheet_plan) {
+    step(chain_plan ? "chains" : "sheets");
+    std::vector<uint8_t> sec =
+        chains::BuildSection(chain_plan ? &*chain_plan : nullptr, sheet_plan ? &*sheet_plan : nullptr, bo.objects,
+                             enc.geos, bo.bind4, chan2id, body, maps, xfix->chain_rest_pull);
     tr.B("chain_sec", sec);
     if (head_physics && !head_physics->section.empty())
       sec = chains::MergeHead(head_physics->section, sec, Need(in.ref_cat, "reference .cat"));

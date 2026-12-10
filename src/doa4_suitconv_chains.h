@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "doa4_suitconv_core.h"
+#include "doa4_suitconv_sheet.h"
 #include "doa4_suitconv_tpr.h"
 
 namespace doa4::suitconv::chains {
@@ -99,8 +100,20 @@ struct PlanEntry {
 };
 using Plan = std::vector<PlanEntry>;
 
+// One kind-2 cloth sheet of a DOAX2 suit .cat (tdpack table at .cat +8), plus what PrepSheets adds to it.
+struct SheetEntry {
+  sheet::Kind2Sheet s;
+  int64_t oid = 0;
+  int64_t frame = 0;
+  std::vector<std::pair<int64_t, core::Part*>> kmap;  // k_src -> converted part, ascending k_src
+};
+using SheetPlan = std::vector<SheetEntry>;
+
 // read_doax2(cat): the kind-1 chains of a DOAX2 suit .cat (tdpack table at .cat +8).
 std::vector<Chain> ReadDoax2(std::span<const uint8_t> cat);
+
+// All kind-2 cloth sheets of a DOAX2 suit .cat (tdpack table at .cat +8).
+std::vector<sheet::Kind2Sheet> ReadDoax2Sheets(std::span<const uint8_t> cat);
 
 // prep(suit, objects, report, only, maps, chan2id, body, head_on_neck). `only` is the fix table's port_chains: "" = the
 // bare flag (every chain), else a comma list of DOAX2 object ids (empty items skipped). nullopt = Python's None (no .cat,
@@ -109,12 +122,25 @@ std::optional<Plan> Prep(const core::Model& suit, std::vector<std::optional<core
                          const core::Maps& maps, const core::PyDict<int64_t, int64_t>& chan2id, const core::Model& body,
                          bool head_on_neck);
 
+// Prep DOAX2 kind-2 cloth sheets: locate each sheet's converted parts, move skinned accessory sheet parts onto the rigid
+// object of the sheet's bone, mark them writable, and clear any bust motion on them.
+std::optional<SheetPlan> PrepSheets(const core::Model& suit, std::vector<std::optional<core::Object>>& objects,
+                                    const core::PyDict<int64_t, int64_t>& chan2id);
+
 // build(plan, objects, geos, bind4, chan2id, body, maps, ..., rest_pull): the .cat +8 section (offsets from its start).
 // rest_pull writes kRestPull at +0x24 of every record.
 std::vector<uint8_t> Build(const Plan& plan, const std::vector<std::optional<core::Object>>& objects,
                            const std::vector<tpr::ObjGeo>& geos, const core::PyDict<int64_t, core::Vec3>& bind4,
                            const core::PyDict<int64_t, int64_t>& chan2id, const core::Model& body, const core::Maps& maps,
                            bool rest_pull);
+
+// Build a .cat +8 physics section from optional kind-1 chains and/or optional kind-2 sheets. When sheets is null/empty,
+// matches Build(*chains, ...) byte-for-byte.
+std::vector<uint8_t> BuildSection(const Plan* chains, const SheetPlan* sheets,
+                                  const std::vector<std::optional<core::Object>>& objects,
+                                  const std::vector<tpr::ObjGeo>& geos, const core::PyDict<int64_t, core::Vec3>& bind4,
+                                  const core::PyDict<int64_t, int64_t>& chan2id, const core::Model& body,
+                                  const core::Maps& maps, bool rest_pull);
 
 // merge(head_section, chain_section, ref_cat) (Tina: rule H1's head physics plus the chains): one section.
 std::vector<uint8_t> MergeHead(std::span<const uint8_t> head, std::span<const uint8_t> chain,

@@ -85,10 +85,12 @@ struct Pin {
   core::Vec3 nv{};
 };
 // build_cloth(suit, spec, geos, bind4, maps, report, pins_out, bust_peak): the retargeted MULTI_CLOTH chunk. peak is
-// bust_peak's (y, z) or nullopt (None).
+// bust_peak's (y, z) or nullopt (None). When chest_joint_x2 is non-null, original bone-0 colliders are retargeted
+// through maps.At(0) from DOAX2 chest space into DOA4 chest space before MoveBustColliders shifts bone-23 colliders.
 std::vector<uint8_t> BuildCloth(const core::Model& suit, const Spec& spec, const std::vector<tpr::ObjGeo>& geos,
                                 const core::PyDict<int64_t, core::Vec3>& bind4, const core::Maps& maps,
-                                std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak);
+                                std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak,
+                                const core::Vec3* chest_joint_x2 = nullptr);
 
 // fit_cloth_chunk(chunk, bones, bind_own, legs, hips, report, unstick, fit, back). bones: bone n (0..14) -> its bind
 // position, in ascending n; legs: bone 6 and 12 -> the limb's vertices; hips: the pelvis object's vertices.

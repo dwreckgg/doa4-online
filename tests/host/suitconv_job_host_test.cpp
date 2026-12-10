@@ -568,7 +568,7 @@ static void TestBytesNeeded() {
   // Wave 2 (327 suits, proto-4w2): the reference manifest is 55,844 bytes and the space an import needs is
   // 3,444,742,452 bytes (the 654 reference sizes = 3,377,577,744, that manifest once, and 64 MiB).
   CKF(manifest.size() == 55844, "manifest %zu", manifest.size());
-  CKF(BytesNeeded() == 3444717876ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
+  CKF(BytesNeeded() == 3449706516ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
   CK(BytesNeeded() == refs + manifest.size() + (uint64_t(64) << 20));
   CK(BytesNeeded() != refs + 2 * manifest.size() + (uint64_t(64) << 20));
   // The table overload follows the table it is given (a fake table has other sizes, hence another manifest length).
@@ -611,7 +611,7 @@ static void TestDefaultsAreProduction() {
   const ImportResult r = job->result();
   CKF(Is(r, Outcome::kWrongDisc), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
   CK(!r.detail.empty());
-  CKF(r.bytes_needed == 3444717876ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
+  CKF(r.bytes_needed == 3449706516ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
   CK(r.bytes_free > 0);  // the production free_bytes ran
   CK_SAME(before, SnapTree(w.root), "the root after a refused default import");
   // 2. The fake tables with the production read and convert hooks: the real ReadSuitInputs cannot read the real entries out of

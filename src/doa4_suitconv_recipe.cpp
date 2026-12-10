@@ -168,7 +168,7 @@ static_assert(NoTripleRepeats());  // FixFor looks up (girl, design, colour)
 
 // A (girl, design, colour) not in the table: nothing but T1 at layout A.
 constexpr SuitFix kNoFix{"", "", 0, A, false, false, nN, nullptr, false, hN, false, false, false, false, false, false,
-                         false, false, false, false};
+                         false, false, false, false, false, false};
 
 }  // namespace
 

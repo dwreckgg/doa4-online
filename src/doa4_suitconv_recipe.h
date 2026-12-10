@@ -150,8 +150,10 @@ struct SuitFix {
   bool bust_cover;          // kX041: bustcover::FollowTop (vks_on_o c0)
   bool sarong_s2f;          // kX041: sarong::ApplyChunk + RelaxFree + unstick_cloth (vco_sk_c c0)
   bool sarong_helena;       // kX042: Helena-style smooth sarong + pre-slim bikini tuck (vco_sk_c c0)
-  bool retail_sheet_lei;    // kX042: Lei Fang rs5 retail kind-2 sheet + post-slim trim (vle_sk_h c0)
-  bool retail_sheet_ayane;  // kX042: Ayane as1_v2 G1+K1+soft_hem+unstick + retail kind-2 sheet (vay_sk_d c0)
+  bool retail_sheet_lei;         // kX042: Lei Fang rs5 retail kind-2 sheet + post-slim trim (vle_sk_h c0)
+  bool retail_sheet_ayane;       // kX042: Ayane as1_v2 G1+K1+soft_hem+unstick + retail kind-2 sheet (vay_sk_d c0)
+  bool retarget_chest_colliders; // kX044: retarget original bone-0 MULTI_CLOTH colliders through maps.At(0) (vht_sp_g)
+  bool port_sheets;              // kX044: port DOAX2 authored kind-2 cloth sheets from .cat +8 (sailor uniforms, vco_cs_j)
 };
 std::span<const SuitFix> SuitFixes();  // 327, Suits() order
 // The row whose (girl, design, colour) matches the suit; a triple not in the table (a synthetic suit or a design not

@@ -45,6 +45,7 @@ struct Kind2Sheet {
 };
 
 // Bounds-checked kind-2 sheet decode; throws ConvertError on truncated/corrupt input, OOB pointers, or unsupported lists.
+Kind2Sheet DecodeSheetAt(std::span<const uint8_t> cat, uint32_t base, size_t entry_index = 0);
 Kind2Sheet DecodeSheet(std::span<const uint8_t> cat, size_t entry_index = 0);
 
 // Encodes record + 16-aligned lists at section offset `base` (must be 4-byte aligned).
@@ -77,6 +78,7 @@ struct DerivedGeometry {
 };
 
 DerivedGeometry DeriveClosed(const std::vector<std::vector<Vec3>>& rows);
+DerivedGeometry DeriveOpen(const std::vector<std::vector<Vec3>>& rows);
 
 // 9-sample linspace(0, 1, 9) on ring + column edges (dropping any sample with NaN).
 std::vector<Vec3> EdgePoints(const std::vector<std::vector<Vec3>>& rows, const std::vector<Vec3>& anchor);

@@ -220,7 +220,13 @@ Kind2Sheet DecodeSheet(std::span<const uint8_t> cat, size_t entry_index) {
   if (cat.size() < 12) throw ConvertError("DecodeSheet: .cat truncated before header +8");
   const be::Reader rd(cat);
   const uint32_t base = rd.U32(8);
-  if (base == 0 || base >= cat.size()) throw ConvertError("DecodeSheet: missing or OOB +8 section");
+  if (base == 0) throw ConvertError("DecodeSheet: missing or OOB +8 section");
+  return DecodeSheetAt(cat, base, entry_index);
+}
+
+Kind2Sheet DecodeSheetAt(std::span<const uint8_t> cat, uint32_t base, size_t entry_index) {
+  const be::Reader rd(cat);
+  if (base >= cat.size()) throw ConvertError("DecodeSheet: missing or OOB +8 section");
 
   // Walk the +8 directory until kind == 0xFF
   std::vector<uint32_t> ents;
@@ -795,7 +801,8 @@ std::vector<std::vector<Vec3>> SheetBindPoints(const core::Model& m, const Kind2
   return nodes;
 }
 
-DerivedGeometry DeriveClosed(const std::vector<std::vector<Vec3>>& rows) {
+namespace {
+DerivedGeometry DeriveGrid(const std::vector<std::vector<Vec3>>& rows, bool closed) {
   if (rows.size() < 2 || rows[0].size() < 2)
     throw ConvertError("DeriveClosed: rows must have n_rows >= 2 and cols >= 2");
   const size_t n = rows.size();
@@ -821,7 +828,7 @@ DerivedGeometry DeriveClosed(const std::vector<std::vector<Vec3>>& rows) {
   std::vector<std::pair<size_t, size_t>> pairs;
   pairs.reserve(cols);
   for (size_t c = 0; c + 1 < cols; ++c) pairs.emplace_back(c, c + 1);
-  if (cols > 2) pairs.emplace_back(cols - 1, 0);
+  if (closed && cols > 2) pairs.emplace_back(cols - 1, 0);
 
   out.lateral.assign(n, kNaN());
   for (size_t r = 0; r < n; ++r) {
@@ -851,6 +858,11 @@ DerivedGeometry DeriveClosed(const std::vector<std::vector<Vec3>>& rows) {
   }
   return out;
 }
+}  // namespace
+
+DerivedGeometry DeriveClosed(const std::vector<std::vector<Vec3>>& rows) { return DeriveGrid(rows, true); }
+
+DerivedGeometry DeriveOpen(const std::vector<std::vector<Vec3>>& rows) { return DeriveGrid(rows, false); }
 
 std::vector<Vec3> EdgePoints(const std::vector<std::vector<Vec3>>& rows, const std::vector<Vec3>& anchor) {
   if (rows.empty() || rows[0].empty()) throw ConvertError("EdgePoints: empty rows");

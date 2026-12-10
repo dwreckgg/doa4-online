@@ -144,6 +144,89 @@ void AddShape(std::vector<uint8_t>& out, int bone, int typ, const std::array<dou
   for (double v : vals) AddF32(out, v);
 }
 
+// Retarget one collision shape (types 1..4) on a standard DOAX2 bone into the DOA4 bone's frame.
+std::array<double, 6> PortStandardShape(int bone, int typ, const std::array<double, 6>& a, const c::Model& body,
+                                        const c::Maps& maps, const c::PyDict<int64_t, Vec3>& bind4,
+                                        const c::PyDict<int64_t, int64_t>& chan2id) {
+  const int64_t did = DoaxBoneAt(bone);
+  const c::RetargetMap& f = maps.At(did);
+  const Vec3 o2 = body.joint.At(did);
+  const Vec3 o4 = bind4.At(chan2id.At(0x9000 + bone));
+  if (typ == 3 || typ == 4) {  // _shape_model: centre + origin, radii
+    const Vec3 rad = typ == 3 ? Vec3{a[3], a[3], a[3]} : Vec3{a[3], a[4], a[5]};
+    const Vec3 g{a[0] + o2[0], a[1] + o2[1], a[2] + o2[2]};
+    const std::array<Vec3, 3> J = Jac(f, g);
+    const Vec3 c4 = f(g);
+    double sq[9], cn[3];
+    for (int r = 0; r < 3; ++r)
+      for (int k = 0; k < 3; ++k) sq[3 * r + k] = J[r][k] * J[r][k];
+    num::NpSumAxis0(sq, 3, cn);  // np.linalg.norm(J, axis=0) = sqrt(add.reduce(J*J, axis=0))
+    Vec3 r4;
+    for (int k = 0; k < 3; ++k) r4[k] = rad[k] * std::sqrt(cn[k]);
+    if (typ == 3) {
+      const double m = num::NpMean1D(r4);
+      r4 = {m, m, m};
+    }
+    const Vec3 loc{c4[0] - o4[0], c4[1] - o4[1], c4[2] - o4[2]};
+    return typ == 3 ? std::array<double, 6>{loc[0], loc[1], loc[2], r4[0], 0.0, 0.0}
+                    : std::array<double, 6>{loc[0], loc[1], loc[2], r4[0], r4[1], r4[2]};
+  }
+  if (typ == 1) {  // axis-aligned box: [x0, x1, y0, y1, z0, z1]
+    bool box_ok = true;
+    for (double v : a) box_ok = box_ok && std::isfinite(v);
+    box_ok = box_ok && a[0] <= a[1] && a[2] <= a[3] && a[4] <= a[5];
+    c::Assert(box_ok, "('rule T1: invalid box collider bounds', " + c::ReprD(a[0]) + ", " + c::ReprD(a[1]) + ", " +
+                          c::ReprD(a[2]) + ", " + c::ReprD(a[3]) + ", " + c::ReprD(a[4]) + ", " + c::ReprD(a[5]) +
+                          ")");
+    const Vec3 cen{(a[0] + a[1]) * 0.5, (a[2] + a[3]) * 0.5, (a[4] + a[5]) * 0.5};
+    const Vec3 h{(a[1] - a[0]) * 0.5, (a[3] - a[2]) * 0.5, (a[5] - a[4]) * 0.5};
+    const Vec3 g{cen[0] + o2[0], cen[1] + o2[1], cen[2] + o2[2]};
+    const std::array<Vec3, 3> J = Jac(f, g);
+    const Vec3 c4 = f(g);
+    double sq[9], cn[3];
+    for (int r = 0; r < 3; ++r)
+      for (int k = 0; k < 3; ++k) sq[3 * r + k] = J[r][k] * J[r][k];
+    num::NpSumAxis0(sq, 3, cn);  // np.linalg.norm(J, axis=0) = sqrt(add.reduce(J*J, axis=0))
+    Vec3 h4;
+    for (int k = 0; k < 3; ++k) h4[k] = h[k] * std::sqrt(cn[k]);
+    const Vec3 loc{c4[0] - o4[0], c4[1] - o4[1], c4[2] - o4[2]};
+    return std::array<double, 6>{loc[0] - h4[0], loc[0] + h4[0], loc[1] - h4[1], loc[1] + h4[1], loc[2] - h4[2],
+                                 loc[2] + h4[2]};
+  }
+  // assert typ == 2 and int(a[0]) in (0, 1, 2) (:247); int() truncates toward zero
+  bool ok = typ == 2;
+  int64_t k = 0;
+  if (ok) {
+    if (!std::isfinite(a[0])) c::Fail("ValueError: cannot convert float NaN or infinity to integer");
+    k = static_cast<int64_t>(a[0]);
+    ok = k == 0 || k == 1 || k == 2;
+  }
+  c::Assert(ok, "('rule T1: shape type not ported', " + std::to_string(typ) + ", " + c::ReprD(a[0]) + ")");
+  const Vec3 c0 = CapPoint(k, a[4], a[1], a[2]), c1 = CapPoint(k, a[5], a[1], a[2]);
+  const Vec3 g0{c0[0] + o2[0], c0[1] + o2[1], c0[2] + o2[2]}, g1{c1[0] + o2[0], c1[1] + o2[1], c1[2] + o2[2]};
+  const int kx = static_cast<int>(k);
+  int oth[2], m = 0;
+  for (int i = 0; i < 3; ++i)
+    if (i != kx) oth[m++] = i;
+  const Vec3 e0 = f(g0), e1 = f(g1);
+  const std::array<Vec3, 3> J = Jac(f, Vec3{(g0[0] + g1[0]) / 2, (g0[1] + g1[1]) / 2, (g0[2] + g1[2]) / 2});
+  double n[2];
+  for (int t = 0; t < 2; ++t) {
+    const double col[3] = {J[0][oth[t]], J[1][oth[t]], J[2][oth[t]]};
+    n[t] = std::sqrt(num::NpDotFused(col, col, 3));  // np.linalg.norm of a 1-D vector: sqrt(x.dot(x))
+  }
+  const double r4 = a[3] * ((n[0] + n[1]) / 2);
+  const double dx = e1[oth[0]] - e0[oth[0]], dy = e1[oth[1]] - e0[oth[1]];
+  const double tilt = std::sqrt(dx * dx + dy * dy);  // np.hypot, an assert input only
+  c::Assert(tilt < 0.01, "('rule T1: a ported capsule tilts', " + c::ReprD(tilt) + ")");
+  Vec3 m0{(e0[0] + e1[0]) / 2, (e0[1] + e1[1]) / 2, (e0[2] + e1[2]) / 2}, m1 = m0;
+  m0[kx] = e0[kx];  // (np.array(f(g[0])))[kx]: the same call as e0
+  m1[kx] = e1[kx];
+  const Vec3 l0{m0[0] - o4[0], m0[1] - o4[1], m0[2] - o4[2]}, l1{m1[0] - o4[0], m1[1] - o4[1], m1[2] - o4[2]};
+  const double a1 = kx == 0 ? l0[2] : l0[0], a2 = kx == 0 ? l0[1] : (kx == 1 ? l0[2] : l0[1]);
+  return {static_cast<double>(kx), a1, a2, r4, l0[kx], l1[kx]};
+}
+
 // port_shapes(...) (:294-333) without its report: each shape through the retarget map of its bone, radii by the map's
 // local stretch, in the DOA4 bone's frame; the list ends with a 0x1C-byte entry whose type byte is 0xFF.
 std::vector<uint8_t> PortShapes(const std::vector<std::vector<uint8_t>>& entries, const c::Model& body, const c::Maps& maps,
@@ -151,94 +234,222 @@ std::vector<uint8_t> PortShapes(const std::vector<std::vector<uint8_t>>& entries
   std::vector<uint8_t> out;
   for (const std::vector<uint8_t>& ent : entries) {
     const int bone = ent.at(0);
-    const int64_t did = DoaxBoneAt(bone);
-    const c::RetargetMap& f = maps.At(did);
-    const Vec3 o2 = body.joint.At(did);
-    const Vec3 o4 = bind4.At(chan2id.At(0x9000 + bone));
     const int typ = ent.at(1);
     std::array<double, 6> a;
     for (int i = 0; i < 6; ++i) a[i] = F32(ent, 4 + 4 * i);
-    if (typ == 3 || typ == 4) {  // _shape_model: centre + origin, radii
-      const Vec3 rad = typ == 3 ? Vec3{a[3], a[3], a[3]} : Vec3{a[3], a[4], a[5]};
-      const Vec3 g{a[0] + o2[0], a[1] + o2[1], a[2] + o2[2]};
-      const std::array<Vec3, 3> J = Jac(f, g);
-      const Vec3 c4 = f(g);
-      double sq[9], cn[3];
-      for (int r = 0; r < 3; ++r)
-        for (int k = 0; k < 3; ++k) sq[3 * r + k] = J[r][k] * J[r][k];
-      num::NpSumAxis0(sq, 3, cn);  // np.linalg.norm(J, axis=0) = sqrt(add.reduce(J*J, axis=0))
-      Vec3 r4;
-      for (int k = 0; k < 3; ++k) r4[k] = rad[k] * std::sqrt(cn[k]);
-      if (typ == 3) {
-        const double m = num::NpMean1D(r4);
-        r4 = {m, m, m};
-      }
-      const Vec3 loc{c4[0] - o4[0], c4[1] - o4[1], c4[2] - o4[2]};
-      AddShape(out, bone, typ,
-               typ == 3 ? std::array<double, 6>{loc[0], loc[1], loc[2], r4[0], 0.0, 0.0}
-                        : std::array<double, 6>{loc[0], loc[1], loc[2], r4[0], r4[1], r4[2]});
-      continue;
-    }
-    if (typ == 1) {  // axis-aligned box: [x0, x1, y0, y1, z0, z1]
-      bool box_ok = true;
-      for (double v : a) box_ok = box_ok && std::isfinite(v);
-      box_ok = box_ok && a[0] <= a[1] && a[2] <= a[3] && a[4] <= a[5];
-      c::Assert(box_ok, "('rule T1: invalid box collider bounds', " + c::ReprD(a[0]) + ", " + c::ReprD(a[1]) + ", " +
-                            c::ReprD(a[2]) + ", " + c::ReprD(a[3]) + ", " + c::ReprD(a[4]) + ", " + c::ReprD(a[5]) +
-                            ")");
-      const Vec3 cen{(a[0] + a[1]) * 0.5, (a[2] + a[3]) * 0.5, (a[4] + a[5]) * 0.5};
-      const Vec3 h{(a[1] - a[0]) * 0.5, (a[3] - a[2]) * 0.5, (a[5] - a[4]) * 0.5};
-      const Vec3 g{cen[0] + o2[0], cen[1] + o2[1], cen[2] + o2[2]};
-      const std::array<Vec3, 3> J = Jac(f, g);
-      const Vec3 c4 = f(g);
-      double sq[9], cn[3];
-      for (int r = 0; r < 3; ++r)
-        for (int k = 0; k < 3; ++k) sq[3 * r + k] = J[r][k] * J[r][k];
-      num::NpSumAxis0(sq, 3, cn);  // np.linalg.norm(J, axis=0) = sqrt(add.reduce(J*J, axis=0))
-      Vec3 h4;
-      for (int k = 0; k < 3; ++k) h4[k] = h[k] * std::sqrt(cn[k]);
-      const Vec3 loc{c4[0] - o4[0], c4[1] - o4[1], c4[2] - o4[2]};
-      AddShape(out, bone, 1,
-               std::array<double, 6>{loc[0] - h4[0], loc[0] + h4[0], loc[1] - h4[1], loc[1] + h4[1], loc[2] - h4[2],
-                                     loc[2] + h4[2]});
-      continue;
-    }
-    // assert typ == 2 and int(a[0]) in (0, 1, 2) (:247); int() truncates toward zero
-    bool ok = typ == 2;
-    int64_t k = 0;
-    if (ok) {
-      if (!std::isfinite(a[0])) c::Fail("ValueError: cannot convert float NaN or infinity to integer");
-      k = static_cast<int64_t>(a[0]);
-      ok = k == 0 || k == 1 || k == 2;
-    }
-    c::Assert(ok, "('rule T1: shape type not ported', " + std::to_string(typ) + ", " + c::ReprD(a[0]) + ")");
-    const Vec3 c0 = CapPoint(k, a[4], a[1], a[2]), c1 = CapPoint(k, a[5], a[1], a[2]);
-    const Vec3 g0{c0[0] + o2[0], c0[1] + o2[1], c0[2] + o2[2]}, g1{c1[0] + o2[0], c1[1] + o2[1], c1[2] + o2[2]};
-    const int kx = static_cast<int>(k);
-    int oth[2], m = 0;
-    for (int i = 0; i < 3; ++i)
-      if (i != kx) oth[m++] = i;
-    const Vec3 e0 = f(g0), e1 = f(g1);
-    const std::array<Vec3, 3> J = Jac(f, Vec3{(g0[0] + g1[0]) / 2, (g0[1] + g1[1]) / 2, (g0[2] + g1[2]) / 2});
-    double n[2];
-    for (int t = 0; t < 2; ++t) {
-      const double col[3] = {J[0][oth[t]], J[1][oth[t]], J[2][oth[t]]};
-      n[t] = std::sqrt(num::NpDotFused(col, col, 3));  // np.linalg.norm of a 1-D vector: sqrt(x.dot(x))
-    }
-    const double r4 = a[3] * ((n[0] + n[1]) / 2);
-    const double dx = e1[oth[0]] - e0[oth[0]], dy = e1[oth[1]] - e0[oth[1]];
-    const double tilt = std::sqrt(dx * dx + dy * dy);  // np.hypot, an assert input only
-    c::Assert(tilt < 0.01, "('rule T1: a ported capsule tilts', " + c::ReprD(tilt) + ")");
-    Vec3 m0{(e0[0] + e1[0]) / 2, (e0[1] + e1[1]) / 2, (e0[2] + e1[2]) / 2}, m1 = m0;
-    m0[kx] = e0[kx];  // (np.array(f(g[0])))[kx]: the same call as e0
-    m1[kx] = e1[kx];
-    const Vec3 l0{m0[0] - o4[0], m0[1] - o4[1], m0[2] - o4[2]}, l1{m1[0] - o4[0], m1[1] - o4[1], m1[2] - o4[2]};
-    const double a1 = kx == 0 ? l0[2] : l0[0], a2 = kx == 0 ? l0[1] : (kx == 1 ? l0[2] : l0[1]);
-    AddShape(out, bone, 2, {static_cast<double>(kx), a1, a2, r4, l0[kx], l1[kx]});
+    AddShape(out, bone, typ, PortStandardShape(bone, typ, a, body, maps, bind4, chan2id));
   }
   out.push_back(0);
   out.push_back(0xFF);
   out.resize(out.size() + 0x1A, 0);
+  return out;
+}
+
+// Virtual thigh frame (bone 0x82 = R thigh 6->7, 0x86 = L thigh 12->13), matching sheet::SheetFrames.
+struct VThighFrame {
+  Vec3 origin{};
+  Vec3 x{1.0, 0.0, 0.0};
+  Vec3 y{};
+  Vec3 z{};
+};
+
+VThighFrame MakeVThighFrame(const Vec3& hip, const Vec3& knee) {
+  const Vec3 d{knee[0] - hip[0], knee[1] - hip[1], knee[2] - hip[2]};
+  const double n = std::sqrt(num::NpDotFused(d.data(), d.data(), 3));
+  c::Assert(n > 0.0 && std::isfinite(n), "rule T1: degenerate virtual thigh axis");
+  VThighFrame f;
+  f.origin = hip;
+  f.z = {d[0] / n, d[1] / n, d[2] / n};
+  f.y = {f.z[1] * f.x[2] - f.z[2] * f.x[1], f.z[2] * f.x[0] - f.z[0] * f.x[2], f.z[0] * f.x[1] - f.z[1] * f.x[0]};
+  return f;
+}
+
+Vec3 VThighLocalToWorld(const VThighFrame& f, double lx, double ly, double lz) {
+  const double xz = num::NpDotFused(f.x.data(), f.z.data(), 3);
+  const double yy = num::NpDotFused(f.y.data(), f.y.data(), 3);
+  c::Assert(yy > 1e-12 && std::isfinite(yy), "rule T1: degenerate virtual thigh basis");
+  const double a = (lx - xz * lz) / yy;
+  const double b = ly / yy;
+  const double cc = (lz - xz * lx) / yy;
+  return {f.origin[0] + a * f.x[0] + b * f.y[0] + cc * f.z[0],
+          f.origin[1] + a * f.x[1] + b * f.y[1] + cc * f.z[1],
+          f.origin[2] + a * f.x[2] + b * f.y[2] + cc * f.z[2]};
+}
+
+Vec3 VThighWorldToLocal(const VThighFrame& f, const Vec3& p) {
+  const Vec3 d{p[0] - f.origin[0], p[1] - f.origin[1], p[2] - f.origin[2]};
+  return {num::NpDotFused(d.data(), f.x.data(), 3), num::NpDotFused(d.data(), f.y.data(), 3),
+          num::NpDotFused(d.data(), f.z.data(), 3)};
+}
+
+std::vector<sheet::Shape> PortSheetShapes(const std::vector<sheet::Shape>& in_shapes, const c::Model& body,
+                                          const c::Maps& maps, const c::PyDict<int64_t, Vec3>& bind4,
+                                          const c::PyDict<int64_t, int64_t>& chan2id) {
+  std::vector<sheet::Shape> out;
+  out.reserve(in_shapes.size());
+  for (const sheet::Shape& sh : in_shapes) {
+    if (sh.bone == 23) continue;  // DOAX2-only bust bone: absent in DOA4 retail kind-2 sheet bone tables
+    if ((sh.bone == 130 || sh.bone == 134) && sh.kind == 7) {
+      const bool right = (sh.bone == 130);
+      const int64_t hip_did = right ? 14 : 33;
+      const int64_t knee_did = right ? 17 : 36;
+      const int64_t hip_code = right ? 0x9006 : 0x900C;
+      const int64_t knee_code = right ? 0x9007 : 0x900D;
+      const VThighFrame vf2 = MakeVThighFrame(body.joint.At(hip_did), body.joint.At(knee_did));
+      const VThighFrame vf4 = MakeVThighFrame(bind4.At(chan2id.At(hip_code)), bind4.At(chan2id.At(knee_code)));
+      const c::RetargetMap& f = maps.At(hip_did);
+      // kind 7 (tapered-Z capsule): [lx, ly, r0, r1, z0, z1] matching sheet::ShapeSd.
+      const Vec3 g0 = VThighLocalToWorld(vf2, sh.params[0], sh.params[1], sh.params[4]);
+      const Vec3 g1 = VThighLocalToWorld(vf2, sh.params[0], sh.params[1], sh.params[5]);
+      const Vec3 l0 = VThighWorldToLocal(vf4, f(g0));
+      const Vec3 l1 = VThighWorldToLocal(vf4, f(g1));
+      const double yn = std::sqrt(num::NpDotFused(vf2.y.data(), vf2.y.data(), 3));
+      const Vec3 yu{vf2.y[0] / yn, vf2.y[1] / yn, vf2.y[2] / yn};
+      auto radius_scale = [&](const Vec3& gp) {
+        const std::array<Vec3, 3> J = Jac(f, gp);
+        Vec3 jx{}, jy{};
+        for (int r = 0; r < 3; ++r) {
+          jx[r] = num::NpDotFused(J[r].data(), vf2.x.data(), 3);
+          jy[r] = num::NpDotFused(J[r].data(), yu.data(), 3);
+        }
+        const double nx = std::sqrt(num::NpDotFused(jx.data(), jx.data(), 3));
+        const double ny = std::sqrt(num::NpDotFused(jy.data(), jy.data(), 3));
+        return (nx + ny) * 0.5;
+      };
+      sheet::Shape ns;
+      ns.bone = sh.bone;
+      ns.kind = 7;
+      ns.params = {(l0[0] + l1[0]) * 0.5,           (l0[1] + l1[1]) * 0.5,
+                   sh.params[2] * radius_scale(g0), sh.params[3] * radius_scale(g1),
+                   l0[2],                           l1[2]};
+      out.push_back(ns);
+      continue;
+    }
+    sheet::Shape ns;
+    ns.bone = sh.bone;
+    ns.kind = sh.kind;
+    ns.params = PortStandardShape(sh.bone, sh.kind, sh.params, body, maps, bind4, chan2id);
+    out.push_back(ns);
+  }
+  return out;
+}
+
+sheet::Kind2Sheet BuildOneSheet(const SheetEntry& e, const std::vector<std::optional<c::Object>>& objects,
+                                const std::vector<tpr::ObjGeo>& geos, const c::PyDict<int64_t, Vec3>& bind4,
+                                const c::PyDict<int64_t, int64_t>& chan2id, const c::Model& body,
+                                const c::Maps& maps) {
+  if (e.oid < 0 || static_cast<size_t>(e.oid) >= objects.size() || !objects[e.oid])
+    c::Fail("TypeError: 'NoneType' object is not subscriptable");
+  const c::Object& ob = *objects[e.oid];
+  c::Assert(ob.pal.empty(), "('rule T1: sheet target object is not rigid', " + std::to_string(e.oid) + ")");
+  c::Assert(e.oid >= 0 && e.oid <= 0xFFFF, "('rule T1: sheet object id out of range', " + std::to_string(e.oid) + ")");
+
+  // Resolve live decl indices in objects[e.oid]->ps and verify writable decls.
+  std::vector<std::tuple<int64_t, int64_t, const c::Part*, uint64_t, uint64_t>> live;
+  for (const auto& [k_src, pp] : e.kmap) {
+    const auto it = std::find(ob.ps.begin(), ob.ps.end(), pp);
+    c::Assert(it != ob.ps.end(), "('rule T1: sheet part missing from object', " + std::to_string(e.oid) + ")");
+    const int64_t kk = it - ob.ps.begin();
+    c::Assert(kk >= 0 && kk < 128, "('rule T1: sheet decl out of range', " + std::to_string(kk) + ")");
+    const tpr::Decl& dc = DeclAt(geos, e.oid, kk);
+    c::Assert(dc.head[8] == 1, "('rule T1: sheet decl is not writable', " + std::to_string(e.oid) + ", " +
+                                   std::to_string(kk) + ")");
+    const uint64_t sstride = SrcStride(*pp);
+    if (sstride == 0) c::Fail("ZeroDivisionError: integer modulo by zero");
+    live.emplace_back(k_src, kk, pp, sstride, dc.Stride());
+  }
+
+  sheet::Kind2Sheet out = e.s;
+  out.obj = static_cast<uint16_t>(e.oid);
+  // Rewrite map_words and record per-run vertex references for computing DOA4 rows.
+  std::vector<std::vector<std::pair<const c::Part*, uint64_t>>> runs;
+  std::vector<std::pair<const c::Part*, uint64_t>> cur_run;
+  out.map_words.clear();
+  out.map_words.reserve(e.s.map_words.size());
+  for (uint32_t w : e.s.map_words) {
+    if (w == 0xFFFFFFFFu) {
+      out.map_words.push_back(w);
+      break;
+    }
+    const int64_t ks = (w >> 24) & 0x7F;
+    const uint32_t cont = w & 1u;
+    const uint64_t off = w & 0xFFFFFEu;
+    const auto it = std::find_if(live.begin(), live.end(), [&](const auto& t) { return std::get<0>(t) == ks; });
+    if (it == live.end()) c::Fail("KeyError: " + std::to_string(ks));
+    const auto [k_src_, kk, pp, sstride, dstride] = *it;
+    (void)k_src_;
+    c::Assert(off % sstride == 0, "('rule T1: sheet map word not at a vertex start', '" + Hex(w) + "')");
+    const uint64_t vi = off / sstride;
+    c::Assert(vi < pp->verts.size(), "('rule T1: sheet map vertex out of range', " + std::to_string(vi) + ")");
+    const uint64_t doff = vi * dstride;
+    c::Assert(doff <= 0xFFFFFEu && (doff & 1u) == 0, "('rule T1: sheet map byte offset invalid', " + std::to_string(doff) + ")");
+    out.map_words.push_back((static_cast<uint32_t>(kk) << 24) | static_cast<uint32_t>(doff) | cont);
+    cur_run.emplace_back(pp, vi);
+    if (cont == 0u) {
+      runs.push_back(std::move(cur_run));
+      cur_run.clear();
+    }
+  }
+  c::Assert(cur_run.empty(), "rule T1: sheet vertex map ends inside a run");
+
+  // Reconstruct converted mesh rows in the DOA4 sheet bone's frame.
+  const size_t cols = out.cols, segs = out.segs, ng = cols * segs;
+  const Vec3 H = bind4.At(e.frame);
+  std::vector<std::vector<Vec3>> rows(segs, std::vector<Vec3>(cols));
+  const bool has_off = !out.offsets.empty();
+  c::Assert(!has_off || out.offsets.size() == ng, "rule T1: sheet offsets size != cols * segs");
+  size_t mem_cursor = 0;
+  for (size_t gi = 0; gi < ng; ++gi) {
+    const size_t col = gi / segs, row = gi % segs;
+    std::vector<std::pair<size_t, Vec3>> picks;
+    if (has_off) {
+      const auto& grp = out.offsets[gi];
+      const size_t base_m = mem_cursor;
+      for (const Vec3& ov : grp) {
+        if (ov[0] == 0.0 && ov[1] == 0.0 && ov[2] == 0.0) picks.emplace_back(mem_cursor, Vec3{0.0, 0.0, 0.0});
+        ++mem_cursor;
+      }
+      if (picks.empty()) {
+        for (size_t mi = 0; mi < grp.size(); ++mi) picks.emplace_back(base_m + mi, grp[mi]);
+      }
+    } else {
+      picks.emplace_back(gi, Vec3{0.0, 0.0, 0.0});
+    }
+    std::vector<double> flat;
+    for (const auto& [mi, ov] : picks) {
+      c::Assert(mi < runs.size(), "rule T1: sheet member index past vertex map");
+      for (const auto& [pp, vi] : runs[mi]) {
+        const Vec3& pos = pp->verts[vi].pos;
+        flat.push_back(pos[0] - H[0] - ov[0]);
+        flat.push_back(pos[1] - H[1] - ov[1]);
+        flat.push_back(pos[2] - H[2] - ov[2]);
+      }
+    }
+    c::Assert(!flat.empty(), "rule T1: sheet node has no mapped vertices");
+    double mean3[3] = {0.0, 0.0, 0.0};
+    num::NpMeanAxis0(flat, 3, std::span<double>(mean3, 3));
+    c::Assert(std::isfinite(mean3[0]) && std::isfinite(mean3[1]) && std::isfinite(mean3[2]),
+              "rule T1: non-finite sheet mesh row position");
+    rows[row][col] = {mean3[0], mean3[1], mean3[2]};
+  }
+
+  const sheet::DerivedGeometry dg = (out.ring == 0) ? sheet::DeriveClosed(rows) : sheet::DeriveOpen(rows);
+  if (!out.lateral.empty()) {
+    for (double v : dg.lateral) c::Assert(std::isfinite(v), "rule T1: non-finite derived sheet lateral");
+    out.lateral = dg.lateral;
+  }
+  if (!out.segment.empty()) {
+    for (double v : dg.segment) c::Assert(std::isfinite(v), "rule T1: non-finite derived sheet segment");
+    out.segment = dg.segment;
+  }
+  if (!out.anchor.empty()) {
+    for (const Vec3& a : dg.anchor)
+      c::Assert(std::isfinite(a[0]) && std::isfinite(a[1]) && std::isfinite(a[2]),
+                "rule T1: non-finite derived sheet anchor");
+    out.anchor = dg.anchor;
+  }
+
+  out.shapes = PortSheetShapes(out.shapes, body, maps, bind4, chan2id);
   return out;
 }
 
@@ -306,6 +517,21 @@ std::vector<Chain> ReadDoax2(std::span<const uint8_t> cat) {
     ch.shape_list = A - base;
     out.push_back(std::move(ch));
   }
+  return out;
+}
+
+std::vector<sheet::Kind2Sheet> ReadDoax2Sheets(std::span<const uint8_t> cat) {
+  const int64_t t = U32(cat, 8);
+  c::Assert(t != 0 && static_cast<uint64_t>(t) + 6 <= cat.size() && std::memcmp(cat.data() + t, "tdpack", 6) == 0,
+            "no tdpack at .cat +8");
+  const uint32_t base = be::CheckU32(static_cast<uint64_t>(t) + 0x50u);
+  size_t count = 0;
+  for (int64_t o = base; At(cat, o) != 0xFF; o += 8) {
+    if (At(cat, o) == 2) ++count;
+  }
+  std::vector<sheet::Kind2Sheet> out;
+  out.reserve(count);
+  for (size_t i = 0; i < count; ++i) out.push_back(sheet::DecodeSheetAt(cat, base, i));
   return out;
 }
 
@@ -602,11 +828,82 @@ std::optional<Plan> Prep(const c::Model& suit, std::vector<std::optional<c::Obje
   return plan;
 }
 
+std::optional<SheetPlan> PrepSheets(const c::Model& suit, std::vector<std::optional<c::Object>>& objects,
+                                    const c::PyDict<int64_t, int64_t>& chan2id) {
+  if (!suit.cat || U32(*suit.cat, 8) == 0) return std::nullopt;
+  std::vector<sheet::Kind2Sheet> sheets = ReadDoax2Sheets(*suit.cat);
+  if (sheets.empty()) return std::nullopt;
+  auto obj = [&](int64_t oid) -> c::Object& {
+    if (oid < 0 || static_cast<size_t>(oid) >= objects.size() || !objects[oid])
+      c::Fail("TypeError: 'NoneType' object is not subscriptable");
+    return *objects[oid];
+  };
+  SheetPlan plan;
+  plan.reserve(sheets.size());
+  for (sheet::Kind2Sheet& s : sheets) {
+    std::set<int64_t> ks;
+    for (uint32_t w : s.map_words) {
+      if (w == 0xFFFFFFFFu) break;
+      ks.insert((w >> 24) & 0x7F);
+    }
+    c::Assert(!ks.empty(), "('rule T1: kind-2 sheet has no mapped decls', " + std::to_string(s.obj) + ")");
+    const int64_t frame = chan2id.At(0x9000 + static_cast<int64_t>(s.bone));
+    c::Assert(frame >= 0 && static_cast<size_t>(frame) < objects.size() && objects[frame] && objects[frame]->pal.empty(),
+              "('rule T1: the sheet bone object is not rigid', " + std::to_string(frame) + ")");
+    std::vector<std::tuple<int64_t, int64_t, c::Part*>> kmap;
+    for (int64_t k_src : ks) {
+      std::vector<std::pair<int64_t, c::Part*>> hit;
+      for (size_t oid = 0; oid < objects.size(); ++oid) {
+        if (!objects[oid]) continue;
+        for (c::Part* p_ : objects[oid]->ps) {
+          if (p_->model == &suit && p_->obj_id == s.obj && p_->decl_index == k_src)
+            hit.emplace_back(static_cast<int64_t>(oid), p_);
+        }
+      }
+      c::Assert(hit.size() == 1, "('sheet target: expected one converted part', " + std::to_string(s.obj) + ", " +
+                                     std::to_string(k_src) + ", " + std::to_string(hit.size()) + ")");
+      auto [oid, p] = hit[0];
+      if (!obj(oid).pal.empty()) {
+        // Move skinned accessory sheet parts (e.g., Christie's sailor collar back flap) onto the rigid sheet bone object.
+        auto& from = obj(oid).ps;
+        from.erase(std::find(from.begin(), from.end(), p));
+        objects[frame]->ps.push_back(p);
+        for (c::Vert& v : p->verts) {
+          c::Weights w;
+          w.Put(frame, 1.0);
+          v.w4 = w;
+        }
+        p->owner = frame;
+        p->h4.reset();
+        oid = frame;
+      }
+      p->writable = true;
+      p->bust.reset();  // one writer per decl: the cloth sheet owns these vertices
+      kmap.emplace_back(k_src, oid, p);
+    }
+    const int64_t oid0 = std::get<1>(kmap[0]);
+    for (const auto& e : kmap)
+      c::Assert(std::get<1>(e) == oid0,
+                "('rule T1: a kind-2 sheet over parts in different objects', " + std::to_string(s.obj) + ")");
+    c::Assert(obj(oid0).pal.empty(), "('rule T1: kind-2 sheet target object is not rigid', " + std::to_string(oid0) + ")");
+    SheetEntry se;
+    se.s = std::move(s);
+    se.oid = oid0;
+    se.frame = frame;
+    for (const auto& [k_src_, o_, pp] : kmap) se.kmap.emplace_back(k_src_, pp);
+    plan.push_back(std::move(se));
+  }
+  return plan;
+}
+
 // ---------------------------------------------------------------- build (:358-448)
-std::vector<uint8_t> Build(const Plan& plan, const std::vector<std::optional<c::Object>>& objects,
-                           const std::vector<tpr::ObjGeo>& geos, const c::PyDict<int64_t, Vec3>& bind4,
-                           const c::PyDict<int64_t, int64_t>& chan2id, const c::Model& body, const c::Maps& maps,
-                           bool rest_pull) {
+std::vector<uint8_t> BuildSection(const Plan* chains, const SheetPlan* sheets,
+                                  const std::vector<std::optional<c::Object>>& objects,
+                                  const std::vector<tpr::ObjGeo>& geos, const c::PyDict<int64_t, Vec3>& bind4,
+                                  const c::PyDict<int64_t, int64_t>& chan2id, const c::Model& body,
+                                  const c::Maps& maps, bool rest_pull) {
+  const size_t n_chains = chains ? chains->size() : 0;
+  const size_t n_sheets = sheets ? sheets->size() : 0;
   struct Key {
     Vec3 side;
     int64_t shape_list;
@@ -627,84 +924,94 @@ std::vector<uint8_t> Build(const Plan& plan, const std::vector<std::optional<c::
   std::vector<Key> keys;
   std::vector<size_t> key_first;  // the first record of each key (its shape list is ported)
   std::vector<Rec> recs;
-  for (const PlanEntry& e : plan) {
-    const Chain& ch = e.c;
-    c::Assert(DoaxBone(ch.bone) != nullptr,
-              "('rule T1: chain bone without a DOAX2 body id', " + std::to_string(ch.bone) + ")");
-    const int64_t hips_oid = ch.frame;
-    if (e.oid < 0 || static_cast<size_t>(e.oid) >= objects.size() || !objects[e.oid])
-      c::Fail("TypeError: 'NoneType' object is not subscriptable");
-    const c::Object& ob = *objects[e.oid];
-    for (const auto& [ks, kp] : ch.kmap) {
-      const auto it = std::find(ob.ps.begin(), ob.ps.end(), kp.second);
-      c::Assert((ob.pal.empty() || ch.head_ok) && it != ob.ps.end() && it - ob.ps.begin() == kp.first,
-                "('rule T1: chain target not a rigid object part', " + std::to_string(e.oid) + ", " +
-                    std::to_string(kp.first) + ")");
-    }
-    Translation(*e.p);
-    for (const auto& kv : ch.kmap) Translation(*kv.second.second);
-    std::optional<std::pair<uint8_t, uint32_t>> anchor_out;
-    if (ch.anchor) {
-      const int64_t aoid = ch.anchor->oid;
-      c::Assert(aoid >= 0 && aoid < 256 && static_cast<size_t>(aoid) < objects.size() && objects[aoid] &&
-                    objects[aoid]->pal.empty(),
-                "('rule T1: chain anchor object is not rigid', " + std::to_string(aoid) + ")");
-      const auto& aps = objects[aoid]->ps;
-      const auto ait = std::find(aps.begin(), aps.end(), ch.anchor->part);
-      c::Assert(ait != aps.end(), "('rule T1: chain anchor part missing from object', " + std::to_string(aoid) + ")");
-      const int64_t akk = ait - aps.begin();
-      c::Assert(akk >= 0 && akk < 128, "('rule T1: chain anchor decl out of range', " + std::to_string(akk) + ")");
-      const tpr::Decl& adecl = DeclAt(geos, aoid, akk);
-      c::Assert(adecl.head[8] == 1, "('rule T1: chain anchor decl is not writable', " + std::to_string(aoid) + ", " +
-                                        std::to_string(akk) + ")");
-      const uint64_t astride = adecl.Stride();
-      const uint64_t aoff = ch.anchor->vi * astride;
-      c::Assert(aoff <= 0xFFFFFFu && (aoff & 3u) == 0,
-                "('rule T1: chain anchor byte offset invalid', " + std::to_string(aoff) + ")");
-      anchor_out = {static_cast<uint8_t>(aoid),
-                    static_cast<uint32_t>(0x80000000u | (static_cast<uint64_t>(akk) << 24) | aoff)};
-    }
-    const Vec3 piv_m = ch.anchor ? ch.anchor->part->verts[ch.anchor->vi].pos : e.p->chain_anchor;
-    const Vec3 b4 = bind4.At(hips_oid);
-    const Vec3 piv{piv_m[0] - b4[0], piv_m[1] - b4[1], piv_m[2] - b4[2]};
-    Rec rec{&e, piv, {}, 0, anchor_out};
-    for (const auto& grp : ch.words) {
-      std::vector<uint64_t> nw;
-      for (uint32_t w : grp) {
-        const int64_t ks = (w >> 24) & 0x7F;
-        const auto it = std::find_if(ch.kmap.begin(), ch.kmap.end(), [&](const auto& kv) { return kv.first == ks; });
-        if (it == ch.kmap.end()) c::Fail("KeyError: " + std::to_string(ks));
-        const int64_t kk = it->second.first;
-        const c::Part& pp = *it->second.second;
-        const uint64_t stride = DeclAt(geos, e.oid, kk).Stride();
-        const uint64_t src_stride = SrcStride(pp);
-        const uint64_t off = w & 0xFFFFFF;
-        if (src_stride == 0) c::Fail("ZeroDivisionError: integer modulo by zero");
-        c::Assert(off % src_stride == 0, "('D word not at a vertex start', '" + Hex(w) + "')");
-        const uint64_t vi = off / src_stride;
-        c::Assert(vi < pp.verts.size(), "assert vi < len(pp.verts)");
-        nw.push_back((static_cast<uint64_t>(kk) << 24) | (vi * stride));
+  if (chains) {
+    for (const PlanEntry& e : *chains) {
+      const Chain& ch = e.c;
+      c::Assert(DoaxBone(ch.bone) != nullptr,
+                "('rule T1: chain bone without a DOAX2 body id', " + std::to_string(ch.bone) + ")");
+      const int64_t hips_oid = ch.frame;
+      if (e.oid < 0 || static_cast<size_t>(e.oid) >= objects.size() || !objects[e.oid])
+        c::Fail("TypeError: 'NoneType' object is not subscriptable");
+      const c::Object& ob = *objects[e.oid];
+      for (const auto& [ks, kp] : ch.kmap) {
+        const auto it = std::find(ob.ps.begin(), ob.ps.end(), kp.second);
+        c::Assert((ob.pal.empty() || ch.head_ok) && it != ob.ps.end() && it - ob.ps.begin() == kp.first,
+                  "('rule T1: chain target not a rigid object part', " + std::to_string(e.oid) + ", " +
+                      std::to_string(kp.first) + ")");
       }
-      rec.words.push_back(std::move(nw));
+      Translation(*e.p);
+      for (const auto& kv : ch.kmap) Translation(*kv.second.second);
+      std::optional<std::pair<uint8_t, uint32_t>> anchor_out;
+      if (ch.anchor) {
+        const int64_t aoid = ch.anchor->oid;
+        c::Assert(aoid >= 0 && aoid < 256 && static_cast<size_t>(aoid) < objects.size() && objects[aoid] &&
+                      objects[aoid]->pal.empty(),
+                  "('rule T1: chain anchor object is not rigid', " + std::to_string(aoid) + ")");
+        const auto& aps = objects[aoid]->ps;
+        const auto ait = std::find(aps.begin(), aps.end(), ch.anchor->part);
+        c::Assert(ait != aps.end(), "('rule T1: chain anchor part missing from object', " + std::to_string(aoid) + ")");
+        const int64_t akk = ait - aps.begin();
+        c::Assert(akk >= 0 && akk < 128, "('rule T1: chain anchor decl out of range', " + std::to_string(akk) + ")");
+        const tpr::Decl& adecl = DeclAt(geos, aoid, akk);
+        c::Assert(adecl.head[8] == 1, "('rule T1: chain anchor decl is not writable', " + std::to_string(aoid) + ", " +
+                                          std::to_string(akk) + ")");
+        const uint64_t astride = adecl.Stride();
+        const uint64_t aoff = ch.anchor->vi * astride;
+        c::Assert(aoff <= 0xFFFFFFu && (aoff & 3u) == 0,
+                  "('rule T1: chain anchor byte offset invalid', " + std::to_string(aoff) + ")");
+        anchor_out = {static_cast<uint8_t>(aoid),
+                      static_cast<uint32_t>(0x80000000u | (static_cast<uint64_t>(akk) << 24) | aoff)};
+      }
+      const Vec3 piv_m = ch.anchor ? ch.anchor->part->verts[ch.anchor->vi].pos : e.p->chain_anchor;
+      const Vec3 b4 = bind4.At(hips_oid);
+      const Vec3 piv{piv_m[0] - b4[0], piv_m[1] - b4[1], piv_m[2] - b4[2]};
+      Rec rec{&e, piv, {}, 0, anchor_out};
+      for (const auto& grp : ch.words) {
+        std::vector<uint64_t> nw;
+        for (uint32_t w : grp) {
+          const int64_t ks = (w >> 24) & 0x7F;
+          const auto it = std::find_if(ch.kmap.begin(), ch.kmap.end(), [&](const auto& kv) { return kv.first == ks; });
+          if (it == ch.kmap.end()) c::Fail("KeyError: " + std::to_string(ks));
+          const int64_t kk = it->second.first;
+          const c::Part& pp = *it->second.second;
+          const uint64_t stride = DeclAt(geos, e.oid, kk).Stride();
+          const uint64_t src_stride = SrcStride(pp);
+          const uint64_t off = w & 0xFFFFFF;
+          if (src_stride == 0) c::Fail("ZeroDivisionError: integer modulo by zero");
+          c::Assert(off % src_stride == 0, "('D word not at a vertex start', '" + Hex(w) + "')");
+          const uint64_t vi = off / src_stride;
+          c::Assert(vi < pp.verts.size(), "assert vi < len(pp.verts)");
+          nw.push_back((static_cast<uint64_t>(kk) << 24) | (vi * stride));
+        }
+        rec.words.push_back(std::move(nw));
+      }
+      // the shape-list key (:386-389): side = np.round(u / norm(u), 3), u = (piv_m - bind4[frame]) * [1, 0, 1]
+      const Vec3 u{(piv_m[0] - b4[0]) * 1.0, (piv_m[1] - b4[1]) * 0.0, (piv_m[2] - b4[2]) * 1.0};
+      const double norm = std::sqrt(num::NpDotFused(u.data(), u.data(), 3));
+      const Key key{GroupKeyOf(Vec3{u[0] / norm, u[1] / norm, u[2] / norm}), ch.shape_list, ch.bone, ch.frame};
+      size_t ki = 0;
+      while (ki < keys.size() && !(keys[ki] == key)) ++ki;
+      if (ki == keys.size()) {
+        keys.push_back(key);
+        key_first.push_back(recs.size());
+      }
+      rec.key = ki;
+      recs.push_back(std::move(rec));
     }
-    // the shape-list key (:386-389): side = np.round(u / norm(u), 3), u = (piv_m - bind4[frame]) * [1, 0, 1]
-    const Vec3 u{(piv_m[0] - b4[0]) * 1.0, (piv_m[1] - b4[1]) * 0.0, (piv_m[2] - b4[2]) * 1.0};
-    const double norm = std::sqrt(num::NpDotFused(u.data(), u.data(), 3));
-    const Key key{GroupKeyOf(Vec3{u[0] / norm, u[1] / norm, u[2] / norm}), ch.shape_list, ch.bone, ch.frame};
-    size_t ki = 0;
-    while (ki < keys.size() && !(keys[ki] == key)) ++ki;
-    if (ki == keys.size()) {
-      keys.push_back(key);
-      key_first.push_back(recs.size());
-    }
-    rec.key = ki;
-    recs.push_back(std::move(rec));
   }
   std::vector<std::vector<uint8_t>> shapes;
   for (size_t ki = 0; ki < keys.size(); ++ki)
     shapes.push_back(PortShapes(recs[key_first[ki]].e->c.shapes, body, maps, bind4, chan2id));
 
-  std::vector<uint8_t> sec(8 * recs.size() + 8, 0);
+  std::vector<sheet::Kind2Sheet> built_sheets;
+  if (sheets) {
+    built_sheets.reserve(sheets->size());
+    for (const SheetEntry& se : *sheets)
+      built_sheets.push_back(BuildOneSheet(se, objects, geos, bind4, chan2id, body, maps));
+  }
+
+  const size_t n_total = n_chains + n_sheets;
+  std::vector<uint8_t> sec(8 * n_total + 8, 0);
   Pad16(sec);
   std::vector<size_t> rec_at, list_at;
   for (size_t i = 0; i < recs.size(); ++i) {
@@ -748,8 +1055,26 @@ std::vector<uint8_t> Build(const Plan& plan, const std::vector<std::optional<c::
     sec[8 * i + 1] = sec[8 * i + 2] = sec[8 * i + 3] = 0;
     PutU32(sec, 8 * i + 4, rec_at[i]);
   }
-  sec[8 * recs.size()] = 0xFF;
+  for (size_t si = 0; si < built_sheets.size(); ++si) {
+    Pad16(sec);
+    const uint32_t off = be::CheckU32(sec.size());
+    const c::Bytes blob = sheet::EncodeSheet(built_sheets[si], off);
+    sec.insert(sec.end(), blob.begin(), blob.end());
+    Pad16(sec);
+    const size_t dir_i = n_chains + si;
+    sec[8 * dir_i] = 2;
+    sec[8 * dir_i + 1] = sec[8 * dir_i + 2] = sec[8 * dir_i + 3] = 0;
+    PutU32(sec, 8 * dir_i + 4, off);
+  }
+  sec[8 * n_total] = 0xFF;
   return sec;
+}
+
+std::vector<uint8_t> Build(const Plan& plan, const std::vector<std::optional<c::Object>>& objects,
+                           const std::vector<tpr::ObjGeo>& geos, const c::PyDict<int64_t, Vec3>& bind4,
+                           const c::PyDict<int64_t, int64_t>& chan2id, const c::Model& body, const c::Maps& maps,
+                           bool rest_pull) {
+  return BuildSection(&plan, nullptr, objects, geos, bind4, chan2id, body, maps, rest_pull);
 }
 
 // ---------------------------------------------------------------- merge (:451-481)
@@ -761,8 +1086,18 @@ std::vector<uint8_t> MergeHead(std::span<const uint8_t> head, std::span<const ui
   std::vector<uint8_t> cs(chain.begin(), chain.end());
   std::vector<std::pair<uint8_t, uint64_t>> ents;
   for (int64_t o = 0; At(cs, o) != 0xFF; o += 8) ents.emplace_back(cs[o], U32(cs, o + 4));
-  for (const auto& [k, off] : ents)
-    for (uint64_t f = 0x48; f < 0x5C; f += 4) PutU32(cs, off + f, uint64_t(U32(cs, off + f)) + L);
+  for (const auto& [k, off] : ents) {
+    if (k == 1) {
+      for (uint64_t f = 0x48; f < 0x5C; f += 4) PutU32(cs, off + f, uint64_t(U32(cs, off + f)) + L);
+    } else if (k == 2) {
+      for (uint64_t f = 0x38; f < 0x60; f += 4) {
+        const uint32_t p = U32(cs, off + f);
+        if (p != 0) PutU32(cs, off + f, uint64_t(p) + L);
+      }
+    } else {
+      c::Fail("AssertionError: ('rule T1: unexpected physics entry kind in MergeHead', " + std::to_string(k) + ")");
+    }
+  }
   int64_t q = 0;
   while (At(h, q) != 0xFF) q += 8;
   // the directory area = the reference's whole directory (prep_head_physics keeps that size, zero-padded)

@@ -533,6 +533,28 @@ class Mapper {
   core::Blend blend_;
 };
 
+// Retarget original bone-0 (chest) colliders from DOAX2 chest local space into DOA4 chest local space through
+// maps.At(0), running before MoveBustColliders rewrites bone-23 colliders to bone 0.
+void RetargetChestColliders(Blob& blob, int64_t C, const Vec3& j0_x2, const Vec3& own4, const core::RetargetMap& map0) {
+  const int64_t chain = C + Rd(blob).U32(C + 0x38);
+  int64_t at = chain;
+  auto retarget_pt = [&](int64_t off) {
+    const Vec3 x = F3(blob, off);
+    const Vec3 g{x[0] + j0_x2[0], x[1] + j0_x2[1], x[2] + j0_x2[2]};
+    const Vec3 c4 = map0(g);
+    PutF3(blob, off, Vec3{c4[0] - own4[0], c4[1] - own4[1], c4[2] - own4[2]});
+  };
+  for (int n = 0; n < 40; ++n) {
+    const int32_t t = I32(blob, at);
+    const int32_t b = I32(blob, at + 4);
+    if (b == 0 && (t == 1 || t == 2 || t == 4 || t == 9)) retarget_pt(at + 0x30);
+    if (t == 9 && I32(blob, at + 0x60) == 0) retarget_pt(at + 0x50);
+    const int64_t nxt = Rd(blob).U32(at + 8);
+    if (!nxt) break;
+    at = chain + nxt;
+  }
+}
+
 // ------------------------------------------------------------------ _move_bust_colliders (985-1021)
 void MoveBustColliders(Blob& blob, int64_t C, const std::optional<std::array<double, 2>>& peak) {
   const int64_t chain = C + Rd(blob).U32(C + 0x38);
@@ -578,7 +600,8 @@ void MoveBustColliders(Blob& blob, int64_t C, const std::optional<std::array<dou
 // ------------------------------------------------------------------ _port_cloth (385-463)
 void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const SheetSpec& sheet, int64_t owner,
                const std::vector<tpr::ObjGeo>& geos, const core::PyDict<int64_t, Vec3>& bind4, const core::Maps& maps,
-               std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak) {
+               std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak,
+               const Vec3* chest_joint_x2) {
   auto u = [&](int64_t o) { return static_cast<int64_t>(Rd(blob).U32(o)); };
   (void)u(C + 0x14);  // the cloth's name (report only); its offset read can raise
   const Mapper f(suit, sheet.obj, sheet.where, maps, bind4.At(owner));
@@ -630,6 +653,7 @@ void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const SheetSpec& 
       if (pins_out) pins_out->push_back(Pin{at, nv});
     }
   }
+  if (chest_joint_x2 && root_bone == 0) RetargetChestColliders(blob, C, *chest_joint_x2, bind4.At(owner), maps.At(0));
   MoveBustColliders(blob, C, peak);
   // writes
   const int64_t gw = C + u(C + 0x30);
@@ -688,7 +712,8 @@ void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const SheetSpec& 
 // ------------------------------------------------------------------ build_cloth (371-382)
 std::vector<uint8_t> BuildCloth(const core::Model& suit, const Spec& spec, const std::vector<tpr::ObjGeo>& geos,
                                 const core::PyDict<int64_t, Vec3>& bind4, const core::Maps& maps,
-                                std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak) {
+                                std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak,
+                                const core::Vec3* chest_joint_x2) {
   const Blob& d = suit.Cat();
   const be::Reader rd = Rd(d);
   if (spec.sheets.empty()) Fail("ValueError: max() arg is an empty sequence");
@@ -705,7 +730,7 @@ std::vector<uint8_t> BuildCloth(const core::Model& suit, const Spec& spec, const
   Blob blob(d.begin() + a, d.begin() + std::max(a, b));
   Assert(end == len || SliceIs(d, end, "MULTI_CLOTH"), "('cloth does not end at the next chunk', '" + Hex(end) + "')");
   for (const SheetSpec& sh : spec.sheets)
-    PortCloth(blob, sh.off - spec.mc, suit, sh, spec.owner, geos, bind4, maps, pins_out, peak);
+    PortCloth(blob, sh.off - spec.mc, suit, sh, spec.owner, geos, bind4, maps, pins_out, peak, chest_joint_x2);
   return blob;
 }
 

@@ -27,6 +27,7 @@
 #include "../../src/doa4_suitconv_bustcover.h"
 #include "../../src/doa4_suitconv_catx.h"
 #include "../../src/doa4_suitconv_chains.h"
+#include "../../src/doa4_suitconv_cloth.h"
 #include "../../src/doa4_suitconv_core.h"
 #include "../../src/doa4_suitconv_gencloth.h"
 #include "../../src/doa4_suitconv_hair.h"
@@ -101,7 +102,8 @@ bool SameFix(const SuitFix& a, const SuitFix& b) {
          a.head_fit == b.head_fit && a.chain_rest_pull == b.chain_rest_pull && a.hair_shapes == b.hair_shapes &&
          a.slim == b.slim && a.soft_hem == b.soft_hem && a.skirt_k1 == b.skirt_k1 && a.bust_cover == b.bust_cover &&
          a.sarong_s2f == b.sarong_s2f && a.sarong_helena == b.sarong_helena &&
-         a.retail_sheet_lei == b.retail_sheet_lei && a.retail_sheet_ayane == b.retail_sheet_ayane;
+         a.retail_sheet_lei == b.retail_sheet_lei && a.retail_sheet_ayane == b.retail_sheet_ayane &&
+         a.retarget_chest_colliders == b.retarget_chest_colliders && a.port_sheets == b.port_sheets;
 }
 
 constexpr T1Layout A = T1Layout::kA, B = T1Layout::kB;
@@ -116,64 +118,64 @@ constexpr HeadFit hN = HeadFit::kNone, hV = HeadFit::kVks, hC = HeadFit::kVcr;
 // holder_palette_ref, neck, port_chains, chain_head_on_neck, head_fit, chain_rest_pull, hair_shapes, slim, soft_hem,
 // skirt_k1, bust_cover, sarong_s2f, sarong_helena, retail_sheet_lei, retail_sheet_ayane.
 const SuitFix kWant[] = {
-    {"vks", "vks_ch_d", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vks", "vks_cs_a", 0, A, false, false, nK, "", true, hV, false, false, true, false, false, false, false, false, false, false},
-    {"vks", "vks_on_o", 0, A, false, false, nK, nullptr, false, hN, false, false, true, true, true, true, false, false, false, false},
-    {"vks", "vks_hn_i", 0, A, false, false, nK, "", false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vay", "vay_cs_b", 0, B, false, false, nA, "36", false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vay", "vay_on_k", 0, B, false, false, nA, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vay", "vay_sk_d", 0, B, false, false, nA, nullptr, false, hN, false, false, true, false, false, false, false, false, false, true},
-    {"vht", "vht_cs_f", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vht", "vht_sp_h", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vht", "vht_on_e", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vht", "vks_wi_b", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vco", "vco_cs_i", 0, A, true, true, nN, "36", false, hN, true, false, true, false, false, false, false, false, false, false},
-    {"vco", "vco_sk_c", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, true, true, false, false},
-    {"vco", "vhe_on_c", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vco", "vco_ch_f", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vhe", "vhe_cm_a", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vhe", "vhe_on_d", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vhe", "vhe_sk_a", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vhe", "vhe_dl_l", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vls", "vls_cs_h", 0, B, false, false, nN, "36", false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vls", "vls_on_j", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vls", "vls_sp_a", 0, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vcr", "vcr_cs_g", 0, A, false, false, nN, "36", false, hC, false, false, true, false, false, false, false, false, false, false},
-    {"vcr", "vcr_on_n", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vcr", "vcr_ch_e", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vcr", "vcr_cm_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vle", "vle_cs_c", 0, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false},
-    {"vle", "vle_on_i", 2, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false},
-    {"vle", "vle_sk_h", 0, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, true, false},
-    {"vle", "vle_dl_a", 0, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false},
-    {"vtn", "vtn_cs_e", 0, A, false, false, nN, "0,1,38", false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vtn", "vtn_ch_i", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vtn", "vtn_sh_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vtn", "vls_on_b", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vks", "vks_sp_d", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vks", "vks_ch_d", 1, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vks", "vle_hn_a", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vht", "vht_sh_g", 2, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vht", "vht_on_e", 3, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vco", "vco_sh_f", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vco", "vhe_on_l", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vco", "vco_ch_f", 1, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vco", "vco_ch_f", 2, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vhe", "vhe_on_l", 2, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vhe", "vhe_cm_a", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vhe", "vhe_cs_d", 0, A, false, false, nN, "36", false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vls", "vay_wi_c", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vls", "vls_tk_a", 2, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vls", "vls_tk_a", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vcr", "vcr_sp_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vcr", "vcr_hn_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vcr", "vtn_on_m", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vle", "vle_tk_c", 1, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false},
-    {"vle", "vle_sh_b", 1, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false},
-    {"vle", "vle_sh_b", 2, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false},
-    {"vtn", "vtn_on_y", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vtn", "vtn_sp_e", 2, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
-    {"vtn", "vtn_tk_b", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false},
+    {"vks", "vks_ch_d", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vks", "vks_cs_a", 0, A, false, false, nK, "", true, hV, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vks", "vks_on_o", 0, A, false, false, nK, nullptr, false, hN, false, false, true, true, true, true, false, false, false, false, false, false},
+    {"vks", "vks_hn_i", 0, A, false, false, nK, "", false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vay", "vay_cs_b", 0, B, false, false, nA, "36", false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vay", "vay_on_k", 0, B, false, false, nA, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vay", "vay_sk_d", 0, B, false, false, nA, nullptr, false, hN, false, false, true, false, false, false, false, false, false, true, false, false},
+    {"vht", "vht_cs_f", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vht", "vht_sp_h", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vht", "vht_on_e", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vht", "vks_wi_b", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vco", "vco_cs_i", 0, A, true, true, nN, "36", false, hN, true, false, true, false, false, false, false, false, false, false, false, false},
+    {"vco", "vco_sk_c", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, true, true, false, false, false, false},
+    {"vco", "vhe_on_c", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vco", "vco_ch_f", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vhe", "vhe_cm_a", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vhe", "vhe_on_d", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vhe", "vhe_sk_a", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vhe", "vhe_dl_l", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vls", "vls_cs_h", 0, B, false, false, nN, "36", false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vls", "vls_on_j", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vls", "vls_sp_a", 0, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vcr", "vcr_cs_g", 0, A, false, false, nN, "36", false, hC, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vcr", "vcr_on_n", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vcr", "vcr_ch_e", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vcr", "vcr_cm_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vle", "vle_cs_c", 0, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false, false, false},
+    {"vle", "vle_on_i", 2, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false, false, false},
+    {"vle", "vle_sk_h", 0, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, true, false, false, false},
+    {"vle", "vle_dl_a", 0, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false, false, false},
+    {"vtn", "vtn_cs_e", 0, A, false, false, nN, "0,1,38", false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vtn", "vtn_ch_i", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vtn", "vtn_sh_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vtn", "vls_on_b", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vks", "vks_sp_d", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vks", "vks_ch_d", 1, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vks", "vle_hn_a", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vht", "vht_sh_g", 2, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vht", "vht_on_e", 3, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vco", "vco_sh_f", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vco", "vhe_on_l", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vco", "vco_ch_f", 1, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vco", "vco_ch_f", 2, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vhe", "vhe_on_l", 2, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vhe", "vhe_cm_a", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vhe", "vhe_cs_d", 0, A, false, false, nN, "36", false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vls", "vay_wi_c", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vls", "vls_tk_a", 2, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vls", "vls_tk_a", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vcr", "vcr_sp_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vcr", "vcr_hn_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vcr", "vtn_on_m", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vle", "vle_tk_c", 1, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false, false, false},
+    {"vle", "vle_sh_b", 1, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false, false, false},
+    {"vle", "vle_sh_b", 2, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false, false, false},
+    {"vtn", "vtn_on_y", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vtn", "vtn_sp_e", 2, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
+    {"vtn", "vtn_tk_b", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
 };
 static_assert(std::size(kWant) == 58);
 
@@ -186,6 +188,7 @@ void TestFixTableShape() {
   int b = 0, wrist = 0, holder = 0, neck = 0, chains = 0, head = 0, hair = 0, on_neck = 0, rest = 0;
   int slim = 0, soft_hem = 0, skirt_k1 = 0, bust_cover = 0, sarong_s2f = 0;
   int sarong_helena = 0, retail_sheet_lei = 0, retail_sheet_ayane = 0;
+  int retarget_chest_colliders = 0, port_sheets = 0;
   for (size_t i = 0; i < fixes.size() && i < suits.size(); ++i) {
     CKF(SameStr(fixes[i].girl, suits[i].girl) && SameStr(fixes[i].design, suits[i].design) &&
             fixes[i].colour == suits[i].colour,
@@ -211,15 +214,19 @@ void TestFixTableShape() {
     sarong_helena += fixes[i].sarong_helena;
     retail_sheet_lei += fixes[i].retail_sheet_lei;
     retail_sheet_ayane += fixes[i].retail_sheet_ayane;
+    retarget_chest_colliders += fixes[i].retarget_chest_colliders;
+    port_sheets += fixes[i].port_sheets;
   }
   std::printf("fix_table_shape: %zu rows; layout B %d, wrist %d, holder %d, neck %d, chains %d, head_fit %d, hair %d, "
               "chain_head_on_neck %d, chain_rest_pull %d, slim %d, soft_hem %d, skirt_k1 %d, bust_cover %d, sarong_s2f %d, "
-              "sarong_helena %d, retail_sheet_lei %d, retail_sheet_ayane %d\n",
+              "sarong_helena %d, retail_sheet_lei %d, retail_sheet_ayane %d, retarget_chest_colliders %d, port_sheets %d\n",
               fixes.size(), b, wrist, holder, neck, chains, head, hair, on_neck, rest, slim, soft_hem, skirt_k1,
-              bust_cover, sarong_s2f, sarong_helena, retail_sheet_lei, retail_sheet_ayane);
+              bust_cover, sarong_s2f, sarong_helena, retail_sheet_lei, retail_sheet_ayane, retarget_chest_colliders,
+              port_sheets);
   CK(b == 96 && wrist == 73 && holder == 46 && neck == 80 && chains == 46 && head == 2 && hair == 27 && on_neck == 1 &&
      rest == 1 && slim == 327 && soft_hem == 5 && skirt_k1 == 5 && bust_cover == 5 && sarong_s2f == 4 &&
-     sarong_helena == 4 && retail_sheet_lei == 3 && retail_sheet_ayane == 3);
+     sarong_helena == 4 && retail_sheet_lei == 3 && retail_sheet_ayane == 3 && retarget_chest_colliders == 3 &&
+     port_sheets == 10);
 }
 
 void TestFixForLookup() {
@@ -240,7 +247,8 @@ void TestFixForLookup() {
   CK(off.t1 == T1Layout::kA && !off.wrist_w && !off.holder_palette_ref && off.neck == NeckHead::kNone &&
      off.port_chains == nullptr && !off.chain_head_on_neck && off.head_fit == HeadFit::kNone && !off.chain_rest_pull &&
      !off.hair_shapes && !off.slim && !off.soft_hem && !off.skirt_k1 && !off.bust_cover && !off.sarong_s2f &&
-     !off.sarong_helena && !off.retail_sheet_lei && !off.retail_sheet_ayane);
+     !off.sarong_helena && !off.retail_sheet_lei && !off.retail_sheet_ayane && !off.retarget_chest_colliders &&
+     !off.port_sheets);
   // Rows where grouping by girl and by design prefix disagree: vls_on_b is Tina's (layout A, no chains, unlike the vls
   // girl's three); vks_wi_b is Hitomi's (wrist, no neck, unlike the vks girl's four); vhe_on_c is Kokoro's (holder and
   // wrist, unlike Helena's four).
@@ -5301,6 +5309,395 @@ void TestChainVertexAnchorRemap() {
   }
 }
 
+void TestChestColliderRetarget() {
+  Group("chest_collider_retarget");
+  // Build a minimal synthetic MULTI_CLOTH (1 CLOTH_DATA, root_bone = 0, 1 node, 1 FIX_GRID pin, 1 GRID_WRITE, and
+  // 5 colliders covering bone 0 [t=2, t=4, t=9 p0, t=9 p1], bone 23 [bust], and bone 2 [hips]).
+  std::vector<uint8_t> cat(0x400, 0);
+  auto put_str = [&](size_t o, const char* s) { std::memcpy(cat.data() + o, s, std::strlen(s)); };
+  auto put_u32 = [&](size_t o, uint32_t v) {
+    cat[o] = uint8_t(v >> 24);
+    cat[o + 1] = uint8_t(v >> 16);
+    cat[o + 2] = uint8_t(v >> 8);
+    cat[o + 3] = uint8_t(v);
+  };
+  auto put_f32 = [&](size_t o, float v) { put_u32(o, std::bit_cast<uint32_t>(v)); };
+
+  const size_t mc = 0x20;
+  const size_t C = mc + 0x40;
+  put_str(mc, "MULTI_CLOTH");
+  put_u32(mc + 0x10, 2);      // ver
+  put_u32(mc + 0x18, 1);      // count
+  put_u32(mc + 0x1C, 0x30);   // table
+  put_u32(mc + 0x30, uint32_t(C - mc));
+
+  const size_t hdr = C + 0x40;    // root_bone at hdr + 0x30 = 0
+  const size_t gd = C + 0x80;     // GRID_DATA (1 node at base = gd + 0x20)
+  const size_t fg = C + 0xE0;     // FIX_GRID (1 pin at fg + 0x30)
+  const size_t gw = C + 0x140;    // GRID_WRITE (1 node + 1 write)
+  const size_t col = C + 0x180;   // 5 colliders * 0x70 bytes = 0x230 -> end at C + 0x3B0
+  const size_t end_off = C + 0x3B0;
+  cat.resize(end_off, 0);
+
+  put_str(C, "CLOTH_DATA");
+  put_u32(C + 0x14, uint32_t(end_off - C));  // name/end base
+  put_u32(C + 0x18, 0);                      // name len
+  put_u32(C + 0x20, uint32_t(hdr - C));
+  put_u32(C + 0x24, uint32_t(gd - C));
+  put_u32(C + 0x2C, uint32_t(fg - C));
+  put_u32(C + 0x30, uint32_t(gw - C));
+  put_u32(C + 0x38, uint32_t(col - C));
+  put_u32(hdr + 0x30, 0);  // root_bone = 0
+
+  put_str(gd, "GRID_DATA");
+  put_u32(gd + 0x14, 0x10);
+  put_u32(gd + 0x20, 0x20);
+  put_u32(gd + 0x24, 1);
+  // Node 0 at gd + 0x20: (0.0, 0.05, 0.08), w=1.0, spring count=0
+  put_f32(gd + 0x20, 0.0f);
+  put_f32(gd + 0x24, 0.05f);
+  put_f32(gd + 0x28, 0.08f);
+  put_f32(gd + 0x2C, 1.0f);
+
+  put_str(fg, "FIX_GRID");
+  put_u32(fg + 0x10, 1);     // form 1
+  put_u32(fg + 0x14, 0x30);  // entries offset
+  put_u32(fg + 0x18, 0x30);
+  put_u32(fg + 0x1C, 1);     // count
+  put_f32(fg + 0x30, 0.0f);
+  put_f32(fg + 0x34, 0.05f);
+  put_f32(fg + 0x38, 0.08f);
+  put_u32(fg + 0x40, 0);     // bone 0
+  put_u32(fg + 0x44, 0x20);  // node 0 offset in gd
+
+  put_str(gw, "GRID_WRITE");
+  put_u32(gw + 0x14, 0x30);
+  put_u32(gw + 0x18, 1);  // DOAX2 obj 1
+  put_u32(gw + 0x20, 1);
+  put_u32(gw + 0x24, 1);
+  put_u32(gw + 0x28, 0);
+  put_u32(gw + 0x30, 0x80000000u);  // node 0
+  put_u32(gw + 0x34, 0x00000000u);  // decl 0, off 0
+
+  auto add_col = [&](size_t idx, int32_t t, int32_t b, core::Vec3 p0, int32_t b2, core::Vec3 p1, bool has_next) {
+    const size_t at = col + idx * 0x70;
+    put_u32(at + 0x00, static_cast<uint32_t>(t));
+    put_u32(at + 0x04, static_cast<uint32_t>(b));
+    put_u32(at + 0x08, has_next ? uint32_t((idx + 1) * 0x70) : 0u);
+    put_f32(at + 0x30, static_cast<float>(p0[0]));
+    put_f32(at + 0x34, static_cast<float>(p0[1]));
+    put_f32(at + 0x38, static_cast<float>(p0[2]));
+    put_f32(at + 0x3C, 0.19f);
+    put_f32(at + 0x40, 0.11f);
+    put_f32(at + 0x44, 0.13f);
+    put_f32(at + 0x48, 0.08f);
+    put_f32(at + 0x50, static_cast<float>(p1[0]));
+    put_f32(at + 0x54, static_cast<float>(p1[1]));
+    put_f32(at + 0x58, static_cast<float>(p1[2]));
+    put_u32(at + 0x60, static_cast<uint32_t>(b2));
+    put_f32(at + 0x64, 0.08f);
+  };
+  add_col(0, 2, 0, {0.0, 0.225, 0.0}, 0, {0.0, 0.0, 0.0}, true);
+  add_col(1, 4, 0, {0.0, 0.070, 0.015}, 0, {0.0, 0.0, 0.0}, true);
+  add_col(2, 9, 0, {0.010, 0.070, 0.010}, 23, {0.050, 0.005, 0.002}, true);
+  add_col(3, 9, 23, {0.040, 0.010, 0.020}, 0, {0.020, -0.010, 0.022}, true);
+  add_col(4, 4, 2, {0.0, -0.050, 0.0}, 0, {0.0, 0.0, 0.0}, false);
+
+  core::Model suit;
+  suit.name = "synth_chest_cloth";
+  suit.cat = std::make_shared<const core::Bytes>(cat);
+  const core::Vec3 j0_x2{0.0, 0.230, 0.0};
+  const core::Vec3 own4{0.0, 0.185, 0.005};
+  suit.joint.Set(1, j0_x2);
+  suit.geo.resize(2);
+  suit.geo[1].decls.push_back(StrideDecl(0x20));
+
+  core::Maps maps;
+  // Map chest: scale Y by 1.05 around j0_x2 and shift to (0.0, 0.215, 0.002)
+  maps.maps.Set(0, Seg(j0_x2, {0.0, 0.215, 0.002}, 1, 1.05));
+  core::PyDict<int64_t, core::Vec3> bind4;
+  bind4.Set(0, own4);
+
+  core::Part part;
+  part.model = &suit;
+  part.obj_id = 1;
+  part.decl_index = 0;
+  part.has_srcv = true;
+  const core::Vec3 v_x2{0.0 + j0_x2[0], 0.05 + j0_x2[1], 0.08 + j0_x2[2]};
+  const core::Vec3 v_d4 = maps.At(0)(v_x2);
+  part.srcv.push_back({v_x2, {{0, 1.0}}});
+  part.verts.push_back({v_d4, {}});
+
+  cloth::SheetSpec sh;
+  sh.off = static_cast<int64_t>(C);
+  sh.obj = 1;
+  sh.where.Set(0, cloth::WhereEntry{0, 0, &part});
+  cloth::Spec spec;
+  spec.mc = static_cast<int64_t>(mc);
+  spec.owner = 0;
+  spec.sheets.push_back(sh);
+
+  std::vector<tpr::ObjGeo> geos(1);
+  geos[0].decls.push_back(StrideDecl(0x30));
+  const std::optional<std::array<double, 2>> peak = std::array<double, 2>{0.10, 0.12};
+  const core::Vec3 bust_org{0.0, (*peak)[0] - 0.005, (*peak)[1] - 0.015 - 0.08 - 0.01};
+
+  auto rd_v3 = [](const std::vector<uint8_t>& b, size_t o) -> core::Vec3 {
+    return {std::bit_cast<float>(BeU32(b, o)), std::bit_cast<float>(BeU32(b, o + 4)),
+            std::bit_cast<float>(BeU32(b, o + 8))};
+  };
+  auto near_v3 = [](const core::Vec3& a, const core::Vec3& b) {
+    return std::fabs(a[0] - b[0]) < 1e-6 && std::fabs(a[1] - b[1]) < 1e-6 && std::fabs(a[2] - b[2]) < 1e-6;
+  };
+  auto exp_retarget = [&](const core::Vec3& x) -> core::Vec3 {
+    const core::Vec3 c4 = maps.At(0)({x[0] + j0_x2[0], x[1] + j0_x2[1], x[2] + j0_x2[2]});
+    return {static_cast<float>(c4[0] - own4[0]), static_cast<float>(c4[1] - own4[1]),
+            static_cast<float>(c4[2] - own4[2])};
+  };
+
+  // Without chest_joint_x2: bone-0 colliders keep raw DOAX2 coords; bone-23 gets bust_org shift.
+  const auto blob_off = cloth::BuildCloth(suit, spec, geos, bind4, maps, nullptr, peak, nullptr);
+  const size_t c_rel = (C - mc) + 0x180;
+  CK(near_v3(rd_v3(blob_off, c_rel + 0 * 0x70 + 0x30), {0.0, 0.225, 0.0}));
+  CK(near_v3(rd_v3(blob_off, c_rel + 2 * 0x70 + 0x30), {0.010, 0.070, 0.010}));
+  CK(near_v3(rd_v3(blob_off, c_rel + 2 * 0x70 + 0x50),
+             {0.050 + bust_org[0], 0.005 + bust_org[1], 0.002 + bust_org[2]}));
+
+  // With chest_joint_x2: original bone-0 points retarget via maps.At(0), bone-23 still gets bust_org ONLY (no
+  // double-shift), and bone-2 stays untouched.
+  const auto blob_on = cloth::BuildCloth(suit, spec, geos, bind4, maps, nullptr, peak, &j0_x2);
+  CK(near_v3(rd_v3(blob_on, c_rel + 0 * 0x70 + 0x30), exp_retarget({0.0, 0.225, 0.0})));
+  CK(near_v3(rd_v3(blob_on, c_rel + 1 * 0x70 + 0x30), exp_retarget({0.0, 0.070, 0.015})));
+  CK(near_v3(rd_v3(blob_on, c_rel + 2 * 0x70 + 0x30), exp_retarget({0.010, 0.070, 0.010})));
+  CK(near_v3(rd_v3(blob_on, c_rel + 2 * 0x70 + 0x50),
+             {0.050 + bust_org[0], 0.005 + bust_org[1], 0.002 + bust_org[2]}));
+  CK(BeU32(blob_on, c_rel + 2 * 0x70 + 0x60) == 0u);  // bone 23 rewritten to 0 by MoveBustColliders
+  CK(near_v3(rd_v3(blob_on, c_rel + 3 * 0x70 + 0x30),
+             {0.040 + bust_org[0], 0.010 + bust_org[1], 0.020 + bust_org[2]}));
+  CK(BeU32(blob_on, c_rel + 3 * 0x70 + 0x04) == 0u);
+  CK(near_v3(rd_v3(blob_on, c_rel + 3 * 0x70 + 0x50), exp_retarget({0.020, -0.010, 0.022})));
+  CK(near_v3(rd_v3(blob_on, c_rel + 4 * 0x70 + 0x30), {0.0, -0.050, 0.0}));  // bone 2 untouched
+}
+
+void TestDoax2Kind2Sheets() {
+  Group("doax2_kind2_sheets");
+  auto f = MakeChainFixture();
+  // Add DOAX2/DOA4 thigh/knee joints + maps for virtual thigh kind-7 shape retargeting (bones 130/134).
+  f->body.joint.Set(14, {-0.08, 0.85, 0.0});
+  f->body.joint.Set(17, {-0.08, 0.45, 0.0});
+  f->body.joint.Set(33, {0.08, 0.85, 0.0});
+  f->body.joint.Set(36, {0.08, 0.45, 0.0});
+  f->maps.maps.Set(14, Seg({-0.08, 0.85, 0.0}, {-0.085, 0.88, 0.005}, 1, 0.95));
+  f->maps.maps.Set(33, Seg({0.08, 0.85, 0.0}, {0.085, 0.88, 0.005}, 1, 0.95));
+  f->chan2id.Set(0x9006, 3);
+  f->chan2id.Set(0x9007, 4);
+  f->chan2id.Set(0x900C, 5);
+  f->chan2id.Set(0x900D, 6);
+  f->bind4.Set(3, {-0.085, 0.88, 0.005});
+  f->bind4.Set(4, {-0.085, 0.50, 0.005});
+  f->bind4.Set(5, {0.085, 0.88, 0.005});
+  f->bind4.Set(6, {0.085, 0.50, 0.005});
+
+  // Add suit objects 7 (closed 4x2 pleated skirt, rigid on o2=hips) and 9 (open 3x2 collar flap on skinned o1 ->
+  // moved to rigid o0=chest by PrepSheets, bust cleared).
+  f->suit.geo.resize(10);
+  f->suit.geo[7].decls.push_back(StrideDecl(0x20));
+  f->suit.geo[9].decls.push_back(StrideDecl(0x20));
+
+  auto add_part = [&](int tag, int64_t src_obj, int64_t owner, std::vector<core::Vec3> pts, bool with_bust) {
+    f->parts.push_back(std::make_unique<core::Part>());
+    core::Part* p = f->parts.back().get();
+    p->index = tag;
+    p->has_model = true;
+    p->model = &f->suit;
+    p->obj_id = src_obj;
+    p->decl_index = 0;
+    p->owner = owner;
+    for (const auto& pt : pts) {
+      core::Weights w;
+      w.Put(owner, 1.0);
+      p->verts.push_back({pt, w});
+    }
+    if (with_bust) {
+      p->bust = std::make_pair(std::vector<core::Vec3>(pts.size(), {0.0, -0.01, 0.0}),
+                               std::vector<core::Vec3>(pts.size(), {0.0, 0.01, 0.0}));
+      p->h4 = std::vector<std::array<double, 4>>(pts.size(), {0.5, 0.5, 0.0, 0.0});
+    }
+    f->objects[static_cast<size_t>(owner)]->ps.push_back(p);
+    return p;
+  };
+
+  // Closed 4x2 skirt around bind4[2] = (0, 1.31, -0.002); 2 members per node (16 verts total).
+  const core::Vec3 H2 = f->bind4.At(2);
+  std::vector<core::Vec3> sk_pts;
+  const double xs[4] = {0.0, 0.12, 0.0, -0.12};
+  const double zs[4] = {0.10, 0.0, -0.10, 0.0};
+  for (int col = 0; col < 4; ++col) {
+    for (int row = 0; row < 2; ++row) {
+      const double y = 0.04 - 0.05 * row;
+      const double scale = 1.0 + 0.1 * row;
+      const core::Vec3 outer{H2[0] + xs[col] * scale, H2[1] + y, H2[2] + zs[col] * scale};
+      const core::Vec3 inner{outer[0] + 0.004, outer[1], outer[2] + 0.003};
+      if (col % 2 == 0) {
+        sk_pts.push_back(outer);
+        sk_pts.push_back(inner);
+      } else {
+        sk_pts.push_back(inner);
+        sk_pts.push_back(outer);
+      }
+    }
+  }
+  core::Part* p_skirt = add_part(10, 7, 2, sk_pts, false);
+
+  // Open 3x2 collar flap on skinned object 1 (bone 0 = chest, bind4[0] = (0, 0.94, 0.003)).
+  const core::Vec3 H0 = f->bind4.At(0);
+  std::vector<core::Vec3> fl_pts;
+  for (int col = 0; col < 3; ++col) {
+    for (int row = 0; row < 2; ++row) {
+      fl_pts.push_back({H0[0] + (-0.06 + 0.06 * col), H0[1] + (0.16 - 0.04 * row), H0[2] - 0.08});
+    }
+  }
+  core::Part* p_flap = add_part(11, 9, 1, fl_pts, true);
+
+  // Build two synthetic DOAX2 kind-2 sheets and append them into a DOAX2 tdpack .cat alongside the existing kind-1 chains.
+  sheet::Kind2Sheet s0;
+  s0.ring = 0;
+  s0.axis = 1;
+  s0.bone = 2;
+  s0.obj = 7;
+  s0.cols = 4;
+  s0.segs = 2;
+  s0.split = 255;
+  s0.flags = 0x80;
+  s0.lateral = {0.1, 0.1};
+  s0.segment = {0.05, 0.05, 0.05, 0.05};
+  s0.angle = {0, 16384, -32768, -16384};
+  s0.anchor = {{0, 0.09, 0.09}, {0.11, 0.09, 0}, {0, 0.09, -0.09}, {-0.11, 0.09, 0}};
+  for (int col = 0; col < 4; ++col) {
+    for (int row = 0; row < 2; ++row) {
+      if (col % 2 == 0)
+        s0.offsets.push_back({{0.0, 0.0, 0.0}, {0.004, 0.0, 0.003}});
+      else
+        s0.offsets.push_back({{0.004, 0.0, 0.003}, {0.0, 0.0, 0.0}});
+    }
+  }
+  for (uint32_t vi = 0; vi < 16; ++vi) s0.map_words.push_back(vi * 0x20u);
+  s0.shapes = {
+      {0, 2, {1.0, 0.0, 0.0, 0.05, 0.02, 0.12}},
+      {23, 4, {0.0, 0.01, 0.01, 0.13, 0.11, 0.09}},          // DOAX2-only bone 23: must be dropped!
+      {2, 4, {0.0, 0.01, 0.01, 0.14, 0.16, 0.10}},
+      {130, 7, {0.003, 0.017, 0.100, 0.120, 0.002, 0.350}},  // [lx, ly, r0, r1, z0, z1]
+      {134, 7, {-0.003, 0.017, 0.100, 0.120, 0.002, 0.350}},
+  };
+
+  sheet::Kind2Sheet s1;
+  s1.ring = 1;
+  s1.axis = 1;
+  s1.bone = 0;
+  s1.b3 = 1;
+  s1.obj = 9;
+  s1.cols = 3;
+  s1.segs = 2;
+  s1.split = 255;
+  s1.flags = 0;
+  s1.lateral = {0.06, 0.06};
+  s1.segment = {0.04, 0.04, 0.04};
+  s1.angle = {24000, -32768, -24000};
+  s1.anchor = {{-0.06, 0.20, -0.08}, {0.0, 0.20, -0.08}, {0.06, 0.20, -0.08}};
+  for (uint32_t vi = 0; vi < 6; ++vi) s1.map_words.push_back(vi * 0x20u);
+  s1.shapes = {{0, 2, {0.0, 0.01, 0.13, 0.10, -0.07, 0.07}}};
+
+  // Construct a DOAX2 tdpack .cat at +0x20 (base = 0x70) with 2 kind-1 chains (from kChainCatHex) + 2 kind-2 sheets.
+  // Keep kChainCatHex's existing directory shifted down cleanly by appending sheets into a fresh tdpack section.
+  std::vector<uint8_t> x2cat(0x70 + 0x20, 0);
+  x2cat[11] = 0x20;
+  std::memcpy(x2cat.data() + 0x20, "tdpack", 6);
+  const size_t base = 0x70;
+  auto put_u32_cat = [&](size_t o, uint32_t v) {
+    x2cat[o] = uint8_t(v >> 24);
+    x2cat[o + 1] = uint8_t(v >> 16);
+    x2cat[o + 2] = uint8_t(v >> 8);
+    x2cat[o + 3] = uint8_t(v);
+  };
+  auto pad16_cat = [&]() { x2cat.resize(x2cat.size() + (16 - x2cat.size() % 16) % 16, 0); };
+  pad16_cat();
+  const uint32_t off0 = static_cast<uint32_t>(x2cat.size() - base);
+  const auto b0 = sheet::EncodeSheet(s0, off0);
+  x2cat.insert(x2cat.end(), b0.begin(), b0.end());
+  pad16_cat();
+  const uint32_t off1 = static_cast<uint32_t>(x2cat.size() - base);
+  const auto b1 = sheet::EncodeSheet(s1, off1);
+  x2cat.insert(x2cat.end(), b1.begin(), b1.end());
+  pad16_cat();
+  x2cat[base + 0] = 2;
+  put_u32_cat(base + 4, off0);
+  x2cat[base + 8] = 2;
+  put_u32_cat(base + 12, off1);
+  x2cat[base + 16] = 0xFF;
+
+  // Test ReadDoax2Sheets + PrepSheets + BuildSection (combining chains from kChainCatHex + sheets from x2cat) + MergeHead.
+  const auto chain_plan = chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
+  CK(chain_plan.has_value() && chain_plan->size() == 2);
+
+  f->suit.cat = std::make_shared<const core::Bytes>(x2cat);
+  const auto sheet_plan = chains::PrepSheets(f->suit, f->objects, f->chan2id);
+  CK(sheet_plan.has_value() && sheet_plan->size() == 2);
+  CK(p_skirt->writable && p_skirt->owner == 2);
+  CK(p_flap->writable && p_flap->owner == 0 && !p_flap->bust.has_value() && !p_flap->h4.has_value());
+  CK(f->objects[0]->ps.back() == p_flap);
+  CK(p_flap->verts[0].w4.items().size() == 1 && p_flap->verts[0].w4.items()[0].first == 0 &&
+     p_flap->verts[0].w4.items()[0].second == 1.0);
+
+  // Set writable geos matching objects[0]->ps = {Q2, P, p_flap} and objects[2]->ps = {N, p_skirt}.
+  tpr::Decl d_skirt = StrideDecl(0x38);
+  d_skirt.head[8] = 1;
+  tpr::Decl d_flap = StrideDecl(0x34);
+  d_flap.head[8] = 1;
+  f->geos[0].decls.push_back(d_flap);
+  f->geos[2].decls.push_back(d_skirt);
+
+  const auto sec = chains::BuildSection(&*chain_plan, &*sheet_plan, f->objects, f->geos, f->bind4, f->chan2id,
+                                        f->body, f->maps, false);
+  // Directory must have 2 kind-1 + 2 kind-2 + 0xFF.
+  CK(sec[0] == 1 && sec[8] == 1 && sec[16] == 2 && sec[24] == 2 && sec[32] == 0xFF);
+
+  const auto d0 = sheet::DecodeSheetAt(sec, 0, 0);
+  const auto d1 = sheet::DecodeSheetAt(sec, 0, 1);
+  CK(d0.obj == 2 && d0.cols == 4 && d0.segs == 2 && d0.offsets.size() == 8);
+  CK(d0.shapes.size() == 4);  // bone 23 dropped!
+  for (const auto& sh : d0.shapes) CK(sh.bone != 23);
+  // Check kind-7 param order: r0, r1 at [2],[3] (~0.10, 0.12) and z0, z1 at [4],[5] (~0.0019, 0.3325).
+  CK(d0.shapes[2].bone == 130 && d0.shapes[2].kind == 7);
+  CKF(std::fabs(d0.shapes[2].params[2] - 0.100) < 1e-4 && std::fabs(d0.shapes[2].params[3] - 0.120) < 1e-4,
+      "kind-7 radii wrong: r0=%.4f r1=%.4f", d0.shapes[2].params[2], d0.shapes[2].params[3]);
+  CKF(std::fabs(d0.shapes[2].params[4] - 0.0019) < 1e-3 && std::fabs(d0.shapes[2].params[5] - 0.3325) < 1e-3,
+      "kind-7 z-span wrong: z0=%.4f z1=%.4f", d0.shapes[2].params[4], d0.shapes[2].params[5]);
+  // Verify map_words remapped to decl kk=1, stride 0x38.
+  CK(d0.map_words.size() == 16 && d0.map_words[0] == (1u << 24) && d0.map_words[3] == ((1u << 24) | (3u * 0x38u)));
+  // Open-strip sheet[1]: lateral must be ~0.06 (NOT ~0.12 wrapped col2->col0!), decl kk=2, stride 0x34.
+  CK(d1.obj == 0 && d1.ring == 1 && d1.cols == 3 && d1.segs == 2);
+  CKF(std::fabs(d1.lateral[0] - 0.06) < 1e-4 && std::fabs(d1.segment[0] - 0.04) < 1e-4,
+      "open sheet derive wrong: lat=%.4f seg=%.4f", d1.lateral[0], d1.segment[0]);
+  CK(d1.map_words.size() == 6 && d1.map_words[2] == ((2u << 24) | (2u * 0x34u)));
+
+  // MergeHead with a Tina-style head section holding 5 directory slots (1 head + 4 free): must relocate BOTH kind-1
+  // and kind-2 pointers cleanly!
+  std::vector<uint8_t> head(8 * 6 + 16, 0);
+  head[0] = 1;
+  head[7] = 0x30;
+  head[8] = 0xFF;
+  std::vector<uint8_t> ref_cat(0x10 + 8 * 6, 0);
+  ref_cat[11] = 0x10;
+  for (int i = 0; i < 5; ++i) ref_cat[0x10 + 8 * i] = 1;
+  ref_cat[0x10 + 8 * 5] = 0xFF;
+  const auto merged = chains::MergeHead(head, sec, ref_cat);
+  CK(merged[0] == 1 && merged[8] == 1 && merged[16] == 1 && merged[24] == 2 && merged[32] == 2 && merged[40] == 0xFF);
+  const auto md0 = sheet::DecodeSheetAt(merged, 0, 0);
+  const auto md1 = sheet::DecodeSheetAt(merged, 0, 1);
+  CK(md0.obj == d0.obj && md0.map_words == d0.map_words && md0.shapes.size() == 4);
+  CK(md1.obj == d1.obj && md1.map_words == d1.map_words && md1.shapes.size() == 1);
+}
+
 }  // namespace
 
 // Runs this file's groups; adds their counts to *checks and *failures.
@@ -5334,6 +5731,8 @@ void RunFixesGroups(int* checks, int* failures) {
   TestChainRefusals();
   TestChainPortShapeType1Box();
   TestChainVertexAnchorRemap();
+  TestChestColliderRetarget();
+  TestDoax2Kind2Sheets();
   TestH2Box();
   TestH2Translation();
   TestH2Apply();
