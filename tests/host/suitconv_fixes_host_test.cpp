@@ -5098,6 +5098,209 @@ void TestChainPortShapeType1Box() {
   }
 }
 
+// Kind-1 chain vertex-anchor remapping (rec[2] = anchor_obj, rec[0x44] = 0x80000000 | (decl<<24) | byte_off).
+// Runtime sub_82338668 reads (x, y, z) from object rec[2], decl ((w44>>24)&0x7F), byte offset (w44&0xFFFFFF) into
+// the chain's pivot each frame. Unremapped DOAX2 rec[2] / rec[0x44] dereferences NULL on non-writable decls (crash on
+// Kasumi sailor uniform vks_sk_f and latent on all 5 sailor uniforms).
+void TestChainVertexAnchorRemap() {
+  Group("chain_vertex_anchor_remap");
+  auto make_anchor_fixture = [&](uint8_t src_anc_obj, uint32_t src_w44, bool anchor_skinned, bool anchor_writable_geo,
+                                 bool frame_mismatch) {
+    auto f = MakeChainFixture();
+    // Add rigid object 3 as bone 0's DOA4 chest (different from DOAX2 anc_obj=2) and bind4[3].
+    f->chan2id.Set(0x9000, 3);
+    f->bind4.Set(3, {0.0, 0.94, 0.003});
+    f->suit.geo[2].decls.push_back(StrideDecl(0x20));
+
+    auto mk_part = [&](int tag) {
+      f->parts.push_back(std::make_unique<core::Part>());
+      f->parts.back()->index = tag;
+      return f->parts.back().get();
+    };
+    core::Part* dummy = mk_part(10);
+    dummy->owner = 3;
+    core::Part* anc = mk_part(11);
+    anc->has_model = true;
+    anc->model = &f->suit;
+    anc->obj_id = 2;
+    anc->decl_index = 0;
+    anc->owner = anchor_skinned ? 1 : (frame_mismatch ? 2 : 3);
+    for (int i = 0; i < 5; ++i) {
+      const core::Vec3 p{0.01 * i, 0.30 + 0.02 * i, 0.10 + 0.01 * i};
+      anc->srcv.push_back({p, {}});
+      anc->verts.push_back({{p[0] + 0.005, p[1] + 0.01, p[2] + 0.02}, {}});
+    }
+    anc->has_srcv = true;
+
+    if (anchor_skinned) {
+      f->objects[1]->ps.push_back(anc);
+      f->objects.push_back(core::Object{{dummy}, {}});
+    } else if (frame_mismatch) {
+      f->objects[2]->ps.push_back(anc);
+      f->objects.push_back(core::Object{{dummy}, {}});
+    } else {
+      f->objects.push_back(core::Object{{dummy, anc}, {}});
+    }
+
+    f->geos.resize(4);
+    tpr::Decl anc_decl = StrideDecl(0x38);  // expanded DOA4 stride != DOAX2 0x20
+    anc_decl.head[8] = anchor_writable_geo ? 1u : 0u;
+    if (anchor_skinned) {
+      f->geos[1].decls.push_back(anc_decl);
+      f->geos[3].decls = {StrideDecl(0x14), StrideDecl(0x18)};
+    } else if (frame_mismatch) {
+      f->geos[2].decls.push_back(anc_decl);
+      f->geos[3].decls = {StrideDecl(0x14), StrideDecl(0x18)};
+    } else {
+      // kk=0 dummy, kk=1 anc (stride 0x38), kk=2 chain part P (moved by Prep from o1 to o3)
+      f->geos[3].decls = {StrideDecl(0x14), anc_decl, StrideDecl(0x18)};
+    }
+
+    // Patch both kind-1 records in kChainCatHex (at base+0x20 = 0x90 and base+0x90 = 0x100):
+    // set rec[2] = src_anc_obj, rec[3] = 1, rec[0x14..0x1F] = 0, rec[0x44] = src_w44.
+    core::Bytes cat = *f->suit.cat;
+    auto put_u32 = [&](size_t o, uint32_t v) {
+      cat[o] = uint8_t(v >> 24);
+      cat[o + 1] = uint8_t(v >> 16);
+      cat[o + 2] = uint8_t(v >> 8);
+      cat[o + 3] = uint8_t(v);
+    };
+    for (size_t r : {size_t(0x70 + 0x20), size_t(0x70 + 0x90)}) {
+      cat[r + 2] = src_anc_obj;
+      cat[r + 3] = 1;
+      for (size_t k = 0; k < 3; ++k) put_u32(r + 0x14 + 4 * k, 0);
+      put_u32(r + 0x44, src_w44);
+    }
+    f->suit.cat = std::make_shared<const core::Bytes>(std::move(cat));
+    return std::pair{std::move(f), anc};
+  };
+
+  // Case 1: valid remap — DOAX2 obj 2, decl 0, vi=3 (off=0x60) -> DOA4 oid 3, kk=1, vi=3 (off=0xA8).
+  {
+    auto [f, anc] = make_anchor_fixture(2, 0x80000000u | (3u * 0x20u), false, true, false);
+    std::string what;
+    std::vector<uint8_t> sec;
+    std::optional<chains::Plan> plan;
+    try {
+      plan = chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
+      if (plan) sec = chains::Build(*plan, f->objects, f->geos, f->bind4, f->chan2id, f->body, f->maps, false);
+    } catch (const std::exception& e) {
+      what = e.what();
+    }
+    CKF(what.empty() && plan.has_value() && plan->size() == 2 && !sec.empty(),
+        "valid anchor remap failed: '%s'", what.c_str());
+    if (what.empty() && plan.has_value() && plan->size() == 2 && !sec.empty()) {
+      CKF(anc->writable, "Prep must mark anchor part writable");
+      const core::Vec3 want_anchor = anc->verts[3].pos;
+      const core::Vec3 got_anchor = (*plan)[0].p->chain_anchor;
+      CKF(got_anchor[0] == want_anchor[0] && got_anchor[1] == want_anchor[1] && got_anchor[2] == want_anchor[2],
+          "chain_anchor should equal anchor vertex pos");
+      const core::Vec3 b4 = f->bind4.At(3);
+      const uint32_t want_w44 = 0x80000000u | (1u << 24) | (3u * 0x38u);
+      for (size_t i = 0; i < 2; ++i) {
+        const size_t r = BeU32(sec, 8 * i + 4);
+        CKF(r + 0x68 <= sec.size(), "rec %zu out of bounds", i);
+        if (r + 0x68 <= sec.size()) {
+          CKF(sec[r + 2] == 3, "rec %zu: rec[2]=%u, want 3", i, unsigned(sec[r + 2]));
+          CKF(sec[r + 3] == 1, "rec %zu: rec[3]=%u, want 1", i, unsigned(sec[r + 3]));
+          const uint32_t got_w44 = BeU32(sec, r + 0x44);
+          CKF(got_w44 == want_w44, "rec %zu: rec[0x44]=0x%08x, want 0x%08x", i, got_w44, want_w44);
+          for (int k = 0; k < 3; ++k) {
+            const float got_p = std::bit_cast<float>(BeU32(sec, r + 0x14 + 4 * k));
+            const float want_p = static_cast<float>(want_anchor[k] - b4[k]);
+            CKF(got_p == want_p, "rec %zu piv[%d]=%.7f want %.7f", i, k, got_p, want_p);
+          }
+        }
+      }
+    }
+  }
+
+  // Case 2: missing anchor object -> throws.
+  {
+    auto [f, anc] = make_anchor_fixture(99, 0x80000060u, false, true, false);
+    bool threw = false;
+    std::string what;
+    try {
+      (void)chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
+    } catch (const std::exception& e) {
+      threw = true;
+      what = e.what();
+    }
+    CKF(threw && what.find("chain anchor") != std::string::npos, "missing anchor must throw (got '%s')", what.c_str());
+  }
+
+  // Case 3: anchor on skinned object -> throws.
+  {
+    auto [f, anc] = make_anchor_fixture(2, 0x80000060u, true, true, false);
+    bool threw = false;
+    std::string what;
+    try {
+      (void)chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
+    } catch (const std::exception& e) {
+      threw = true;
+      what = e.what();
+    }
+    CKF(threw && what.find("chain anchor") != std::string::npos, "skinned anchor must throw (got '%s')", what.c_str());
+  }
+
+  // Case 4: misaligned anchor offset -> throws.
+  {
+    auto [f, anc] = make_anchor_fixture(2, 0x80000004u, false, true, false);
+    bool threw = false;
+    std::string what;
+    try {
+      (void)chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
+    } catch (const std::exception& e) {
+      threw = true;
+      what = e.what();
+    }
+    CKF(threw && what.find("chain anchor") != std::string::npos, "misaligned anchor must throw (got '%s')", what.c_str());
+  }
+
+  // Case 5: out-of-range anchor vertex -> throws.
+  {
+    auto [f, anc] = make_anchor_fixture(2, 0x80000000u | (9u * 0x20u), false, true, false);
+    bool threw = false;
+    std::string what;
+    try {
+      (void)chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
+    } catch (const std::exception& e) {
+      threw = true;
+      what = e.what();
+    }
+    CKF(threw && what.find("chain anchor") != std::string::npos, "OOB anchor vertex must throw (got '%s')", what.c_str());
+  }
+
+  // Case 6: anchor object differs from chain frame -> throws.
+  {
+    auto [f, anc] = make_anchor_fixture(2, 0x80000060u, false, true, true);
+    bool threw = false;
+    std::string what;
+    try {
+      (void)chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
+    } catch (const std::exception& e) {
+      threw = true;
+      what = e.what();
+    }
+    CKF(threw && what.find("chain anchor") != std::string::npos, "frame-mismatched anchor must throw (got '%s')", what.c_str());
+  }
+
+  // Case 7: anchor decl not writable in geos -> Build throws.
+  {
+    auto [f, anc] = make_anchor_fixture(2, 0x80000060u, false, false, false);
+    bool threw = false;
+    std::string what;
+    try {
+      const auto plan = chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
+      if (plan) (void)chains::Build(*plan, f->objects, f->geos, f->bind4, f->chan2id, f->body, f->maps, false);
+    } catch (const std::exception& e) {
+      threw = true;
+      what = e.what();
+    }
+    CKF(threw && what.find("chain anchor") != std::string::npos, "non-writable anchor decl must throw (got '%s')", what.c_str());
+  }
+}
+
 }  // namespace
 
 // Runs this file's groups; adds their counts to *checks and *failures.
@@ -5130,6 +5333,7 @@ void RunFixesGroups(int* checks, int* failures) {
   TestChainSynth();
   TestChainRefusals();
   TestChainPortShapeType1Box();
+  TestChainVertexAnchorRemap();
   TestH2Box();
   TestH2Translation();
   TestH2Apply();

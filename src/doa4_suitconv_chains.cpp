@@ -455,6 +455,38 @@ std::optional<Plan> Prep(const c::Model& suit, std::vector<std::optional<c::Obje
   };
   Plan plan;
   for (Chain& ch : chains) {
+    // Vertex-anchored kind-1 chains (rec[0x44] bit 31 set, e.g. sailor-uniform neckerchiefs): runtime sub_82338668
+    // reads the live pivot vertex from object rec[2], decl ((w44 >> 24) & 0x7F), byte offset (w44 & 0xFFFFFF).
+    // Resolve the DOAX2 anchor part, verify it lands on a rigid object, mark it writable, and use its converted
+    // vertex position as the pivot anchor.
+    const uint32_t w44 = U32(ch.rec, 0x44);
+    if (w44 & 0x80000000u) {
+      const int64_t anc_obj = ch.rec.at(2);
+      const int64_t anc_decl = (w44 >> 24) & 0x7F;
+      const uint64_t anc_off = w44 & 0xFFFFFFu;
+      std::vector<std::pair<int64_t, c::Part*>> ahit;
+      for (size_t aoid = 0; aoid < objects.size(); ++aoid) {
+        if (!objects[aoid]) continue;
+        for (c::Part* ap : objects[aoid]->ps) {
+          if (ap->model == &suit && ap->obj_id == anc_obj && ap->decl_index == anc_decl)
+            ahit.emplace_back(static_cast<int64_t>(aoid), ap);
+        }
+      }
+      c::Assert(ahit.size() == 1, "('rule T1: chain anchor part not unique', " + std::to_string(ch.obj) + ", " +
+                                      std::to_string(anc_obj) + ", " + std::to_string(anc_decl) + ", " +
+                                      std::to_string(ahit.size()) + ")");
+      const auto [aoid, ap] = ahit[0];
+      c::Assert(aoid >= 0 && aoid < 256 && obj(aoid).pal.empty(),
+                "('rule T1: chain anchor object is not rigid', " + std::to_string(aoid) + ")");
+      const uint64_t anc_src_stride = SrcStride(*ap);
+      if (anc_src_stride == 0) c::Fail("ZeroDivisionError: integer modulo by zero");
+      c::Assert(anc_off % anc_src_stride == 0, "('rule T1: chain anchor not at a vertex start', '" + Hex(w44) + "')");
+      const uint64_t anc_vi = anc_off / anc_src_stride;
+      c::Assert(anc_vi < ap->verts.size(), "('rule T1: chain anchor vertex out of range', " + std::to_string(anc_vi) +
+                                               ", " + std::to_string(ap->verts.size()) + ")");
+      ap->writable = true;
+      ch.anchor = Chain::Anchor{aoid, anc_vi, ap};
+    }
     std::set<int64_t> ks;
     for (const auto& grp : ch.words) ks.insert((grp[0] >> 24) & 0x7F);
     std::vector<std::tuple<int64_t, int64_t, int64_t, c::Part*>> kmap;  // (k_src, oid, k, part), ascending k_src
@@ -501,11 +533,16 @@ std::optional<Plan> Prep(const c::Model& suit, std::vector<std::optional<c::Obje
         // _rigid_fit assert (:139-148) is dropped (X040-R18: SVD, report-free check of DOAX2's data, no byte)
         const Vec3 j = suit.joint.At(ch.obj), sh = p->attach->shift;
         const Vec3 js{j[0] + sh[0], j[1] + sh[1], j[2] + sh[2]};
-        const Vec3 bj = body.joint.At(DoaxBoneAt(ch.bone));
-        const Vec3 piv0{F32(ch.rec, 0x14) + bj[0], F32(ch.rec, 0x18) + bj[1], F32(ch.rec, 0x1C) + bj[2]};
-        // rule H2 (:135-138): a head piece follows the head part, not the torso map
-        const Vec3 anchor = p->head_T ? Vec3{piv0[0] + (*p->head_T)[0], piv0[1] + (*p->head_T)[1], piv0[2] + (*p->head_T)[2]}
-                                      : AnchorSum(p->attach->blend, maps, piv0);
+        Vec3 anchor{};
+        if (ch.anchor) {
+          anchor = ch.anchor->part->verts[ch.anchor->vi].pos;
+        } else {
+          const Vec3 bj = body.joint.At(DoaxBoneAt(ch.bone));
+          const Vec3 piv0{F32(ch.rec, 0x14) + bj[0], F32(ch.rec, 0x18) + bj[1], F32(ch.rec, 0x1C) + bj[2]};
+          // rule H2 (:135-138): a head piece follows the head part, not the torso map
+          anchor = p->head_T ? Vec3{piv0[0] + (*p->head_T)[0], piv0[1] + (*p->head_T)[1], piv0[2] + (*p->head_T)[2]}
+                             : AnchorSum(p->attach->blend, maps, piv0);
+        }
         c::Assert(p->srcv.size() == p->verts.size(), "chains: srcv and verts differ in length");
         for (size_t i = 0; i < p->verts.size(); ++i) {
           const Vec3& s = p->srcv[i].pos;
@@ -522,6 +559,10 @@ std::optional<Plan> Prep(const c::Model& suit, std::vector<std::optional<c::Obje
     const auto [k_src0, oid, k, p] = kmap.at(0);
     for (const auto& [ks_, o_, kk, pp] : kmap) ch.kmap.push_back({ks_, {kk, pp}});
     ch.frame = chan2id.Contains(0x9000 + ch.bone) ? chan2id.At(0x9000 + ch.bone) : chan2id.At(0x9101);
+    if (ch.anchor) {
+      c::Assert(ch.anchor->oid == ch.frame, "('rule T1: chain anchor object differs from chain frame', " +
+                                                std::to_string(ch.anchor->oid) + ", " + std::to_string(ch.frame) + ")");
+    }
     ch.head_ok = !obj(oid).pal.empty();
     plan.push_back(PlanEntry{std::move(ch), oid, k, p});
   }
@@ -581,6 +622,7 @@ std::vector<uint8_t> Build(const Plan& plan, const std::vector<std::optional<c::
     Vec3 piv;
     std::vector<std::vector<uint64_t>> words;
     size_t key;
+    std::optional<std::pair<uint8_t, uint32_t>> anchor_out;
   };
   std::vector<Key> keys;
   std::vector<size_t> key_first;  // the first record of each key (its shape list is ported)
@@ -601,9 +643,31 @@ std::vector<uint8_t> Build(const Plan& plan, const std::vector<std::optional<c::
     }
     Translation(*e.p);
     for (const auto& kv : ch.kmap) Translation(*kv.second.second);
-    const Vec3 piv_m = e.p->chain_anchor, b4 = bind4.At(hips_oid);
+    std::optional<std::pair<uint8_t, uint32_t>> anchor_out;
+    if (ch.anchor) {
+      const int64_t aoid = ch.anchor->oid;
+      c::Assert(aoid >= 0 && aoid < 256 && static_cast<size_t>(aoid) < objects.size() && objects[aoid] &&
+                    objects[aoid]->pal.empty(),
+                "('rule T1: chain anchor object is not rigid', " + std::to_string(aoid) + ")");
+      const auto& aps = objects[aoid]->ps;
+      const auto ait = std::find(aps.begin(), aps.end(), ch.anchor->part);
+      c::Assert(ait != aps.end(), "('rule T1: chain anchor part missing from object', " + std::to_string(aoid) + ")");
+      const int64_t akk = ait - aps.begin();
+      c::Assert(akk >= 0 && akk < 128, "('rule T1: chain anchor decl out of range', " + std::to_string(akk) + ")");
+      const tpr::Decl& adecl = DeclAt(geos, aoid, akk);
+      c::Assert(adecl.head[8] == 1, "('rule T1: chain anchor decl is not writable', " + std::to_string(aoid) + ", " +
+                                        std::to_string(akk) + ")");
+      const uint64_t astride = adecl.Stride();
+      const uint64_t aoff = ch.anchor->vi * astride;
+      c::Assert(aoff <= 0xFFFFFFu && (aoff & 3u) == 0,
+                "('rule T1: chain anchor byte offset invalid', " + std::to_string(aoff) + ")");
+      anchor_out = {static_cast<uint8_t>(aoid),
+                    static_cast<uint32_t>(0x80000000u | (static_cast<uint64_t>(akk) << 24) | aoff)};
+    }
+    const Vec3 piv_m = ch.anchor ? ch.anchor->part->verts[ch.anchor->vi].pos : e.p->chain_anchor;
+    const Vec3 b4 = bind4.At(hips_oid);
     const Vec3 piv{piv_m[0] - b4[0], piv_m[1] - b4[1], piv_m[2] - b4[2]};
-    Rec rec{&e, piv, {}, 0};
+    Rec rec{&e, piv, {}, 0, anchor_out};
     for (const auto& grp : ch.words) {
       std::vector<uint64_t> nw;
       for (uint32_t w : grp) {
@@ -673,6 +737,10 @@ std::vector<uint8_t> Build(const Plan& plan, const std::vector<std::optional<c::
     Pad16(sec);
     std::vector<uint8_t> rec = ch.rec;
     WriteRecordHeader(rec, r.piv, rest_pull);
+    if (r.anchor_out) {
+      rec[2] = r.anchor_out->first;
+      PutU32(rec, 0x44, r.anchor_out->second);
+    }
     const size_t ptr[7] = {list_at[r.key], b_at, c_at, d_at, e_at, 0, 0};
     for (int q = 0; q < 7; ++q) PutU32(rec, 0x48 + 4 * q, ptr[q]);
     std::copy(rec.begin(), rec.end(), sec.begin() + rec_at[i]);

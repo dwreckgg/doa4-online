@@ -83,6 +83,14 @@ struct Chain {
   std::vector<std::pair<int64_t, std::pair<int64_t, core::Part*>>> kmap;
   int64_t frame = 0;
   bool head_ok = false;
+  // Vertex-anchored kind-1 chain (rec[0x44] bit 31 set): runtime sub_82338668 copies (x, y, z) from object rec[2],
+  // decl ((w44 >> 24) & 0x7F), byte offset (w44 & 0xFFFFFF) into the chain's pivot each frame.
+  struct Anchor {
+    int64_t oid = -1;
+    uint64_t vi = 0;
+    const core::Part* part = nullptr;
+  };
+  std::optional<Anchor> anchor;
 };
 struct PlanEntry {
   Chain c;
