@@ -39,6 +39,7 @@ src/doa4_texture_guard_hooks.cpp
     src/doa4_alpha_colours_hooks.cpp
     src/doa4_teleport_light_hooks.cpp
     src/doa4_kyoto_reflection_hooks.cpp
+    src/doa4_stage11_headlight_hooks.cpp
     src/doa4_debug_hooks.cpp
     src/doa4_diag_overlay.cpp
     src/doa4_hitboxes.cpp

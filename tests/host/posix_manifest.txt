@@ -136,6 +136,7 @@ rpo_promos | tests/host/rpo_promos_host_test.cpp src/retail/rpo_promos.cpp | -D_
 rpo_ready | tests/host/rpo_ready_host_test.cpp src/retail/rpo_ready.cpp | -D_GLIBCXX_ASSERTIONS
 select_window | tests/host/select_window_host_test.cpp src/doa4_select_window.cpp src/doa4_suits_labels.cpp src/doa4_afs_overlay.cpp | -D_GLIBCXX_ASSERTIONS
 setup_flow | tests/host/setup_flow_host_test.cpp src/doa4_setup_flow.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp |
+stage11_headlight | tests/host/stage11_headlight_host_test.cpp |
 stage_tiers | tests/host/stage_tiers_host_test.cpp src/doa4_stage_tiers.cpp | -D_GLIBCXX_ASSERTIONS
 suitconv_fixes_posix | tests/host/suitconv_fixes_posix_test.cpp src/doa4_suitconv_num.cpp src/doa4_suitconv_sort.cpp src/doa4_suitconv_tpr.cpp src/doa4_suitconv_recipe.cpp src/doa4_suitconv_inputs.cpp src/doa4_suitconv_core.cpp src/doa4_suitconv_trace.cpp src/doa4_suitconv_catx.cpp src/doa4_suitconv_bust.cpp src/doa4_suitconv_waist.cpp src/doa4_suitconv_hands.cpp src/doa4_suitconv_cloth.cpp src/doa4_suitconv_gencloth.cpp src/doa4_suitconv_wrist.cpp src/doa4_suitconv_neck.cpp src/doa4_suitconv_chains.cpp src/doa4_suitconv_hair.cpp src/doa4_suitconv.cpp src/doa4_afs_overlay.cpp src/doa4_xdvdfs.cpp src/doa4_gamefiles.cpp | -march=x86-64-v2 -mno-fma -ffp-contract=off -fno-fast-math -fno-math-errno
 suits_bust | tests/host/suits_bust_test.cpp | -I src
