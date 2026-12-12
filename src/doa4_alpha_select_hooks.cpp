@@ -62,6 +62,7 @@
 #include "doa4_alpha_colours.h"
 #include "doa4_alpha_select.h"
 #include "doa4_guest.h"
+#include "doa4_lobby_tv.h"
 #include "doa4_tweaks.h"
 #include "net/np_session.h"
 #include "rollback/rb_announce.h"
@@ -81,6 +82,22 @@ REX_EXTERN(__imp__sub_82758738);  // (device, rectangle): the scissor rectangle
 REX_EXTERN(__imp__sub_82758800);  // (device, viewport): the viewport
 REX_EXTERN(__imp__sub_82378918);  // the aura pass
 REX_EXTERN(__imp__sub_82733A90);  // the effect draw
+#if !defined(DOA4_ROLLBACK)
+// Single-frame 60 fps lobby TV pass helpers (called by REX_HOOK_RAW(sub_824F4E90)).
+// Using the public sub_* names ensures any hook (notably np_det_workers's sub_82566920
+// stage-wait) still runs as in retail codegen.
+REX_EXTERN(sub_824F53A0);  // scene_TransitionSetupViewport
+REX_EXTERN(sub_824F54F0);  // gfx_ClearViaQuadWithColorVector
+REX_EXTERN(sub_82566B80);  // stage_CallObjectVfunc18
+REX_EXTERN(sub_824F5320);  // scene_TransitionCommitFrame
+REX_EXTERN(sub_82566920);  // stage_StepObjectAndQueueRender (hooked for stage-wait)
+REX_EXTERN(sub_82354EB8);  // gfx_DrawFighterModelsAllPassIndices
+REX_EXTERN(sub_82354F30);  // fx_RunEffectManagerAndResetFrameCounters
+REX_EXTERN(sub_824F10D8);  // gfx_FlushQueuedDrawListArrays
+REX_EXTERN(sub_824F5230);  // scene_TransitionCaptureFrame
+REX_EXTERN(sub_824B2EE0);  // gfx_RenderSplitScreenViewPasses
+REX_EXTERN(sub_824F0F00);  // gfx_BeginFrameTilingAndClearDrawLists
+#endif
 }
 
 namespace {
@@ -404,6 +421,62 @@ REX_HOOK_RAW(sub_824F4E90) {
       g_screen_h.store(screen->h, std::memory_order_relaxed);
     }
   }
+#if !defined(DOA4_ROLLBACK)
+  // Fix retail's broken single-frame TV pass (case 1 of sub_824F4E90, enabled by sub_823EAE20's
+  // 60 fps lobby TV hook). See doa4_lobby_tv.h for why retail's case 1 double-calls BeginTiling.
+  const uint32_t obj = ctx.r3.u32;
+  if (obj != 0u) {
+    namespace tv = doa4::lobby_tv;
+    const uint32_t state = Get32(base, obj + tv::kStateOffset);
+    const uint32_t phase = Get32(base, obj + tv::kPhaseOffset);
+    const uint32_t tex0 = Get32(base, obj + tv::kTex0Offset);
+    const uint32_t tex1 = Get32(base, obj + tv::kTex1Offset);
+    if (tv::ShouldRunFixedSingleFramePass(state, phase, tex0, tex1)) {
+      const uint64_t saved_lr = ctx.lr;
+      struct GuestCallbacks {
+        PPCContext& ctx;
+        uint8_t* base;
+        uint32_t obj;
+        void setup_viewport() {
+          ctx.r3.u64 = obj;
+          sub_824F53A0(ctx, base);
+        }
+        void clear_target() {
+          ctx.r3.u64 = obj;
+          sub_824F54F0(ctx, base);
+        }
+        void stage_vfunc18() { sub_82566B80(ctx, base); }
+        void commit_frame() {
+          ctx.r3.u64 = obj;
+          sub_824F5320(ctx, base);
+        }
+        void stage_update() {
+          ctx.lr = tv::kStageUpdateReturnAddr;
+          sub_82566920(ctx, base);
+        }
+        void draw_fighters() { sub_82354EB8(ctx, base); }
+        void run_effects() { sub_82354F30(ctx, base); }
+        void flush_draw_lists() { sub_824F10D8(ctx, base); }
+        void capture_frame() {
+          ctx.r3.u64 = obj;
+          sub_824F5230(ctx, base);
+        }
+        void render_split_banner() { sub_824B2EE0(ctx, base); }
+        void begin_frame_tiling() { sub_824F0F00(ctx, base); }
+        void schedule_idle_skip(int32_t idle_skip) {
+          rex::memory::store_and_swap<uint32_t>(base + obj + tv::kCountdownOffset,
+                                                static_cast<uint32_t>(idle_skip));
+          rex::memory::store_and_swap<uint32_t>(base + obj + tv::kPhaseOffset, 0u);
+        }
+      } cb{ctx, base, obj};
+      const int32_t idle_skip = static_cast<int32_t>(Get32(base, obj + tv::kIdleSkipOffset));
+      tv::RunSingleFrameTvPass(cb, idle_skip);
+      ctx.lr = saved_lr;
+      ctx.r3.u64 = 1u;
+      return;
+    }
+  }
+#endif
   __imp__sub_824F4E90(ctx, base);
 }
 

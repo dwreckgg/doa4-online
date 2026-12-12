@@ -77,6 +77,7 @@ lagtrace | tests/host/lagtrace_host_test.cpp src/doa4_lagtrace.cpp |
 launcher | tests/host/launcher_host_test.cpp | -D_GLIBCXX_ASSERTIONS
 library | tests/host/library_host_test.cpp src/doa4_library.cpp src/doa4_suits.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp |
 library_layout | tests/host/library_layout_host_test.cpp src/doa4_library_layout.cpp src/doa4_library.cpp src/doa4_suits.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp |
+lobby_tv | tests/host/lobby_tv_host_test.cpp |
 move_guard | tests/host/move_guard_host_test.cpp |
 music_mute | tests/host/music_mute_host_test.cpp |
 np_core | tests/host/np_core_host_test.cpp src/net/np_core.cpp |

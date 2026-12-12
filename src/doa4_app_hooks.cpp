@@ -20,6 +20,7 @@
 #include <rex/ppc/hook.h>
 
 #include "doa4_intro_skip.h"
+#include "doa4_lobby_tv.h"
 #include "doa4_online_item_block.h"
 #include "doa4_sdk.h"
 #include "doa4_thread_init.h"
@@ -1405,22 +1406,22 @@ REX_HOOK_RAW(sub_82797768) {
 //
 // The retail spectator stream (0x833F9F14) already runs at 60 fps, but retail
 // time-slices the local offscreen fight-to-TV capture across 2+ frames
-// (0x82E7621C = 3, plus optional idle skip 0x82E76240). Switching to DOA4's
-// built-in single-frame capture phase (0x82E7621C = 1, 0x82E76240 = 0) renders
-// the lobby TV at a full 60 fps. Purely local/visual; zero online desync risk.
+// (0x82E7621C = 3, plus optional idle skip 0x82E76240). Switching to single-frame
+// phase 1 (0x82E7621C = 1, 0x82E76240 = 0) works together with the corrected
+// case-1 runner in REX_HOOK_RAW(sub_824F4E90) (doa4_alpha_select_hooks.cpp +
+// doa4_lobby_tv.h), which avoids retail case 1's broken double-BeginTiling bug.
+// Purely local/visual; zero online desync risk.
 // ===========================================================================
 REX_HOOK_RAW(sub_823EAE20) {
   __imp__sub_823EAE20(ctx, base);
 #if !defined(DOA4_ROLLBACK)
-  constexpr uint32_t kSpectatorModeAddr = 0x830318FBu;
-  constexpr uint32_t kTvStateAddr = 0x82E76218u;
-  constexpr uint32_t kTvPhaseAddr = 0x82E7621Cu;
-  constexpr uint32_t kTvIdleSkipAddr = 0x82E76240u;
-  if (base[kSpectatorModeAddr] == 2u &&
-      rex::memory::load_and_swap<uint32_t>(base + kTvStateAddr) == 2u &&
-      rex::memory::load_and_swap<uint32_t>(base + kTvPhaseAddr) == 3u) {
-    rex::memory::store_and_swap<uint32_t>(base + kTvPhaseAddr, 1u);
-    rex::memory::store_and_swap<uint32_t>(base + kTvIdleSkipAddr, 0u);
+  namespace tv = doa4::lobby_tv;
+  const uint8_t spectator_mode = base[tv::kSpectatorModeAddr];
+  const uint32_t state = rex::memory::load_and_swap<uint32_t>(base + tv::kTvStateAddr);
+  const uint32_t phase = rex::memory::load_and_swap<uint32_t>(base + tv::kTvPhaseAddr);
+  if (tv::ShouldEnableSingleFrameMode(spectator_mode, state, phase)) {
+    rex::memory::store_and_swap<uint32_t>(base + tv::kTvPhaseAddr, 1u);
+    rex::memory::store_and_swap<uint32_t>(base + tv::kTvIdleSkipAddr, 0u);
   }
 #endif
 }
