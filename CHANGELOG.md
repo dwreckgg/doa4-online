@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.30 (2026-12-11)
+
+### Fixed
+- **60 fps Avatar Lobby TVs black screen / DOA2U freeze:** Replaced retail's unused double-`BeginTiling` TV path with a single-frame TV pass (`sub_824F4E90` hook) that commits and captures the lobby TV in one frame before starting the lobby tile pass, restoring 60 fps Avatar Lobby TV video without discarding draw commands or hanging when a DOA2U fight starts.
+- **Gambler's Paradise (Vegas Casino) car bobbing corruption in Tag mode:** Guarded `sub_825BF2A0`'s 2-slot car headlight record array (`0x82BDFAB0`) for Tag fighter slots 2-3 by redirecting them onto a shadow scratch buffer so they no longer overwrite the adjacent 50-float car vertical bobbing curve (`0x82BDFB18`) when playing Stage 0x11 in Tag mode.
+- **Character Select portrait eye-level alignment (DOA2U & DOA3 costumes):**
+  - Fixed stale Tag-battle slots (`2`/`3`) clobbering the active player's portrait character/key in `neck_apply`, which caused Leon, Gen Fu, Ein, and Ryu to drop their DOA2U/DOA3 portrait raises after playing Tag mode.
+  - Added and recalibrated DOA2U/DOA3 select-box portrait raises across the roster: **Brad Wong** (DOA3), **Hayate** (DOA3), **Lei Fang** (neck-less DOA3 support), **Jann Lee** (DOA2U & DOA3 visual eye alignment), and **Bass** (`doa3/bas01` bare-eyed outlier).
+
 ## 0.4.29 (2026-12-11)
 
 ### Fixed
