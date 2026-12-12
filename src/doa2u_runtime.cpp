@@ -901,7 +901,7 @@ void neck_apply(PPCContext& ctx,uint8_t* base) {
     size_t filled=0;
     {
       std::scoped_lock neck_lock(neck_mutexes[0],neck_mutexes[1],neck_mutexes[2],neck_mutexes[3]);
-      struct Candidate { bool on=false; uint32_t player=0; std::optional<n::Row> row[2]; bool doa2u_portrait=false; bool doa3_portrait=false; };
+      struct Candidate { bool on=false; uint32_t player=0; uint8_t character=0xFF; int32_t key=-1; std::optional<n::Row> row[2]; bool doa2u_portrait=false; bool doa3_portrait=false; };
       std::array<Candidate,4> slots{};
       // DOA2U fix 5: every player's decision is stamped with this call's frame and cleared (no raise)
       const uint32_t frame=REX_LOAD_U32(kFrameCounter);
@@ -927,19 +927,50 @@ void neck_apply(PPCContext& ctx,uint8_t* base) {
           if(!portrait::IsDoa3Names(found->second->package->names))all_doa3=false;
           if(found->second->package->neck){row[k]=found->second->package->neck;any_neck=true;}
         }
-        // fix 5 (P7): d2u, the key NN from the package's names, the slot's character byte; before the any_neck skip
-        if(held) {
+        const bool active=neck_fill_slot(base,p)==s;
+        uint8_t slot_chr=0xFF;
+        int32_t slot_key=-1;
+        // fix 5 (P7): d2u, the key NN from the package's names, the slot's character byte; only the active slot
+        // filling player p writes portraits[p] so a stale/idle higher slot sharing p (e.g. slot 2/3 after Tag) never
+        // clobbers the live slot's character or key.
+        if(held && active) {
           Portrait& decision=portraits[p];
           decision.d2u=first?1:0;
-          decision.character=REX_LOAD_U8(n::kSlotCharacters+s*n::kSlotCharacterStride+n::kSlotCharacterByte);
+          slot_chr=REX_LOAD_U8(n::kSlotCharacters+s*n::kSlotCharacterStride+n::kSlotCharacterByte);
+          decision.character=slot_chr;
           decision.key=-1;
-          if(first){bool conflict=false;decision.key=portrait::KeyFromNames(first->names,&conflict);if(conflict)++pc.key_conflict;}
+          if(first){bool conflict=false;slot_key=portrait::KeyFromNames(first->names,&conflict);decision.key=slot_key;if(conflict)++pc.key_conflict;}
         }
-        if(!any_neck){if(first)++pc.skipped_unkeyed;continue;}  // retail, or a DOA2U costume without a neck role: not a call
+        if(!any_neck) {
+          if(first && active) {
+            // Allow neck-less DOA2U/DOA3 costumes that carry an explicit table row (e.g. DOA3 Lei Fang) to apply
+            // their select-box camera raise when all holders are registered and match the slot's live holders.
+            if(all_pass) {
+              const float r=all_doa2u
+                  ? portrait::RaiseFor(portrait_rows(),slot_chr,slot_key)
+                  : (all_doa3 ? portrait::RaiseFor(portrait_doa3_rows(),slot_chr,slot_key) : 0.0f);
+              if(r!=0.0f) {
+                bool holders_match=true;
+                for(uint32_t k=0;k<2;++k)holders_match=holders_match && REX_LOAD_U32(n::kSlotHolders[k]+s*4)==REX_LOAD_U32(owner+e::kOwnerHolders+k*4);
+                if(holders_match) {
+                  Portrait& decision=portraits[p];
+                  const bool in_box=portrait_in_box(base,p);
+                  decision.r=portrait::RaiseApplies(true,in_box,r)?r:0.0f;
+                  decision.decided=true;
+                  if(decision.r!=0.0f)++pc.raised;else ++pc.skipped_fight;
+                }
+                continue;
+              }
+            }
+            ++pc.skipped_unkeyed;
+          }
+          continue;  // retail, or a DOA2U/DOA3 costume without a neck role: not a neck call
+        }
         ++calls;
-        if(neck_fill_slot(base,p)!=s){++idle;continue;}  // the game fills p from another slot or not at all: no rejection
+        if(!active){++idle;continue;}  // the game fills p from another slot or not at all: no rejection
         if(!all_pass){++mix;++pc.skipped_unkeyed;rejections[rejected++]={"mix",p,s};continue;}
-        slots[s].on=true;slots[s].player=p;slots[s].row[0]=row[0];slots[s].row[1]=row[1];
+        slots[s].on=true;slots[s].player=p;slots[s].character=slot_chr;slots[s].key=slot_key;
+        slots[s].row[0]=row[0];slots[s].row[1]=row[1];
         slots[s].doa2u_portrait=first && all_doa2u;slots[s].doa3_portrait=first && all_doa3;
       }
       // (d) two or more candidate slots naming one player: none of them moves; counted once for that player (it can not
@@ -982,8 +1013,8 @@ void neck_apply(PPCContext& ctx,uint8_t* base) {
         {  // fix 5: the raise is keyed on this head move (design; user decision LK90); DOA2U and DOA3 use separate tables
           Portrait& decision=portraits[p];
           const float r=c.doa2u_portrait
-              ? portrait::RaiseFor(portrait_rows(),decision.character,decision.key)
-              : (c.doa3_portrait ? portrait::RaiseFor(portrait_doa3_rows(),decision.character,decision.key) : 0.0f);
+              ? portrait::RaiseFor(portrait_rows(),c.character,c.key)
+              : (c.doa3_portrait ? portrait::RaiseFor(portrait_doa3_rows(),c.character,c.key) : 0.0f);
           const bool in_box=portrait_in_box(base,p);
           decision.r=portrait::RaiseApplies(true,in_box,r)?r:0.0f;
           decision.decided=true;

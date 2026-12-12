@@ -21,7 +21,7 @@ constexpr float kMaxRaise = 0.20f; // |r| <= 0.20 m, compared in float
 constexpr std::array<Row, 8> kTable{{
     {0, -1, 0.00741f},  // zac: median of 8 DOA2U costumes at +28 (m_zac, eyes_m_zac.tsv); confirmed v_zac; sheets/look_zac.png
     // tin (1): no row (no neck role; P41)
-    {2, -1, 0.00149f},  // jan: median of 8 DOA2U costumes at +28 (m_jan, eyes_m_jan.tsv); confirmed v_jan; sheets/look_jan.png
+    {2, -1, 0.00431f},  // jan: bone-aligned 0.00149 + 3.5 px visual eye-mesh offset at 1240.4 px/m (DOA2U/DOA3 vs DOA4)
     {3, -1, 0.04809f},  // ein: median of 6 DOA2U costumes at +28 (m_ein, eyes_m_ein.tsv); confirmed v_ein; sheets/look_ein.png
     {4, -1, 0.00830f},  // ryu: median of 9 DOA2U costumes at +28 (m_ryu, eyes_m_ryu.tsv); confirmed v_ryu; sheets/look_ryu.png
     // kas (5): no row (no neck role; P41)
@@ -37,19 +37,23 @@ constexpr std::array<Row, 8> kTable{{
 }};
 // END kTable (table.py --cpp)
 
-// DOA3 select-box portrait raises: the 8 neck characters shared with DOA2U carry bit-identical
-// D2NECK1 rows (including Ein = +4.809 cm); Hayate (11) is DOA3-only (+2.410 cm, scaled by the
-// select-pose head-tilt factor from his +2.61 cm neck+eye Y delta).
-constexpr std::array<Row, 9> kDoa3Table{{
-    {0, -1, 0.00741f},   // zac
-    {2, -1, 0.00149f},   // jan
-    {3, -1, 0.04809f},   // ein (kte)
-    {4, -1, 0.00830f},   // ryu
-    {6, -1, 0.03600f},   // gen
-    {8, -1, 0.02272f},   // leo (bay)
-    {9, -1, 0.03711f},   // bas
-    {11, -1, 0.02410f},  // hyt (nin)
-    {24, -1, 0.04276f},  // bay (sam)
+// DOA3 select-box portrait raises: the 8 neck characters shared with DOA2U match kTable (with a per-key
+// row for doa3/bas01 whose head mesh sits 16 px lower than the other Bass costumes); Hayate (11) and
+// Brad Wong (19) are DOA3-only neck characters measured across all DOA3 costumes at identical +44f phase;
+// Lei Fang (12) is a neck-less DOA3 character whose DOA3 eye pivot sits 3.1 px above DOA4.
+constexpr std::array<Row, 12> kDoa3Table{{
+    {0, -1, 0.00741f},    // zac
+    {2, -1, 0.00431f},    // jan (matches DOA4 visual eye line across jan00..04)
+    {3, -1, 0.04809f},    // ein (kte)
+    {4, -1, 0.00830f},    // ryu
+    {6, -1, 0.03600f},    // gen
+    {8, -1, 0.02272f},    // leo (bay)
+    {9, 1, 0.05168f},     // bas01 (bare-eyed DOA3 head mesh sits 16 px lower than bas00/02..04 at 1097.9 px/m)
+    {9, -1, 0.03711f},    // bas
+    {11, -1, 0.02136f},   // hyt (nin: median of nin00..03 at +44f)
+    {12, -1, -0.00239f},  // lei (neck-less DOA3: median of lei00..06 at +44f)
+    {19, -1, 0.00493f},   // brad (sui: median of sui00..04 at +44f)
+    {24, -1, 0.04276f},   // bay (sam)
 }};
 
 bool ValidRaise(float r) { return std::isfinite(r) && !(std::fabs(r) > kMaxRaise); }

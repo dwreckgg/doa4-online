@@ -5759,6 +5759,99 @@ void TestDoa3VsDoa2uNeckPortraitContrast() {
   if (g_failures) DumpLog();
 }
 
+// Stale higher slot sharing player p (e.g. slot 3 left with owner.player == 1 after a Tag match) must never overwrite
+// the active slot's portraits[p].character/key or suppress/corrupt the active slot's portrait camera raise.
+void CasePortraitStaleOwnerDoesNotClobber() {
+  const float r_leon = portrait::RaiseFor(portrait::kRows, 8, 0);
+  const float r_zack = portrait::RaiseFor(portrait::kRows, 0, 0);
+  CHECK(r_leon != 0.0f && r_zack != 0.0f && r_leon != r_zack);
+  Scratch s("portrait_stale_owner");
+  InstallNeck({NeckEntry(s, "doa2u/leo00 leo00-pv.tpr", BuildResource(), &kRowA)});
+  Bind(kModel);
+  const NeckFx fx = NeckGuest(1, 1, 1, 8);
+  // Stale slot 3 left behind with player byte 1, non-null retail holder, and a non-neck character (Kasumi = 5).
+  SetNeckSlot(3, 2, 5);
+  Put32(kModel2, kResource);  // unregistered retail model
+  NeckOwner(3, 1, kNeckHolder3, kModel2);
+  // Active slot 1 is shown for player 1 (Leon = 8).
+  NeckOwner(1, 1, kHolder, kModel);
+  CheckNeckFixture(fx, kRowA.v);
+  CheckShown(1, 1);
+  FillCameras();
+  BoxPanel(0, 1, false);
+  BoxPanel(1, 2, true);
+  BoxGate(1);
+  SetFrame(100);
+  const Bytes before = Cameras(), want = Lowered(before, 2, r_leon);
+  CHECK(want != before);
+  g_box = {};
+  g_box.loop_end = true;
+  PortraitFrames(300, true);
+  CHECK(g_box.calls == 300);
+  CHECK(AllInside(want));
+  CHECK(Cameras() == before);
+  // Now put another neck character (Zack = 0) in stale slot 3: player 1 must still receive Leon's raise, not Zack's.
+  SetNeckSlot(3, 2, 0);
+  g_box = {};
+  g_box.loop_end = true;
+  PortraitFrames(300, true);
+  CHECK(g_box.calls == 300);
+  CHECK(AllInside(want));
+  CHECK(Cameras() == before);
+  CheckNeckProgress({.corrections = 600});
+  CheckPortraitProgress({.raised = 600});
+  if (g_failures) DumpLog();
+}
+
+// Neck-less DOA3 package with an explicit kDoa3Rows entry (Lei Fang = char 12) raises in the select box and is untouched
+// outside the box, while a DOA2U Lei Fang package (no row in kRows) stays unraised (skipped_unkeyed).
+void CasePortraitNecklessDoa3Raise() {
+  const float r_lei_doa3 = portrait::RaiseFor(portrait::kDoa3Rows, 12, 0);
+  const float r_lei_doa2u = portrait::RaiseFor(portrait::kRows, 12, 0);
+  CHECK(r_lei_doa3 != 0.0f && r_lei_doa2u == 0.0f);
+  Scratch s("portrait_neckless_doa3");
+  InstallNeck({NeckEntry(s, "doa3/lei00 lei00-pv.tpr", BuildResource(), nullptr),
+               NeckEntry(s, "doa2u/lei00 lei00-ed.tpr", BuildResource2(), nullptr)});
+  BindTo(kModel, kResource);
+  BindTo(kModelB, kResource2);
+  NeckGuest(0, 0, 0, 12);
+  NeckGuest(1, 1, 1, 12);
+  NeckOwner(0, 0, kHolder, kModel);
+  NeckOwner(1, 1, kHolder2, kModelB);
+  FillCameras();
+  BoxPanel(0, 1, true);
+  BoxPanel(1, 2, true);
+  BoxGate(1);
+  SetFrame(100);
+  const Bytes before = Cameras(), want = Lowered(before, 1, r_lei_doa3);
+  CHECK(want != before);
+  g_box = {};
+  g_box.loop_end = true;
+  PortraitFrames(10, true);
+  CHECK(g_box.calls == 10);
+  CHECK(AllInside(want));
+  CHECK(Cameras() == before);
+  // Outside the box: camera untouched.
+  BoxGate(0);
+  g_box = {};
+  g_box.loop_end = true;
+  PortraitFrames(10, true);
+  CHECK(g_box.calls == 10);
+  CHECK(AllInside(before));
+  CHECK(Cameras() == before);
+  // Mixed retail part 1 on slot 0: must not raise even in the box.
+  BoxGate(1);
+  Put32(kModel2, kResource);  // unregistered retail part 1
+  NeckOwner(0, 0, kHolder, kModel, kNeckHolder3, kModel2);
+  g_box = {};
+  g_box.loop_end = true;
+  PortraitFrames(10, true);
+  CHECK(g_box.calls == 10);
+  CHECK(AllInside(before));
+  CHECK(Cameras() == before);
+  if (g_failures) DumpLog();
+}
+
 void CaseModelInitSanitizesDoa2uEyeMorphsOnly() {
   // End-to-end check through the sub_823550C8 wrapper: a registered DOA2U/DOA3 head model whose APA[1] maps
   // req 101 to a closed-eye pose has req 101 rewritten to pose 0, while blink (1), wink (2), open (102), and an
@@ -6010,6 +6103,8 @@ const Case kCases[] = {
     {"runtime_cap_1024_refuses_1025th", TestRuntimeCap1024Refuses1025th},
     {"doa3_neck_package_moves_head_zero_portrait", TestDoa3NeckPackageMovesHeadWithZeroPortraitRaise},
     {"doa3_vs_doa2u_neck_portrait_contrast", TestDoa3VsDoa2uNeckPortraitContrast},
+    {"portrait_stale_owner_does_not_clobber", CasePortraitStaleOwnerDoesNotClobber},
+    {"portrait_neckless_doa3_raise", CasePortraitNecklessDoa3Raise},
     {"model_init_sanitizes_doa2u_eye_morphs_only", CaseModelInitSanitizesDoa2uEyeMorphsOnly},
 };
 
