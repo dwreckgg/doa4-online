@@ -263,7 +263,7 @@ set(DOA4_RELEASE_REPO "dwreckgg/doa4-online" CACHE STRING "GitHub repository of 
 set(DOA4_RELEASE_CHANNEL "alpha" CACHE STRING "Release channel (the tag prefix)")
 set(DOA4_RELEASE_PORT_COMMIT "" CACHE STRING "Port git commit SHA for official CI release cross-play build ID")
 set(DOA4_RELEASE_SDK_COMMIT "" CACHE STRING "SDK git commit SHA for official CI release cross-play build ID")
-set(DOA4_NETPLAY_VERSION "0.4.28" CACHE STRING "major.minor.patch of the next release, set by hand")
+set(DOA4_NETPLAY_VERSION "0.4.29" CACHE STRING "major.minor.patch of the next release, set by hand")
 foreach(_doa4_t dead_or_alive_4 dead_or_alive_4_common)
     target_compile_definitions(${_doa4_t} PRIVATE DOA4_RELEASE_TAG="${DOA4_RELEASE_TAG}"
         DOA4_RELEASE_REPO="${DOA4_RELEASE_REPO}" DOA4_RELEASE_CHANNEL="${DOA4_RELEASE_CHANNEL}"

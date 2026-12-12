@@ -45,7 +45,7 @@ def editor_sources(table):
     """Return recipe stems needing editor-route conversion, excluding DOA3 `PIVOT_CHARACTERS`."""
     all_srcs = _doa2u_split.editor_sources(table)
     recipes = table.get("recipes", {})
-    return sorted(s for s in all_srcs if recipes.get(s, {}).get("character") not in PIVOT_CHARACTERS)
+    return {s for s in all_srcs if recipes.get(s, {}).get("character") not in PIVOT_CHARACTERS}
 
 
 def _load_json(path):

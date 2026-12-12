@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.29 (2026-12-11)
+
+### Fixed
+- **DOA3 Costume Importer crash (`TypeError: unsupported operand type(s) for -: 'list' and 'set'`):** Fixed `doa3_importer/split.py`'s `editor_sources()` returning a `list` instead of a `set`, restoring full 91-costume DOA3 (Japan) imports out of the box, and rebuilt the shared DOA2U/DOA3 importer bundle (`doa2u_importer_pin.txt`).
+- **Windows Control Flow Guard (CFG) fast-fail diagnostic (issue #57):** Fail fast with a clear instructions message in both the in-game import runner and the DOA2U/DOA3 importers when Windows CFG is enabled for the bundled `python.exe` (which otherwise crashes Unicorn with `0xC0000409`).
+
 ## 0.4.28 (2026-12-11)
 
 ### Added

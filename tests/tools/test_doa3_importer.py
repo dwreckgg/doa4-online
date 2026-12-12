@@ -135,21 +135,23 @@ class TestDoa3Recipes(unittest.TestCase):
         self.assertEqual(left_assets, {"bni00", "bni01", "chi00", "kor00", "kor01", "kor03", "kor06"})
 
         # Verify static data JSON files
+        from tools.doa3_importer import split
         with open(os.path.join(DATA_DIR, "head_sets.json"), encoding="utf-8") as f:
             hs = json.load(f)
         self.assertEqual(hs["format"], 2)
-        self.assertEqual(hs["hairstyles"], {})
-        self.assertEqual(hs["outfits"], {})
-        for name in ("row_names.json", "no_hair_choice.json"):
-            with open(os.path.join(DATA_DIR, name), encoding="utf-8") as f:
-                self.assertEqual(json.load(f), {})
+        self.assertEqual(sorted(hs["hairstyles"]), ["12", "5"])
+        self.assertEqual(sorted(hs["outfits"]), ["12", "5"])
+        self.assertIsInstance(split.editor_sources(hs), set)
+        with open(os.path.join(DATA_DIR, "row_names.json"), encoding="utf-8") as f:
+            self.assertEqual(sorted(json.load(f)), ["12", "5"])
+        with open(os.path.join(DATA_DIR, "no_hair_choice.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {})
         with open(os.path.join(DATA_DIR, "version.json"), encoding="utf-8") as f:
             ver = json.load(f)
         self.assertIn("conversion_version", ver)
         self.assertIn("library_version", ver)
 
         # Verify expected_outputs.json loads cleanly via Format-2 loader and covers all 91 recipes' routes
-        from tools.doa3_importer import split
         exp = convert.load_expected(os.path.join(DATA_DIR, "expected_outputs.json"))
         want_keys = {
             (r["source"]["asset"], "pivot" if r["source"]["character"] in split.PIVOT_CHARACTERS else "editor")
