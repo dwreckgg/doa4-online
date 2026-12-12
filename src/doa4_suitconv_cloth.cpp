@@ -339,7 +339,7 @@ std::vector<Spec> PrepCloth(const core::Model& suit, const std::optional<std::se
 }
 
 // ------------------------------------------------------------------ band_motion (231-331)
-void BandMotion(const Spec& spec, Objects& objects, int64_t chest, double fade, double sink) {
+void BandMotion(const Spec& spec, Objects& objects, int64_t chest, double fade, double sink, bool lock_border) {
   if (spec.owner != chest) return;
   if (spec.sheets.empty() || spec.sheets[0].where.empty()) Fail("StopIteration");
   const core::Model* model = spec.sheets[0].where.items()[0].second.part->model;
@@ -391,6 +391,22 @@ void BandMotion(const Spec& spec, Objects& objects, int64_t chest, double fade, 
     for (const Vec3& x : p->bust->second) up.push_back(x);
   }
   Assert(any_top, "a chest cloth with no moving piece above it");
+  std::vector<Vec3> non_chest;
+  if (lock_border) {
+    for (size_t oi = 0; oi < objects.size(); ++oi) {
+      if (static_cast<int64_t>(oi) == chest || !objects[oi]) continue;
+      for (const core::Part* p : objects[oi]->ps)
+        for (const core::Vert& v : p->verts) non_chest.push_back(v.pos);
+    }
+  }
+  auto on_non_chest_border = [&](const Vec3& q) {
+    constexpr double kTol2 = 0.002 * 0.002;
+    for (const Vec3& p : non_chest) {
+      const double dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+      if (dx * dx + dy * dy + dz * dz < kTol2) return true;
+    }
+    return false;
+  };
   for (const SheetWhereItem& it : items) {
     core::Part& part = *it.e.part;
     const auto wit = written.find({it.obj, it.dk});
@@ -401,6 +417,7 @@ void BandMotion(const Spec& spec, Objects& objects, int64_t chest, double fade, 
     const Vec3 zero{0.0, 0.0, 0.0};
     std::vector<Vec3> d_out(part.verts.size(), zero), u_out(part.verts.size(), zero);
     for (int64_t j : band) {
+      if (lock_border && on_non_chest_border(part.verts[static_cast<size_t>(j)].pos)) continue;
       const std::vector<double> d2 = SqDists(pts, part.verts[static_cast<size_t>(j)].pos);
       const std::vector<int64_t> order = First6(num::NpArgsort(d2));
       if (order.empty()) Fail("IndexError: index 0 is out of bounds for axis 0 with size 0");
@@ -597,11 +614,49 @@ void MoveBustColliders(Blob& blob, int64_t C, const std::optional<std::array<dou
   Assert(ok, "('collider bone outside DOA4 range', " + ListRepr(std::vector<int64_t>(left.begin(), left.end())) + ")");
 }
 
+// Extend any non-bound central bone-0 torso ellipsoid's back face (-Z) out to 2 mm inside the rest center-back cloth
+// hem, keeping its front face (+Z) fixed (c.z -= d/2, h.z += d/2). Prevents lower-back skin pokes when DOA4's chest
+// bone sits further forward in +Z than the DOAX2 torso ellipsoid's authored depth.
+void ExtendBackTorsoEllipsoid(Blob& blob, int64_t C, const std::vector<Vec3>& nodes_local) {
+  bool any_back = false;
+  double min_back_z = 0.0;
+  for (const Vec3& p : nodes_local) {
+    if (p[2] < -0.02 && std::fabs(p[0]) < 0.04) {
+      if (!any_back || p[2] < min_back_z) min_back_z = p[2];
+      any_back = true;
+    }
+  }
+  if (!any_back) return;
+  const double target_zb = min_back_z + 0.002;
+  const int64_t chain = C + Rd(blob).U32(C + 0x38);
+  int64_t at = chain;
+  for (int n = 0; n < 40; ++n) {
+    const int32_t t = I32(blob, at);
+    const int32_t b = I32(blob, at + 4);
+    const bool bound = Rd(blob).U32(at + 0x14) != 0;
+    if (t == 4 && b == 0 && !bound) {
+      const Vec3 c = F3(blob, at + 0x30);
+      const Vec3 h = F3(blob, at + 0x40);
+      if (std::fabs(c[0]) < 0.01) {
+        const double cur_zb = c[2] - h[2];
+        if (cur_zb > target_zb) {
+          const double ext = cur_zb - target_zb;
+          PutF(blob, at + 0x38, c[2] - 0.5 * ext);
+          PutF(blob, at + 0x48, h[2] + 0.5 * ext);
+        }
+      }
+    }
+    const int64_t nxt = Rd(blob).U32(at + 8);
+    if (!nxt) break;
+    at = chain + nxt;
+  }
+}
+
 // ------------------------------------------------------------------ _port_cloth (385-463)
 void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const SheetSpec& sheet, int64_t owner,
                const std::vector<tpr::ObjGeo>& geos, const core::PyDict<int64_t, Vec3>& bind4, const core::Maps& maps,
                std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak,
-               const Vec3* chest_joint_x2) {
+               const Vec3* chest_joint_x2, bool extend_back_collider) {
   auto u = [&](int64_t o) { return static_cast<int64_t>(Rd(blob).U32(o)); };
   (void)u(C + 0x14);  // the cloth's name (report only); its offset read can raise
   const Mapper f(suit, sheet.obj, sheet.where, maps, bind4.At(owner));
@@ -655,6 +710,7 @@ void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const SheetSpec& 
   }
   if (chest_joint_x2 && root_bone == 0) RetargetChestColliders(blob, C, *chest_joint_x2, bind4.At(owner), maps.At(0));
   MoveBustColliders(blob, C, peak);
+  if (extend_back_collider && root_bone == 0) ExtendBackTorsoEllipsoid(blob, C, nodes_new);
   // writes
   const int64_t gw = C + u(C + 0x30);
   if (!SliceIs(blob, gw, "GRID_WRITE")) Fail("AssertionError");
@@ -713,7 +769,7 @@ void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const SheetSpec& 
 std::vector<uint8_t> BuildCloth(const core::Model& suit, const Spec& spec, const std::vector<tpr::ObjGeo>& geos,
                                 const core::PyDict<int64_t, Vec3>& bind4, const core::Maps& maps,
                                 std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak,
-                                const core::Vec3* chest_joint_x2) {
+                                const core::Vec3* chest_joint_x2, bool extend_back_collider) {
   const Blob& d = suit.Cat();
   const be::Reader rd = Rd(d);
   if (spec.sheets.empty()) Fail("ValueError: max() arg is an empty sequence");
@@ -730,7 +786,8 @@ std::vector<uint8_t> BuildCloth(const core::Model& suit, const Spec& spec, const
   Blob blob(d.begin() + a, d.begin() + std::max(a, b));
   Assert(end == len || SliceIs(d, end, "MULTI_CLOTH"), "('cloth does not end at the next chunk', '" + Hex(end) + "')");
   for (const SheetSpec& sh : spec.sheets)
-    PortCloth(blob, sh.off - spec.mc, suit, sh, spec.owner, geos, bind4, maps, pins_out, peak, chest_joint_x2);
+    PortCloth(blob, sh.off - spec.mc, suit, sh, spec.owner, geos, bind4, maps, pins_out, peak, chest_joint_x2,
+              extend_back_collider);
   return blob;
 }
 
@@ -774,17 +831,33 @@ std::vector<bust::PinRow> PinRows(const std::vector<Pin>& pins, const Objects& o
 }
 
 // ------------------------------------------------------------------ weld_chest_cloth (1059-1091)
-void WeldChestCloth(Objects& objects, int64_t chest, const core::Model& suit, const std::set<int64_t>& cloth_objs) {
+void WeldChestCloth(Objects& objects, int64_t chest, const core::Model& suit, const std::set<int64_t>& cloth_objs,
+                    bool all_objects) {
   const core::Object& ob = Obj(objects, chest);
   auto srcv_of = [](const core::Part* p) -> const std::vector<core::SrcV>& {
     if (!p->has_srcv) Fail("AttributeError: 'Part' object has no attribute 'srcv'");
     return p->srcv;
   };
   std::vector<core::Part*> cloth, others;
+  std::set<const core::Part*> seen_other;
   for (core::Part* p : ob.ps)
     if (p->model == &suit && cloth_objs.count(p->obj_id)) cloth.push_back(p);
   for (core::Part* p : ob.ps)
-    if (p->model == &suit && !cloth_objs.count(p->obj_id) && !srcv_of(p).empty()) others.push_back(p);
+    if (p->model == &suit && !cloth_objs.count(p->obj_id) && !srcv_of(p).empty()) {
+      others.push_back(p);
+      seen_other.insert(p);
+    }
+  if (all_objects) {
+    for (const auto& o : objects) {
+      if (!o) continue;
+      for (core::Part* p : o->ps) {
+        if (seen_other.count(p) || p->model != &suit || cloth_objs.count(p->obj_id) || p->attach) continue;
+        if (!p->has_srcv || p->srcv.empty()) continue;
+        others.push_back(p);
+        seen_other.insert(p);
+      }
+    }
+  }
   if (cloth.empty() || others.empty()) return;
   std::vector<Vec3> src, dst, cl;
   for (const core::Part* o : others)

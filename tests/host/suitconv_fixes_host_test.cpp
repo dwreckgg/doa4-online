@@ -5477,6 +5477,22 @@ void TestChestColliderRetarget() {
   CK(BeU32(blob_on, c_rel + 3 * 0x70 + 0x04) == 0u);
   CK(near_v3(rd_v3(blob_on, c_rel + 3 * 0x70 + 0x50), exp_retarget({0.020, -0.010, 0.022})));
   CK(near_v3(rd_v3(blob_on, c_rel + 4 * 0x70 + 0x30), {0.0, -0.050, 0.0}));  // bone 2 untouched
+
+  // With extend_back_collider: place the cloth node on the center back (z_local = -0.088 after map -> target_zb =
+  // -0.086); col[1] (bone-0 central ellipsoid: c.z=0.015, h.z=0.080, front=+0.095, back=-0.065) extends -Z only to
+  // -0.086 while +Z front stays +0.095, and bone-2 col[4] stays untouched.
+  put_f32(gd + 0x28, -0.085f);
+  put_f32(fg + 0x38, -0.085f);
+  suit.cat = std::make_shared<const core::Bytes>(cat);
+  const core::Vec3 vb_x2{0.0 + j0_x2[0], 0.05 + j0_x2[1], -0.085 + j0_x2[2]};
+  part.srcv[0] = {vb_x2, {{0, 1.0}}};
+  part.verts[0] = {maps.At(0)(vb_x2), {}};
+  const auto blob_ext = cloth::BuildCloth(suit, spec, geos, bind4, maps, nullptr, peak, nullptr, true);
+  const core::Vec3 c1_ext = rd_v3(blob_ext, c_rel + 1 * 0x70 + 0x30);
+  const core::Vec3 h1_ext = rd_v3(blob_ext, c_rel + 1 * 0x70 + 0x40);
+  CKF(std::fabs((c1_ext[2] - h1_ext[2]) - (-0.086)) < 1e-5, "back z_back %.6f", c1_ext[2] - h1_ext[2]);
+  CKF(std::fabs((c1_ext[2] + h1_ext[2]) - 0.095) < 1e-5, "front z_front %.6f", c1_ext[2] + h1_ext[2]);
+  CK(near_v3(rd_v3(blob_ext, c_rel + 4 * 0x70 + 0x30), {0.0, -0.050, 0.0}));
 }
 
 void TestDoax2Kind2Sheets() {
@@ -5653,7 +5669,9 @@ void TestDoax2Kind2Sheets() {
   d_skirt.head[8] = 1;
   tpr::Decl d_flap = StrideDecl(0x34);
   d_flap.head[8] = 1;
+  f->geos[0].decls.resize(f->objects[0]->ps.size() - 1);
   f->geos[0].decls.push_back(d_flap);
+  f->geos[2].decls.resize(f->objects[2]->ps.size() - 1);
   f->geos[2].decls.push_back(d_skirt);
 
   const auto sec = chains::BuildSection(&*chain_plan, &*sheet_plan, f->objects, f->geos, f->bind4, f->chan2id,
@@ -5666,9 +5684,10 @@ void TestDoax2Kind2Sheets() {
   CK(d0.obj == 2 && d0.cols == 4 && d0.segs == 2 && d0.offsets.size() == 8);
   CK(d0.shapes.size() == 4);  // bone 23 dropped!
   for (const auto& sh : d0.shapes) CK(sh.bone != 23);
-  // Check kind-7 param order: r0, r1 at [2],[3] (~0.10, 0.12) and z0, z1 at [4],[5] (~0.0019, 0.3325).
+  // Check kind-7 param order: ly centered at 0, r0=0.100+0.008=0.108, r1 tapered to r0*0.94=0.10152, z0/z1 (~0.0019, 0.3325).
   CK(d0.shapes[2].bone == 130 && d0.shapes[2].kind == 7);
-  CKF(std::fabs(d0.shapes[2].params[2] - 0.100) < 1e-4 && std::fabs(d0.shapes[2].params[3] - 0.120) < 1e-4,
+  CKF(std::fabs(d0.shapes[2].params[1]) < 1e-6, "kind-7 ly not centered: %.4f", d0.shapes[2].params[1]);
+  CKF(std::fabs(d0.shapes[2].params[2] - 0.108) < 1e-4 && std::fabs(d0.shapes[2].params[3] - 0.10152) < 1e-4,
       "kind-7 radii wrong: r0=%.4f r1=%.4f", d0.shapes[2].params[2], d0.shapes[2].params[3]);
   CKF(std::fabs(d0.shapes[2].params[4] - 0.0019) < 1e-3 && std::fabs(d0.shapes[2].params[5] - 0.3325) < 1e-3,
       "kind-7 z-span wrong: z0=%.4f z1=%.4f", d0.shapes[2].params[4], d0.shapes[2].params[5]);
@@ -5696,6 +5715,546 @@ void TestDoax2Kind2Sheets() {
   const auto md1 = sheet::DecodeSheetAt(merged, 0, 1);
   CK(md0.obj == d0.obj && md0.map_words == d0.map_words && md0.shapes.size() == 4);
   CK(md1.obj == d1.obj && md1.map_words == d1.map_words && md1.shapes.size() == 1);
+
+  // CullCoveredSleeveSkin: keep V-neck (|x|<0.085) and outer cuff overlap (|x|>=arm_keep_x), cull interior sleeve skin.
+  {
+    core::PartArena arena;
+    std::vector<std::optional<core::Object>> objs(12);
+    core::PyDict<int64_t, int64_t> c2i;
+    c2i.Set(0x9108, 8);
+    c2i.Set(0x9008, 9);
+    core::Part* sh_skin = arena.New();
+    sh_skin->model = &f->body;
+    // 3 triangles: [0,1,2] neck (|x|=0.05), [3,4,5] interior (|x|=0.15), [6,7,8] cuff (|x|=0.24).
+    const double xs[9] = {0.05, 0.06, 0.07, 0.14, 0.15, 0.16, 0.23, 0.24, 0.25};
+    for (int i = 0; i < 9; ++i) sh_skin->verts.push_back(core::Vert{{xs[i], 0.40, -0.05}, {}});
+    const uint16_t raw_ib[] = {0, 1, 2, 0xFFFF, 3, 4, 5, 0xFFFF, 6, 7, 8};
+    for (uint16_t v : raw_ib) {
+      sh_skin->ib.push_back(static_cast<uint8_t>(v >> 8));
+      sh_skin->ib.push_back(static_cast<uint8_t>(v));
+    }
+    sh_skin->icount = static_cast<uint32_t>(std::size(raw_ib));
+    tpr::Bytes mesh(0x40, 0);
+    be::PackIntoU32(mesh, 0x10, 0);
+    be::PackIntoU32(mesh, 0x14, sh_skin->icount);
+    sh_skin->meshes.push_back(std::move(mesh));
+
+    core::Part* sh_slv = arena.New();
+    sh_slv->model = &f->suit;
+    sh_slv->verts.push_back(core::Vert{{0.15, 0.40, -0.05}, {}});
+
+    core::Part* arm_skin = arena.New();
+    arm_skin->model = &f->body;
+    arm_skin->verts.push_back(core::Vert{{0.25, 0.40, -0.05}, {}});
+
+    core::Part* arm_cuff = arena.New();
+    arm_cuff->model = &f->suit;
+    arm_cuff->verts.push_back(core::Vert{{0.255, 0.40, -0.05}, {}});
+
+    objs[8] = core::Object{{sh_skin, sh_slv}, {}};
+    objs[9] = core::Object{{arm_skin, arm_cuff}, {}};
+    chains::CullCoveredSleeveSkin(objs, c2i, f->body, f->suit);
+    // 2 kept triangles (neck + cuff) -> 8 indices (2 * {a,b,c,0xFFFF}), interior tri [3,4,5] culled!
+    CK(sh_skin->icount == 8 && sh_skin->ib.size() == 16);
+    CK(core::U32(sh_skin->meshes[0], 0x10) == 0 && core::U32(sh_skin->meshes[0], 0x14) == 8);
+    const auto out_ib = be::Reader(std::span<const uint8_t>(sh_skin->ib.data(), sh_skin->ib.size())).U16s(0, 8);
+    CK(out_ib[0] == 0 && out_ib[1] == 1 && out_ib[2] == 2 && out_ib[3] == 0xFFFF);
+    CK(out_ib[4] == 6 && out_ib[5] == 7 && out_ib[6] == 8 && out_ib[7] == 0xFFFF);
+  }
+}
+
+void TestSailorKind2SheetsExact() {
+  Group("sailor_kind2_sheets_exact");
+  auto f = MakeChainFixture();
+  // Add DOAX2 waist (40) + thigh/knee joints and maps so bone 23 waist ellipsoid ports onto DOA4 pelvis bone 2.
+  f->body.joint.Set(40, {0.0, 1.00, 0.0});
+  f->maps.maps.Set(40, Seg({0.0, 1.00, 0.0}, {0.0, 1.38, -0.002}, 1, 1.0));
+  f->body.joint.Set(14, {-0.08, 0.85, 0.0});
+  f->body.joint.Set(17, {-0.08, 0.45, 0.0});
+  f->body.joint.Set(33, {0.08, 0.85, 0.0});
+  f->body.joint.Set(36, {0.08, 0.45, 0.0});
+  f->maps.maps.Set(14, Seg({-0.08, 0.85, 0.0}, {-0.085, 0.88, 0.005}, 1, 0.95));
+  f->maps.maps.Set(33, Seg({0.08, 0.85, 0.0}, {0.085, 0.88, 0.005}, 1, 0.95));
+  f->chan2id.Set(0x9006, 3);
+  f->chan2id.Set(0x9007, 4);
+  f->chan2id.Set(0x900C, 5);
+  f->chan2id.Set(0x900D, 6);
+  f->bind4.Set(3, {-0.085, 0.88, 0.005});
+  f->bind4.Set(4, {-0.085, 0.50, 0.005});
+  f->bind4.Set(5, {0.085, 0.88, 0.005});
+  f->bind4.Set(6, {0.085, 0.50, 0.005});
+
+  f->suit.geo.resize(10);
+  f->suit.geo[7].decls.push_back(StrideDecl(0x20));
+  f->suit.geo[9].decls.push_back(StrideDecl(0x20));
+  // Christie-style doubled Hie translation on Obj 9: suit.joint[9].y = body.joint[0].y + 0.243.
+  const core::Vec3 B0 = f->body.joint.At(0);
+  const core::Vec3 B2 = f->body.joint.At(2);
+  const core::Vec3 H0 = f->bind4.At(0);
+  const core::Vec3 H2 = f->bind4.At(2);
+  f->suit.joint.Set(9, {B0[0], B0[1] + 0.243, B0[2]});
+
+  // Closed 4x2 pleated skirt on o2=hips with srcv populated, stretched DOA4 offsets/chords, unmapped top-ring
+  // seam vertices at exact DOAX2 anchor, plus a 0.9 mm distractor vertex near col 0 to verify nearest-set matching.
+  f->parts.push_back(std::make_unique<core::Part>());
+  core::Part* p_skirt = f->parts.back().get();
+  p_skirt->index = 10;
+  p_skirt->has_model = true;
+  p_skirt->model = &f->suit;
+  p_skirt->obj_id = 7;
+  p_skirt->decl_index = 0;
+  p_skirt->owner = 2;
+  p_skirt->has_srcv = true;
+  const double xs[4] = {0.0, 0.10, 0.0, -0.10};
+  const double zs[4] = {0.08, 0.0, -0.08, 0.0};
+  for (int col = 0; col < 4; ++col) {
+    for (int row = 0; row < 2; ++row) {
+      const double sy = 0.04 - 0.05 * row;
+      const double sc = 1.0 + 0.1 * row;
+      const core::Vec3 s_out{B2[0] + xs[col] * sc, B2[1] + sy, B2[2] + zs[col] * sc};
+      const core::Vec3 s_in{s_out[0] + 0.004, s_out[1], s_out[2] + 0.003};
+      // Stretch DOA4 skirt by 1.2x laterally and 1.1x vertically, with stretched pleat offset (0.006, 0, 0.005).
+      const core::Vec3 d_out{H2[0] + 1.2 * xs[col] * sc, H2[1] + 1.1 * sy, H2[2] + 1.2 * zs[col] * sc};
+      const core::Vec3 d_in{d_out[0] + 0.006, d_out[1], d_out[2] + 0.005};
+      core::Weights w;
+      w.Put(2, 1.0);
+      p_skirt->srcv.push_back({s_out, {}});
+      p_skirt->verts.push_back({d_out, w});
+      p_skirt->srcv.push_back({s_in, {}});
+      p_skirt->verts.push_back({d_in, w});
+    }
+  }
+  // Unmapped top-ring seam vertices (not at linear extrapolation; tucked 0.015 m inward at y = +0.08).
+  const core::Vec3 seam_x2[4] = {
+      {0.0, 0.08, 0.065}, {0.085, 0.08, 0.0}, {0.0, 0.08, -0.065}, {-0.085, 0.08, 0.0}};
+  const core::Vec3 seam_d4[4] = {
+      {0.0, 0.088, 0.078}, {0.102, 0.088, 0.0}, {0.0, 0.088, -0.078}, {-0.102, 0.088, 0.0}};
+  for (int col = 0; col < 4; ++col) {
+    core::Weights w;
+    w.Put(2, 1.0);
+    p_skirt->srcv.push_back({{B2[0] + seam_x2[col][0], B2[1] + seam_x2[col][1], B2[2] + seam_x2[col][2]}, {}});
+    p_skirt->verts.push_back({{H2[0] + seam_d4[col][0], H2[1] + seam_d4[col][1], H2[2] + seam_d4[col][2]}, w});
+  }
+  // Add a nearby distractor vertex 0.9 mm away from seam_x2[0] whose DOA4 pos is shifted +5 mm in X.
+  {
+    core::Weights w;
+    w.Put(2, 1.0);
+    p_skirt->srcv.push_back({{B2[0] + seam_x2[0][0] + 0.0009, B2[1] + seam_x2[0][1], B2[2] + seam_x2[0][2]}, {}});
+    p_skirt->verts.push_back({{H2[0] + seam_d4[0][0] + 0.005, H2[1] + seam_d4[0][1], H2[2] + seam_d4[0][2]}, w});
+  }
+  f->objects[2]->ps.push_back(p_skirt);
+
+  // Christie-style skinned collar flap on o1 (pal non-empty), attach=true, floating +0.243 m too high before PrepSheets.
+  f->parts.push_back(std::make_unique<core::Part>());
+  core::Part* p_flap = f->parts.back().get();
+  p_flap->index = 11;
+  p_flap->has_model = true;
+  p_flap->model = &f->suit;
+  p_flap->obj_id = 9;
+  p_flap->decl_index = 0;
+  p_flap->owner = 1;
+  p_flap->attach = core::AttachInfo{{}, {}, 1, {0.0, 0.0, 0.0}};
+  p_flap->has_srcv = true;
+  const core::Vec3 S9 = f->suit.joint.At(9);
+  for (int col = 0; col < 3; ++col) {
+    for (int row = 0; row < 2; ++row) {
+      const core::Vec3 loc{-0.06 + 0.06 * col, 0.16 - 0.04 * row, -0.08};
+      // Raw srcv was constructed with doubled suit.joint[9]: S9 + loc.
+      p_flap->srcv.push_back({{S9[0] + loc[0], S9[1] + loc[1], S9[2] + loc[2]}, {}});
+      // Pre-PrepSheets verts sit way too high (e.g. near neck/head +0.25 m above chest).
+      core::Weights w;
+      w.Put(1, 1.0);
+      p_flap->verts.push_back({{H0[0] + loc[0], H0[1] + loc[1] + 0.25, H0[2] + loc[2]}, w});
+    }
+  }
+  f->objects[1]->ps.push_back(p_flap);
+
+  sheet::Kind2Sheet s0;
+  s0.ring = 0;
+  s0.axis = 1;
+  s0.bone = 2;
+  s0.obj = 7;
+  s0.cols = 4;
+  s0.segs = 2;
+  s0.split = 255;
+  s0.flags = 0x80;
+  // Authored lateral ~0.85x raw chord (raw chord is ~0.128 / 0.141); segment[1] uses 99.0 sentinel.
+  s0.lateral = {0.100, 0.110};
+  s0.segment = {0.050, 99.0, 0.050, 0.050};
+  s0.angle = {0, 16384, -32768, -16384};
+  s0.anchor = {seam_x2[0], seam_x2[1], seam_x2[2], seam_x2[3]};
+  for (int i = 0; i < 8; ++i) s0.offsets.push_back({{0.0, 0.0, 0.0}, {0.004, 0.0, 0.003}});
+  for (uint32_t vi = 0; vi < 16; ++vi) s0.map_words.push_back(vi * 0x20u);
+  s0.shapes = {
+      {23, 4, {0.0, 0.01, 0.01, 0.13, 0.11, 0.09}},  // DOAX2 waist bone 23 -> must port onto DOA4 pelvis bone 2!
+      {2, 4, {0.0, 0.01, 0.01, 0.14, 0.16, 0.10}},
+  };
+
+  sheet::Kind2Sheet s1;
+  s1.ring = 1;
+  s1.axis = 1;
+  s1.bone = 0;
+  s1.b3 = 1;
+  s1.obj = 9;
+  s1.cols = 3;
+  s1.segs = 2;
+  s1.split = 255;
+  s1.flags = 0;
+  s1.lateral = {0.055, 0.055};
+  s1.segment = {0.04, 0.04, 0.04};
+  s1.angle = {24000, -32768, -24000};
+  s1.anchor = {{-0.06, 0.20, -0.08}, {0.0, 0.20, -0.08}, {0.06, 0.20, -0.08}};
+  for (uint32_t vi = 0; vi < 6; ++vi) s1.map_words.push_back(vi * 0x20u);
+  s1.shapes = {{0, 2, {0.0, 0.01, 0.13, 0.10, -0.07, 0.07}}};
+
+  std::vector<uint8_t> x2cat(0x70 + 0x20, 0);
+  x2cat[11] = 0x20;
+  std::memcpy(x2cat.data() + 0x20, "tdpack", 6);
+  const size_t base = 0x70;
+  auto put_u32_cat = [&](size_t o, uint32_t v) {
+    x2cat[o] = uint8_t(v >> 24);
+    x2cat[o + 1] = uint8_t(v >> 16);
+    x2cat[o + 2] = uint8_t(v >> 8);
+    x2cat[o + 3] = uint8_t(v);
+  };
+  auto pad16_cat = [&]() { x2cat.resize(x2cat.size() + (16 - x2cat.size() % 16) % 16, 0); };
+  pad16_cat();
+  const uint32_t off0 = static_cast<uint32_t>(x2cat.size() - base);
+  const auto b0 = sheet::EncodeSheet(s0, off0);
+  x2cat.insert(x2cat.end(), b0.begin(), b0.end());
+  pad16_cat();
+  const uint32_t off1 = static_cast<uint32_t>(x2cat.size() - base);
+  const auto b1 = sheet::EncodeSheet(s1, off1);
+  x2cat.insert(x2cat.end(), b1.begin(), b1.end());
+  pad16_cat();
+  x2cat[base + 0] = 2;
+  put_u32_cat(base + 4, off0);
+  x2cat[base + 8] = 2;
+  put_u32_cat(base + 12, off1);
+  x2cat[base + 16] = 0xFF;
+
+  // Add a static back-shirt part on chest (objects[0]) behind collar flap s1 so open-collar ellipsoid fitting runs.
+  f->parts.push_back(std::make_unique<core::Part>());
+  core::Part* p_shirt_back = f->parts.back().get();
+  p_shirt_back->index = 12;
+  p_shirt_back->has_model = true;
+  p_shirt_back->model = &f->suit;
+  p_shirt_back->obj_id = 0;
+  p_shirt_back->owner = 0;
+  {
+    core::Weights w;
+    w.Put(0, 1.0);
+    // Chest-local (0, 0.16, -0.075) sits under row 0 of the collar flap (anchor y ~ 0.20, row 0 y ~ 0.16, row 1 y ~ 0.12).
+    const core::Vec3 sb = f->maps.At(0)({B0[0], B0[1] + 0.16, B0[2] - 0.075});
+    p_shirt_back->verts.push_back({sb, w});
+  }
+  f->objects[0]->ps.push_back(p_shirt_back);
+
+  f->suit.cat = std::make_shared<const core::Bytes>(x2cat);
+  const auto sheet_plan = chains::PrepSheets(f->suit, f->objects, f->chan2id, &f->body, &f->maps);
+  CK(sheet_plan.has_value() && sheet_plan->size() == 2);
+
+  // Christie-style flap must be re-mapped into chest-relative DOA4 space via maps.At(0), NOT left +0.25 m high!
+  const core::Vec3 exp_flap0 = f->maps.At(0)({B0[0] - 0.06, B0[1] + 0.16, B0[2] - 0.08});
+  CKF(std::fabs(p_flap->verts[0].pos[0] - exp_flap0[0]) < 1e-6 &&
+          std::fabs(p_flap->verts[0].pos[1] - exp_flap0[1]) < 1e-6 &&
+          std::fabs(p_flap->verts[0].pos[2] - exp_flap0[2]) < 1e-6,
+      "PrepSheets did not re-map Christie-style collar flap: got (%.4f,%.4f,%.4f) exp (%.4f,%.4f,%.4f)",
+      p_flap->verts[0].pos[0], p_flap->verts[0].pos[1], p_flap->verts[0].pos[2], exp_flap0[0], exp_flap0[1],
+      exp_flap0[2]);
+
+  tpr::Decl d_skirt = StrideDecl(0x38);
+  d_skirt.head[8] = 1;
+  tpr::Decl d_flap = StrideDecl(0x34);
+  d_flap.head[8] = 1;
+  f->geos[0].decls.resize(f->objects[0]->ps.size() - 1);
+  f->geos[0].decls.push_back(d_flap);
+  f->geos[2].decls.resize(f->objects[2]->ps.size() - 1);
+  f->geos[2].decls.push_back(d_skirt);
+
+  const auto sec =
+      chains::BuildSection(nullptr, &*sheet_plan, f->objects, f->geos, f->bind4, f->chan2id, f->body, f->maps, false);
+  const auto d0 = sheet::DecodeSheetAt(sec, 0, 0);
+  const auto d1 = sheet::DecodeSheetAt(sec, 0, 1);
+
+  // 1. bone 23 waist ellipsoid ported onto DOA4 pelvis bone 2 (so 2 shapes total, both bone 2, none bone 23).
+  CK(d0.shapes.size() == 2 && d0.shapes[0].bone == 2 && d0.shapes[0].kind == 4);
+  const core::Vec3 exp_w_c = f->maps.At(40)({0.0, 1.01, 0.01});
+  CKF(std::fabs(d0.shapes[0].params[1] - (exp_w_c[1] - H2[1])) < 1e-4, "ported bone-23 waist cy wrong: %.4f vs %.4f",
+      d0.shapes[0].params[1], exp_w_c[1] - H2[1]);
+
+  // 2. Exact anchor match: col 0 matches seam_d4[0] (ignoring the 0.9 mm distractor!) and all 4 cols match seam_d4.
+  for (int col = 0; col < 4; ++col) {
+    CKF(std::fabs(d0.anchor[col][0] - seam_d4[col][0]) < 1e-5 &&
+            std::fabs(d0.anchor[col][1] - seam_d4[col][1]) < 1e-5 &&
+            std::fabs(d0.anchor[col][2] - seam_d4[col][2]) < 1e-5,
+        "sheet[0] anchor[%d] mismatch: got (%.5f,%.5f,%.5f) exp (%.5f,%.5f,%.5f)", col, d0.anchor[col][0],
+        d0.anchor[col][1], d0.anchor[col][2], seam_d4[col][0], seam_d4[col][1], seam_d4[col][2]);
+  }
+
+  // 3. Recomputed pleat offsets: zero stays {0,0,0}, non-zero reflects stretched DOA4 offset (0.006, 0, 0.005).
+  CK(d0.offsets[0][0][0] == 0.0 && d0.offsets[0][0][1] == 0.0 && d0.offsets[0][0][2] == 0.0);
+  CKF(std::fabs(d0.offsets[0][1][0] - 0.006) < 1e-5 && std::fabs(d0.offsets[0][1][2] - 0.005) < 1e-5,
+      "recomputed pleat offset wrong: (%.5f,%.5f,%.5f)", d0.offsets[0][1][0], d0.offsets[0][1][1], d0.offsets[0][1][2]);
+
+  // 4. Relaxed closed-ring lateral (floor 0.98 * max_rest_chord), fluid coeff[2/4/9], and proportional segment (sentinel 99.0 preserved).
+  const double exp_lat0 = 0.98 * std::sqrt(0.12 * 0.12 + 0.096 * 0.096);
+  const double exp_lat1 = 0.98 * std::sqrt(0.132 * 0.132 + 0.1056 * 0.1056);
+  CKF(std::fabs(d0.lateral[0] - exp_lat0) < 1e-4 && std::fabs(d0.lateral[1] - exp_lat1) < 1e-4,
+      "relaxed lateral wrong: %.4f %.4f (want %.4f %.4f)", d0.lateral[0], d0.lateral[1], exp_lat0, exp_lat1);
+  CKF(std::fabs(d0.coeff[2] - 0.55) < 1e-5 && std::fabs(d0.coeff[4] - 0.020) < 1e-5 &&
+          std::fabs(d0.coeff[9] - 0.012) < 1e-5,
+      "fluid skirt coeff wrong: c2=%.4f c4=%.4f c9=%.4f", d0.coeff[2], d0.coeff[4], d0.coeff[9]);
+  const double exp_seg0 = 0.050 * (std::sqrt(0.055 * 0.055 + 0.0096 * 0.0096) / std::sqrt(0.050 * 0.050 + 0.008 * 0.008));
+  CKF(std::fabs(d0.segment[0] - exp_seg0) < 1e-4 && d0.segment[1] == 99.0, "proportional segment wrong: %.4f %.4f",
+      d0.segment[0], d0.segment[1]);
+
+  // 5. Collar sheet[1] anchor retargeted cleanly through maps.At(0) (fallback when no unmapped srcv in flap part),
+  //    open-collar coeff drops outward radial flare (0.0) with stronger gravity/axial drape, and DOAX2's oversized
+  //    horizontal X-capsule shape[0] is replaced by a tight bone-0 back ellipsoid (+1.5 mm behind p_shirt_back).
+  const core::Vec3 exp_a1 = f->maps.At(0)({B0[0], B0[1] + 0.20, B0[2] - 0.08});
+  CKF(std::fabs(d1.anchor[1][1] - (exp_a1[1] - H0[1])) < 1e-4, "sheet[1] anchor[1].y wrong: %.4f vs %.4f",
+      d1.anchor[1][1], exp_a1[1] - H0[1]);
+  CKF(std::fabs(d1.coeff[1] - 0.015) < 1e-5 && d1.coeff[4] == 0.0 && std::fabs(d1.coeff[5] - 0.025) < 1e-5,
+      "open collar coeff wrong: c1=%.4f c4=%.4f c5=%.4f", d1.coeff[1], d1.coeff[4], d1.coeff[5]);
+  CKF(d1.shapes.size() == 1 && d1.shapes[0].bone == 0 && d1.shapes[0].kind == 4,
+      "open collar shape[0] must be fitted bone-0 kind-4 ellipsoid");
+  const double sb_z = p_shirt_back->verts[0].pos[2] - H0[2];
+  const double el_zb = d1.shapes[0].params[2] - d1.shapes[0].params[5];
+  CKF(std::fabs(el_zb - (sb_z - 0.0015)) < 1e-4, "open collar ellipsoid z_back wrong: %.5f vs %.5f", el_zb,
+      sb_z - 0.0015);
+
+  // 6. PrepSheets with bind4 tucks thin/outward pleats inward (>= 2.8 mm) and switches glossy pow=50 crease mesh to matte pow=3.
+  {
+    core::Bytes glossy_mesh(0xC0, 0);
+    // start=0, count=3 at +0x10/+0x14; spc=0.174 at +0xA0..+0xA8; pow=50.0 at +0xB0.
+    be::PackIntoU32(glossy_mesh, 0x10, 0);
+    be::PackIntoU32(glossy_mesh, 0x14, 3);
+    be::PackIntoU32(glossy_mesh, 0xA0, std::bit_cast<uint32_t>(0.174f));
+    be::PackIntoU32(glossy_mesh, 0xA4, std::bit_cast<uint32_t>(0.174f));
+    be::PackIntoU32(glossy_mesh, 0xA8, std::bit_cast<uint32_t>(0.174f));
+    be::PackIntoU32(glossy_mesh, 0xB0, std::bit_cast<uint32_t>(50.0f));
+    p_skirt->meshes = {glossy_mesh};
+    p_skirt->ib = {0, 0, 0, 1, 0, 2};  // references Z(0,0)=0, O(0,0)=1, Z(0,1)=2
+    const auto plan_tuck = chains::PrepSheets(f->suit, f->objects, f->chan2id, &f->body, &f->maps, &f->bind4);
+    CK(plan_tuck.has_value());
+    const float new_spc = std::bit_cast<float>(be::Reader(p_skirt->meshes[0]).U32(0xA0));
+    const float new_pow = std::bit_cast<float>(be::Reader(p_skirt->meshes[0]).U32(0xB0));
+    CKF(std::fabs(new_spc - 0.08f) < 1e-4f && std::fabs(new_pow - 3.0f) < 1e-4f,
+        "crease matte material wrong: spc=%.3f pow=%.1f", new_spc, new_pow);
+    // Col 0 Z=(0, 0.044, +0.096) -> rad=(0,0,+1); old O had ov=(+0.006, 0, +0.005) (outward!); must now be tucked in (-z <= -2.8 mm).
+    const double new_ov_z = p_skirt->verts[1].pos[2] - p_skirt->verts[0].pos[2];
+    CKF(new_ov_z <= -0.00279, "thin pleat col 0 row 0 not tucked inward: ov_z=%.5f", new_ov_z);
+  }
+}
+
+void TestExpandSailorBackSpares() {
+  Group("expand_sailor_back_spares");
+  auto put_f32 = [](std::vector<uint8_t>& b, size_t o, float v) {
+    be::PackIntoU32(b, static_cast<int64_t>(o), std::bit_cast<uint32_t>(v));
+  };
+  // Build a minimal valid SPARE_CHUNK with 1 block: head t=8 bnd=1 (bone 0), upper-back t=4 (bone 0, z=-0.035), arm t=2 (bone 8).
+  std::vector<uint8_t> r_head(0x90, 0), r_back(0x70, 0), r_arm(0x60, 0);
+  be::PackIntoU32(r_head, 0x00, 8);
+  be::PackIntoU32(r_head, 0x04, 0);
+  be::PackIntoU32(r_head, 0x08, 0x90);
+  be::PackIntoU32(r_head, 0x0C, 0x90);
+  be::PackIntoU32(r_head, 0x10, 1);
+  be::PackIntoU32(r_head, 0x14, 1);
+  be::PackIntoU32(r_head, 0x18, 0x100);
+  put_f32(r_head, 0x34, 0.17f);
+  put_f32(r_head, 0x38, 0.02f);
+  put_f32(r_head, 0x60, 0.17f);
+
+  be::PackIntoU32(r_back, 0x00, 4);
+  be::PackIntoU32(r_back, 0x04, 0);
+  be::PackIntoU32(r_back, 0x08, 0x100);
+  be::PackIntoU32(r_back, 0x0C, 0x70);
+  be::PackIntoU32(r_back, 0x10, 1);
+  be::PackIntoU32(r_back, 0x1C, 1);
+  put_f32(r_back, 0x34, 0.21f);
+  put_f32(r_back, 0x38, -0.035f);
+  put_f32(r_back, 0x40, 0.145f);
+  put_f32(r_back, 0x44, 0.095f);
+  put_f32(r_back, 0x48, 0.090f);
+
+  be::PackIntoU32(r_arm, 0x00, 2);
+  be::PackIntoU32(r_arm, 0x04, 8);
+  be::PackIntoU32(r_arm, 0x08, 0);
+  be::PackIntoU32(r_arm, 0x0C, 0x60);
+  be::PackIntoU32(r_arm, 0x10, 1);
+  be::PackIntoU32(r_arm, 0x1C, 2);
+
+  std::vector<uint8_t> sp(0x30, 0);
+  std::memcpy(sp.data(), "SPARE_CHUNK", 11);
+  be::PackIntoU32(sp, 0x1C, 1);
+  be::PackIntoU32(sp, 0x20, 0x24);
+  be::PackIntoU32(sp, 0x24, 0x30);
+  std::vector<uint8_t> bh(0x90, 0);
+  be::PackIntoU32(bh, 0x10, 0x90);
+  be::PackIntoU32(bh, 0x24, static_cast<uint32_t>(r_head.size() + r_back.size() + r_arm.size()));
+  be::PackIntoU32(bh, 0x28, 0x90);
+  sp.insert(sp.end(), bh.begin(), bh.end());
+  sp.insert(sp.end(), r_head.begin(), r_head.end());
+  sp.insert(sp.end(), r_back.begin(), r_back.end());
+  sp.insert(sp.end(), r_arm.begin(), r_arm.end());
+
+  const std::vector<uint8_t> out = hair::ExpandSailorBackSpares(sp);
+  CKF(out.size() == sp.size() + 0x70, "expanded spare size=%zu want %zu", out.size(), sp.size() + 0x70);
+  const be::Reader rd(out);
+  const uint32_t bo = rd.U32(0x24);
+  CK(rd.U32(bo + 0x24) == 0x90 + 0x70 + 0x60 + 0x70);
+  const uint32_t r0 = bo + 0x90;
+  CKF(std::fabs(rd.F32(r0 + 0x60) - 0.25) < 1e-5, "culling sphere R=%.3f", rd.F32(r0 + 0x60));
+  CK(rd.U32(r0 + 0x18) == 0x100u);  // glink still points to first arm record!
+  const uint32_t r1 = r0 + 0x90;
+  CKF(std::fabs(rd.F32(r1 + 0x40) - 0.168) < 1e-5 && std::fabs(rd.F32(r1 + 0x44) - 0.148) < 1e-5,
+      "upper back radii wrong: %.3f %.3f", rd.F32(r1 + 0x40), rd.F32(r1 + 0x44));
+  const uint32_t r2 = r0 + 0x100;
+  CK(rd.U32(r2 + 0x08) == 0x160u);  // arm record now links to appended lower-back ellipsoid
+  const uint32_t r3 = r0 + 0x160;
+  CK(rd.U32(r3 + 0x00) == 4u && rd.U32(r3 + 0x04) == 0u && rd.U32(r3 + 0x08) == 0u && rd.U32(r3 + 0x1C) == 3u);
+  CKF(std::fabs(rd.F32(r3 + 0x34) - 0.030) < 1e-5 && std::fabs(rd.F32(r3 + 0x48) - 0.100) < 1e-5,
+      "lower back ellipsoid wrong: y=%.3f hz=%.3f", rd.F32(r3 + 0x34), rd.F32(r3 + 0x48));
+}
+
+void TestWeldChestClothAllObjects() {
+  Group("weld_chest_cloth_all_objects");
+  core::Model suit;
+  auto make_case = [&](bool all_objects) {
+    std::vector<std::unique_ptr<core::Part>> parts;
+    std::vector<std::optional<core::Object>> objects(2);
+    objects[0].emplace();  // rigid chest
+    objects[1].emplace();  // skinned shoulder
+    objects[1]->pal = {0, 1};
+
+    // Cloth shirt_lower (obj_id=5) on chest: 8 front seam verts touching chest upper (delta 0) + 1 back seam vert
+    // matching skinned shoulder srcv (shifted +5 mm in DOA4 verts on shoulder, 0 mm on shirt_lower before weld).
+    parts.push_back(std::make_unique<core::Part>());
+    core::Part* sl = parts.back().get();
+    sl->model = &suit;
+    sl->obj_id = 5;
+    sl->has_srcv = true;
+    sl->owner = 0;
+    core::Weights w0;
+    w0.Put(0, 1.0);
+    for (int i = 0; i < 8; ++i) {
+      const core::Vec3 p{-0.07 + 0.02 * i, 0.30, 0.09};
+      sl->srcv.push_back({p, {}});
+      sl->verts.push_back({p, w0});
+    }
+    sl->srcv.push_back({{0.08, 0.30, -0.09}, {}});
+    sl->verts.push_back({{0.08, 0.30, -0.09}, w0});
+    objects[0]->ps.push_back(sl);
+
+    // Rigid upper shirt (obj_id=0) on chest: 8 front seam verts with zero shift.
+    parts.push_back(std::make_unique<core::Part>());
+    core::Part* su = parts.back().get();
+    su->model = &suit;
+    su->obj_id = 0;
+    su->has_srcv = true;
+    su->owner = 0;
+    for (int i = 0; i < 8; ++i) {
+      const core::Vec3 p{-0.07 + 0.02 * i, 0.30, 0.09};
+      su->srcv.push_back({p, {}});
+      su->verts.push_back({p, w0});
+    }
+    objects[0]->ps.push_back(su);
+
+    // Skinned shoulder part (obj_id=1) on objects[1]: matches shirt_lower's back seam srcv, shifted +5 mm in Y.
+    parts.push_back(std::make_unique<core::Part>());
+    core::Part* sh = parts.back().get();
+    sh->model = &suit;
+    sh->obj_id = 1;
+    sh->has_srcv = true;
+    sh->owner = 1;
+    sh->srcv = {{{0.08, 0.30, -0.09}, {}}};
+    sh->verts = {{{0.08, 0.305, -0.09}, w0}};
+    objects[1]->ps.push_back(sh);
+
+    cloth::WeldChestCloth(objects, 0, suit, {5}, all_objects);
+    return sl->verts.back().pos[1];
+  };
+
+  // Legacy (all_objects=false): skips objects[1], back seam vertex gets 0 shift from front chest anchors -> stays 0.300.
+  const double y_legacy = make_case(false);
+  CKF(std::fabs(y_legacy - 0.300) < 1e-9, "legacy WeldChestCloth moved unexpectedly: %.6f", y_legacy);
+  // Sailor mode (all_objects=true): welds back seam vertex onto shoulder seam (+5 mm -> 0.305).
+  const double y_all = make_case(true);
+  CKF(std::fabs(y_all - 0.305) < 1e-9, "all_objects WeldChestCloth failed to weld: %.6f", y_all);
+}
+
+void TestBandMotionLockBorder() {
+  Group("band_motion_lock_border");
+  auto run_case = [](bool lock_border) -> std::pair<double, double> {
+    core::Model suit;
+    // Minimal .cat containing a CLOTH header at offset 0 whose +0x30 points to an empty GRID_WRITE chunk at offset 0x40.
+    std::vector<uint8_t> cat(0x80, 0);
+    cat[0x33] = 0x40;  // +0x30 -> GRID_WRITE at 0x40 (big-endian u32)
+    std::memcpy(cat.data() + 0x40, "GRID_WRITE", 10);
+    cat[0x40 + 0x17] = 0x30;  // +0x14 -> entries offset 0x30 (0 entries at +0x24, 0 chained at +0x28)
+    suit.cat = std::make_shared<const std::vector<uint8_t>>(std::move(cat));
+
+    std::vector<std::unique_ptr<core::Part>> parts;
+    std::vector<std::optional<core::Object>> objects(2);
+    objects[0].emplace();  // chest
+    objects[1].emplace();  // shoulder sleeve
+
+    core::Weights w0;
+    w0.Put(0, 1.0);
+
+    // Chest upper shirt (CH_UP) with 6 moving bust vertices.
+    parts.push_back(std::make_unique<core::Part>());
+    core::Part* up = parts.back().get();
+    up->model = &suit;
+    up->owner = 0;
+    std::vector<core::Vec3> dn, upv;
+    for (int i = 0; i < 6; ++i) {
+      up->verts.push_back({{-0.10 + 0.01 * i, 0.34, 0.06}, w0});
+      dn.push_back({0.0, -0.010, 0.0});
+      upv.push_back({0.0, 0.012, 0.0});
+    }
+    up->bust = std::make_pair(std::move(dn), std::move(upv));
+    objects[0]->ps.push_back(up);
+
+    // Chest cloth (CH_MC): v0 sits right on shoulder sleeve seam (-0.12, 0.32, 0.0), v1 sits on front bust (-0.08, 0.34, 0.06).
+    parts.push_back(std::make_unique<core::Part>());
+    core::Part* mc = parts.back().get();
+    mc->model = &suit;
+    mc->owner = 0;
+    mc->verts.push_back({{-0.12, 0.32, 0.00}, w0});
+    mc->verts.push_back({{-0.08, 0.34, 0.06}, w0});
+    objects[0]->ps.push_back(mc);
+
+    // Shoulder sleeve (SH_SLV) on objects[1]: shares (-0.12, 0.32, 0.00) with CH_MC v0.
+    parts.push_back(std::make_unique<core::Part>());
+    core::Part* sh = parts.back().get();
+    sh->model = &suit;
+    sh->owner = 1;
+    sh->verts.push_back({{-0.12, 0.32, 0.00}, w0});
+    objects[1]->ps.push_back(sh);
+
+    cloth::Spec sp;
+    sp.owner = 0;
+    cloth::SheetSpec sheet;
+    sheet.off = 0;
+    sheet.obj = 0;
+    sheet.where.Set(0, cloth::WhereEntry{0, 1, mc});
+    sp.sheets.push_back(std::move(sheet));
+
+    cloth::BandMotion(sp, objects, 0, 0.04, 0.006, lock_border);
+    return {mc->bust->first[0][1], mc->bust->first[1][1]};
+  };
+
+  // Legacy (lock_border=false): sleeve-seam band vert interpolates -10 mm down morph from CH_UP.
+  const auto [seam_legacy, front_legacy] = run_case(false);
+  CKF(std::fabs(seam_legacy - (-0.010)) < 1e-9, "legacy seam morph unexpected: %.6f", seam_legacy);
+  CKF(std::fabs(front_legacy - (-0.010)) < 1e-9, "legacy front morph unexpected: %.6f", front_legacy);
+
+  // Sailor mode (lock_border=true): sleeve-seam band vert stays locked at 0 while front bust keeps -10 mm.
+  const auto [seam_locked, front_locked] = run_case(true);
+  CKF(seam_locked == 0.0, "locked seam morph must be zero, got %.6f", seam_locked);
+  CKF(std::fabs(front_locked - (-0.010)) < 1e-9, "locked front morph altered: %.6f", front_locked);
 }
 
 }  // namespace
@@ -5733,6 +6292,10 @@ void RunFixesGroups(int* checks, int* failures) {
   TestChainVertexAnchorRemap();
   TestChestColliderRetarget();
   TestDoax2Kind2Sheets();
+  TestSailorKind2SheetsExact();
+  TestExpandSailorBackSpares();
+  TestWeldChestClothAllObjects();
+  TestBandMotionLockBorder();
   TestH2Box();
   TestH2Translation();
   TestH2Apply();

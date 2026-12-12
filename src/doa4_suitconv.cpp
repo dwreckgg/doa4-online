@@ -372,8 +372,9 @@ void RunConvert(Job& job) {
   }
   if (!cloth_objs.empty()) {  // line 1485
     const int64_t chest_id = chan2id.At(0x9000);
+    const SuitFix* wfix = job.level >= Level::kX040 ? &FixFor(sr) : nullptr;
     stage("weld");
-    cloth::WeldChestCloth(bo.objects, chest_id, suit, cloth_objs);
+    cloth::WeldChestCloth(bo.objects, chest_id, suit, cloth_objs, wfix && wfix->port_sheets);
     if (tr.on()) tr.State(bo.objects);
   }
 
@@ -434,9 +435,10 @@ void RunConvert(Job& job) {
     }
   }
   if (bust_on) {  // lines 1488-1490
+    const bool lock_band_border = job.level >= Level::kX044 && FixFor(sr).port_sheets;
     for (const cloth::Spec& sp : cloth_specs) {
       stage("band");
-      cloth::BandMotion(sp, bo.objects, chest);
+      cloth::BandMotion(sp, bo.objects, chest, 0.04, 0.006, lock_band_border);
       if (tr.on()) tr.State(bo.objects);
     }
   }
@@ -547,7 +549,8 @@ void RunConvert(Job& job) {
   }
   if (xfix && xfix->port_sheets) {
     step("sheets");
-    sheet_plan = chains::PrepSheets(suit, bo.objects, chan2id);
+    sheet_plan = chains::PrepSheets(suit, bo.objects, chan2id, &body, &maps, &bo.bind4);
+    chains::CullCoveredSleeveSkin(bo.objects, chan2id, body, suit);
   }
   stage("encode");
   c::Encoded enc = c::EncodeObjects(ctx, bo.objects, bo.bind4);
@@ -583,7 +586,8 @@ void RunConvert(Job& job) {
   if (!cloth_specs.empty()) {  // line 1519
     stage("cloth");
     const c::Vec3* chest_j2 = (xfix && xfix->retarget_chest_colliders) ? &body.joint.At(0) : nullptr;
-    cloth = cloth::BuildCloth(suit, cloth_specs[0], enc.geos, bo.bind4, maps, &cloth_pins, peak, chest_j2);
+    const bool extend_back = xfix && xfix->port_sheets;
+    cloth = cloth::BuildCloth(suit, cloth_specs[0], enc.geos, bo.bind4, maps, &cloth_pins, peak, chest_j2, extend_back);
     if (tr.on()) {
       tr.B("cloth", *cloth);
       trace::Ser s;
@@ -721,6 +725,11 @@ void RunConvert(Job& job) {
       h3 = [x2, hctx = std::move(hctx), &h3_calls](std::span<const uint8_t> spare) {
         ++h3_calls;
         return hair::RebuildSpares(spare, x2, hair::kVleAAPrefix, hctx);
+      };
+    } else if (xfix && xfix->port_sheets) {
+      h3 = [&h3_calls](std::span<const uint8_t> spare) {
+        ++h3_calls;
+        return hair::ExpandSailorBackSpares(spare);
       };
     }
     std::optional<std::vector<uint8_t>> raw;  // the trace's "B spares" bytes when H3 is on

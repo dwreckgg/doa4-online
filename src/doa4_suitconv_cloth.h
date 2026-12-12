@@ -68,13 +68,16 @@ struct Spec {
 std::vector<Spec> PrepCloth(const core::Model& suit, const std::optional<std::set<int64_t>>& keep,
                             std::vector<std::optional<core::Object>>& objects);
 
-// weld_chest_cloth(objects, chest, suit, cloth_objs, report)
+// weld_chest_cloth(objects, chest, suit, cloth_objs, report). When all_objects is true, also includes non-cloth,
+// non-accessory suit parts on other objects (e.g., skinned shoulder shirt panels meeting the chest cloth on the back).
 void WeldChestCloth(std::vector<std::optional<core::Object>>& objects, int64_t chest, const core::Model& suit,
-                    const std::set<int64_t>& cloth_objs);
+                    const std::set<int64_t>& cloth_objs, bool all_objects = false);
 
-// band_motion(spec, objects, chest, report, fade, sink)
+// band_motion(spec, objects, chest, report, fade, sink). When lock_border is true, band vertices lying on a non-chest
+// object seam (e.g., sailor chest cloth meeting a skinned shoulder sleeve directly) keep zero bust morph so the seam
+// stays closed under bust jiggle.
 void BandMotion(const Spec& spec, std::vector<std::optional<core::Object>>& objects, int64_t chest, double fade = 0.04,
-                double sink = 0.006);
+                double sink = 0.006, bool lock_border = false);
 
 // sink_hamstrings(objects, suit, report, amount)
 void SinkHamstrings(std::vector<std::optional<core::Object>>& objects, const core::Model& suit, double amount);
@@ -87,10 +90,13 @@ struct Pin {
 // build_cloth(suit, spec, geos, bind4, maps, report, pins_out, bust_peak): the retargeted MULTI_CLOTH chunk. peak is
 // bust_peak's (y, z) or nullopt (None). When chest_joint_x2 is non-null, original bone-0 colliders are retargeted
 // through maps.At(0) from DOAX2 chest space into DOA4 chest space before MoveBustColliders shifts bone-23 colliders.
+// When extend_back_collider is true (sailor uniforms), extends any central bone-0 torso ellipsoid's back face (-Z only,
+// leaving +Z front untouched) out to 2 mm inside the rest back cloth hem so forward-shifted DOA4 chest bones do not
+// leave the lower-back skin poking past the collider.
 std::vector<uint8_t> BuildCloth(const core::Model& suit, const Spec& spec, const std::vector<tpr::ObjGeo>& geos,
                                 const core::PyDict<int64_t, core::Vec3>& bind4, const core::Maps& maps,
                                 std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak,
-                                const core::Vec3* chest_joint_x2 = nullptr);
+                                const core::Vec3* chest_joint_x2 = nullptr, bool extend_back_collider = false);
 
 // fit_cloth_chunk(chunk, bones, bind_own, legs, hips, report, unstick, fit, back). bones: bone n (0..14) -> its bind
 // position, in ascending n; legs: bone 6 and 12 -> the limb's vertices; hips: the pelvis object's vertices.

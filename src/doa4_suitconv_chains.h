@@ -123,9 +123,19 @@ std::optional<Plan> Prep(const core::Model& suit, std::vector<std::optional<core
                          bool head_on_neck);
 
 // Prep DOAX2 kind-2 cloth sheets: locate each sheet's converted parts, move skinned accessory sheet parts onto the rigid
-// object of the sheet's bone, mark them writable, and clear any bust motion on them.
+// object of the sheet's bone (re-mapping misplaced accessories through the sheet bone's retarget map when body/maps
+// are supplied), mark them writable, and clear any bust motion on them.
 std::optional<SheetPlan> PrepSheets(const core::Model& suit, std::vector<std::optional<core::Object>>& objects,
-                                    const core::PyDict<int64_t, int64_t>& chan2id);
+                                    const core::PyDict<int64_t, int64_t>& chan2id,
+                                    const core::Model* body = nullptr, const core::Maps* maps = nullptr,
+                                    const core::PyDict<int64_t, core::Vec3>* bind4 = nullptr);
+
+// Cull strictly interior shoulder-skin triangles hidden under sailor uniform short sleeves (channels 0x9108/0x910E),
+// keeping the exposed V-neck/collarbone (|x| < 0.085) and the outer arm cuff overlap + arm-skin seam untouched so the
+// underlying body shoulder mesh can never poke through the sleeve/armpit under fighting arm poses.
+void CullCoveredSleeveSkin(std::vector<std::optional<core::Object>>& objects,
+                           const core::PyDict<int64_t, int64_t>& chan2id, const core::Model& body,
+                           const core::Model& suit);
 
 // build(plan, objects, geos, bind4, chan2id, body, maps, ..., rest_pull): the .cat +8 section (offsets from its start).
 // rest_pull writes kRestPull at +0x24 of every record.

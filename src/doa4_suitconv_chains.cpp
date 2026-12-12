@@ -288,7 +288,30 @@ std::vector<sheet::Shape> PortSheetShapes(const std::vector<sheet::Shape>& in_sh
   std::vector<sheet::Shape> out;
   out.reserve(in_shapes.size());
   for (const sheet::Shape& sh : in_shapes) {
-    if (sh.bone == 23) continue;  // DOAX2-only bust bone: absent in DOA4 retail kind-2 sheet bone tables
+    if (sh.bone == 23) {
+      // DOAX2 waist/abdomen ellipsoid (body id 40): port onto DOA4 pelvis (bone 2) when the waist joint/map exists,
+      // otherwise drop (DOA4 retail kind-2 sheet bone tables have no bone 23).
+      if (sh.kind != 4 || !body.joint.Contains(40) || !maps.maps.Contains(40) || !chan2id.Contains(0x9002)) continue;
+      const c::RetargetMap& f = maps.At(40);
+      const Vec3 o2 = body.joint.At(40);
+      const Vec3 o4 = bind4.At(chan2id.At(0x9002));
+      const Vec3 rad{sh.params[3], sh.params[4], sh.params[5]};
+      const Vec3 g{sh.params[0] + o2[0], sh.params[1] + o2[1], sh.params[2] + o2[2]};
+      const std::array<Vec3, 3> J = Jac(f, g);
+      const Vec3 c4 = f(g);
+      double sq[9], cn[3];
+      for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 3; ++k) sq[3 * r + k] = J[r][k] * J[r][k];
+      num::NpSumAxis0(sq, 3, cn);
+      Vec3 r4;
+      for (int k = 0; k < 3; ++k) r4[k] = rad[k] * std::sqrt(cn[k]);
+      sheet::Shape ns;
+      ns.bone = 2;
+      ns.kind = 4;
+      ns.params = {c4[0] - o4[0], c4[1] - o4[1], c4[2] - o4[2], r4[0], r4[1], r4[2]};
+      out.push_back(ns);
+      continue;
+    }
     if ((sh.bone == 130 || sh.bone == 134) && sh.kind == 7) {
       const bool right = (sh.bone == 130);
       const int64_t hip_did = right ? 14 : 33;
@@ -316,12 +339,15 @@ std::vector<sheet::Shape> PortSheetShapes(const std::vector<sheet::Shape>& in_sh
         const double ny = std::sqrt(num::NpDotFused(jy.data(), jy.data(), 3));
         return (nx + ny) * 0.5;
       };
+      // Center the thigh capsule on the bone axis (ly = 0, matching retail DOA4 kas01 +0.001) instead of DOAX2's
+      // +13..+17 mm forward-shifted center, and add 8 mm radial margin so both front and back thighs have 13..23 mm
+      // clearance while tapering inward (r1 <= r0 * 0.94) to keep the lower skirt hem swinging freely.
+      const double r0 = sh.params[2] * radius_scale(g0) + 0.008;
+      const double r1 = std::min(sh.params[3] * radius_scale(g1), r0 * 0.94);
       sheet::Shape ns;
       ns.bone = sh.bone;
       ns.kind = 7;
-      ns.params = {(l0[0] + l1[0]) * 0.5,           (l0[1] + l1[1]) * 0.5,
-                   sh.params[2] * radius_scale(g0), sh.params[3] * radius_scale(g1),
-                   l0[2],                           l1[2]};
+      ns.params = {(l0[0] + l1[0]) * 0.5, 0.0, r0, r1, l0[2], l1[2]};
       out.push_back(ns);
       continue;
     }
@@ -392,10 +418,23 @@ sheet::Kind2Sheet BuildOneSheet(const SheetEntry& e, const std::vector<std::opti
   }
   c::Assert(cur_run.empty(), "rule T1: sheet vertex map ends inside a run");
 
-  // Reconstruct converted mesh rows in the DOA4 sheet bone's frame.
+  // Reconstruct converted DOA4 (and source DOAX2, when srcv is populated) mesh rows in the sheet bone's frame.
   const size_t cols = out.cols, segs = out.segs, ng = cols * segs;
   const Vec3 H = bind4.At(e.frame);
+  const int64_t did = DoaxBoneAt(out.bone);
+  const bool have_srcv = body.joint.Contains(did) && [&]() {
+    for (const auto& [k_src_, kk_, pp, ss_, ds_] : live) {
+      (void)k_src_;
+      (void)kk_;
+      (void)ss_;
+      (void)ds_;
+      if (!pp->has_srcv || pp->srcv.size() != pp->verts.size()) return false;
+    }
+    return true;
+  }();
+  const Vec3 o2 = have_srcv ? body.joint.At(did) : Vec3{0.0, 0.0, 0.0};
   std::vector<std::vector<Vec3>> rows(segs, std::vector<Vec3>(cols));
+  std::vector<std::vector<Vec3>> src_rows(segs, std::vector<Vec3>(cols));
   const bool has_off = !out.offsets.empty();
   c::Assert(!has_off || out.offsets.size() == ng, "rule T1: sheet offsets size != cols * segs");
   size_t mem_cursor = 0;
@@ -415,7 +454,7 @@ sheet::Kind2Sheet BuildOneSheet(const SheetEntry& e, const std::vector<std::opti
     } else {
       picks.emplace_back(gi, Vec3{0.0, 0.0, 0.0});
     }
-    std::vector<double> flat;
+    std::vector<double> flat, src_flat;
     for (const auto& [mi, ov] : picks) {
       c::Assert(mi < runs.size(), "rule T1: sheet member index past vertex map");
       for (const auto& [pp, vi] : runs[mi]) {
@@ -423,6 +462,12 @@ sheet::Kind2Sheet BuildOneSheet(const SheetEntry& e, const std::vector<std::opti
         flat.push_back(pos[0] - H[0] - ov[0]);
         flat.push_back(pos[1] - H[1] - ov[1]);
         flat.push_back(pos[2] - H[2] - ov[2]);
+        if (have_srcv) {
+          const Vec3& spos = pp->srcv[vi].pos;
+          src_flat.push_back(spos[0] - o2[0] - ov[0]);
+          src_flat.push_back(spos[1] - o2[1] - ov[1]);
+          src_flat.push_back(spos[2] - o2[2] - ov[2]);
+        }
       }
     }
     c::Assert(!flat.empty(), "rule T1: sheet node has no mapped vertices");
@@ -431,25 +476,213 @@ sheet::Kind2Sheet BuildOneSheet(const SheetEntry& e, const std::vector<std::opti
     c::Assert(std::isfinite(mean3[0]) && std::isfinite(mean3[1]) && std::isfinite(mean3[2]),
               "rule T1: non-finite sheet mesh row position");
     rows[row][col] = {mean3[0], mean3[1], mean3[2]};
+    if (have_srcv) {
+      double smean3[3] = {0.0, 0.0, 0.0};
+      num::NpMeanAxis0(src_flat, 3, std::span<double>(smean3, 3));
+      src_rows[row][col] = {smean3[0], smean3[1], smean3[2]};
+    }
+  }
+
+  // Recompute non-zero pleat/fold offsets directly from the converted DOA4 vertices so bind-pose (node + offset) matches
+  // the retargeted mesh exactly (0.000 mm) instead of keeping unscaled DOAX2 offset vectors.
+  if (has_off) {
+    size_t mc = 0;
+    for (size_t gi = 0; gi < ng; ++gi) {
+      const size_t col = gi / segs, row = gi % segs;
+      auto& grp = out.offsets[gi];
+      for (Vec3& ov : grp) {
+        const size_t mi = mc++;
+        if (ov[0] == 0.0 && ov[1] == 0.0 && ov[2] == 0.0) continue;
+        c::Assert(mi < runs.size(), "rule T1: sheet member index past vertex map");
+        std::vector<double> flat;
+        for (const auto& [pp, vi] : runs[mi]) {
+          const Vec3& pos = pp->verts[vi].pos;
+          flat.push_back(pos[0] - H[0]);
+          flat.push_back(pos[1] - H[1]);
+          flat.push_back(pos[2] - H[2]);
+        }
+        if (flat.empty()) continue;
+        double m3[3] = {0.0, 0.0, 0.0};
+        num::NpMeanAxis0(flat, 3, std::span<double>(m3, 3));
+        c::Assert(std::isfinite(m3[0]) && std::isfinite(m3[1]) && std::isfinite(m3[2]),
+                  "rule T1: non-finite recomputed sheet offset");
+        ov = {m3[0] - rows[row][col][0], m3[1] - rows[row][col][1], m3[2] - rows[row][col][2]};
+      }
+    }
   }
 
   const sheet::DerivedGeometry dg = (out.ring == 0) ? sheet::DeriveClosed(rows) : sheet::DeriveOpen(rows);
+  std::optional<sheet::DerivedGeometry> src_dg;
+  if (have_srcv) src_dg = (out.ring == 0) ? sheet::DeriveClosed(src_rows) : sheet::DeriveOpen(src_rows);
   if (!out.lateral.empty()) {
-    for (double v : dg.lateral) c::Assert(std::isfinite(v), "rule T1: non-finite derived sheet lateral");
-    out.lateral = dg.lateral;
+    for (size_t r = 0; r < out.lateral.size(); ++r) {
+      double v = dg.lateral[r];
+      if (src_dg && src_dg->lateral[r] > 1e-9 && e.s.lateral[r] > 0.0) {
+        v = e.s.lateral[r] * (dg.lateral[r] / src_dg->lateral[r]);
+      }
+      // Retail DOA4 closed-ring pleated skirts (e.g., kas01) keep lateral ~96-98% of max rest chord so the ring
+      // does not cinch drum-tight and pleats can sway and flare fluidly under movement load.
+      if (out.ring == 0 && out.bone == 2) v = std::max(v, dg.lateral[r] * 0.98);
+      c::Assert(std::isfinite(v), "rule T1: non-finite derived sheet lateral");
+      out.lateral[r] = v;
+    }
+  }
+  if (out.ring == 0 && out.bone == 2) {
+    // Match retail DOA4 pleated skirt fluidity (kas01 radial flare 0.020, slightly livelier inertia & per-frame step).
+    if (out.coeff[2] < 0.55) out.coeff[2] = 0.55;
+    if (out.coeff[4] < 0.020) out.coeff[4] = 0.020;
+    if (out.coeff[9] < 0.012) out.coeff[9] = 0.012;
+  }
+  if (out.ring != 0 && out.bone == 0) {
+    // Open back-collar flap: remove DOAX2's outward radial flare (0.015) and strengthen downward drape
+    // (matching retail DOA4 bone-0 open sheets) so the collar lies flat on the upper back underneath character hair.
+    out.coeff[1] = 0.015;
+    out.coeff[4] = 0.0;
+    out.coeff[5] = 0.025;
   }
   if (!out.segment.empty()) {
-    for (double v : dg.segment) c::Assert(std::isfinite(v), "rule T1: non-finite derived sheet segment");
-    out.segment = dg.segment;
+    for (size_t col = 0; col < out.segment.size(); ++col) {
+      double v = dg.segment[col];
+      if (e.s.segment[col] == 99.0) {
+        v = 99.0;
+      } else if (src_dg && src_dg->segment[col] > 1e-9 && e.s.segment[col] > 0.0) {
+        v = e.s.segment[col] * (dg.segment[col] / src_dg->segment[col]);
+      }
+      c::Assert(std::isfinite(v), "rule T1: non-finite derived sheet segment");
+      out.segment[col] = v;
+    }
   }
   if (!out.anchor.empty()) {
-    for (const Vec3& a : dg.anchor)
+    for (size_t col = 0; col < out.anchor.size(); ++col) {
+      Vec3 a = dg.anchor[col];
+      if (have_srcv) {
+        // Match DOAX2's authored anchor (which lies on the unmapped top-ring seam vertex) to its converted DOA4 vertex,
+        // falling back to retargeting through maps.At(did) if no source vertex lies within 1 mm.
+        const Vec3 anc_x2{e.s.anchor[col][0] + o2[0], e.s.anchor[col][1] + o2[1], e.s.anchor[col][2] + o2[2]};
+        double best_d2 = 1e-6;
+        for (const auto& [k_src_, kk_, pp, ss_, ds_] : live) {
+          (void)k_src_;
+          (void)kk_;
+          (void)ss_;
+          (void)ds_;
+          for (size_t vi = 0; vi < pp->srcv.size(); ++vi) {
+            const Vec3& sp = pp->srcv[vi].pos;
+            const double dx = sp[0] - anc_x2[0], dy = sp[1] - anc_x2[1], dz = sp[2] - anc_x2[2];
+            const double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < best_d2) best_d2 = d2;
+          }
+        }
+        std::vector<double> hit;
+        if (best_d2 < 1e-6) {
+          const double tol = std::sqrt(best_d2) + 1e-5;
+          const double tol2 = tol * tol;
+          for (const auto& [k_src_, kk_, pp, ss_, ds_] : live) {
+            (void)k_src_;
+            (void)kk_;
+            (void)ss_;
+            (void)ds_;
+            for (size_t vi = 0; vi < pp->srcv.size(); ++vi) {
+              const Vec3& sp = pp->srcv[vi].pos;
+              const double dx = sp[0] - anc_x2[0], dy = sp[1] - anc_x2[1], dz = sp[2] - anc_x2[2];
+              if (dx * dx + dy * dy + dz * dz <= tol2) {
+                const Vec3& dp = pp->verts[vi].pos;
+                hit.push_back(dp[0] - H[0]);
+                hit.push_back(dp[1] - H[1]);
+                hit.push_back(dp[2] - H[2]);
+              }
+            }
+          }
+        }
+        if (!hit.empty()) {
+          double m3[3] = {0.0, 0.0, 0.0};
+          num::NpMeanAxis0(hit, 3, std::span<double>(m3, 3));
+          a = {m3[0], m3[1], m3[2]};
+        } else if (maps.maps.Contains(did)) {
+          const Vec3 c4 = maps.At(did)(anc_x2);
+          a = {c4[0] - H[0], c4[1] - H[1], c4[2] - H[2]};
+        }
+      }
       c::Assert(std::isfinite(a[0]) && std::isfinite(a[1]) && std::isfinite(a[2]),
                 "rule T1: non-finite derived sheet anchor");
-    out.anchor = dg.anchor;
+      out.anchor[col] = a;
+    }
   }
 
   out.shapes = PortSheetShapes(out.shapes, body, maps, bind4, chan2id);
+  if (out.ring != 0 && out.bone == 0 && !rows.empty() && !out.anchor.empty()) {
+    // Replace DOAX2's oversized horizontal bone-0 X-axis back capsule (which props the collar flap 16..48 mm off the
+    // upper back and slices through character hair such as Hitomi's korAA) with a bone-0 ellipsoid (kind 4) fitted
+    // tightly to the converted upper-back shirt and shoulder geometry (+1.5 mm standoff).
+    size_t target_idx = out.shapes.size();
+    for (size_t i = 0; i < out.shapes.size(); ++i) {
+      if (out.shapes[i].bone == 0 && out.shapes[i].kind == 2 && out.shapes[i].params[0] == 0.0) {
+        target_idx = i;
+        break;
+      }
+    }
+    if (target_idx < out.shapes.size()) {
+      const size_t mid = out.cols / 2;
+      const double y_anc = out.anchor[mid][1];
+      const double y_r1 = rows[0][mid][1];
+      const double y_lo = rows[rows.size() - 1][mid][1];
+      const double span_y = y_anc - y_lo;
+      double max_x = 0.0;
+      for (const Vec3& a : out.anchor) max_x = std::max(max_x, std::fabs(a[0]));
+      for (const auto& row : rows)
+        for (const Vec3& p : row) max_x = std::max(max_x, std::fabs(p[0]));
+      if (span_y > 0.01 && max_x > 0.01) {
+        const double cy = y_r1;
+        const double cz = -0.020;
+        const double rx = max_x * 1.55;
+        const double ry = span_y * 1.80;
+        constexpr double kMargin = 0.0015;
+        std::vector<const c::Part*> collar_parts;
+        collar_parts.reserve(e.kmap.size());
+        for (const auto& [k_src_, pp] : e.kmap) {
+          (void)k_src_;
+          collar_parts.push_back(pp);
+        }
+        std::vector<int64_t> scan_oids = {e.oid};
+        for (int64_t code : {int64_t(0x9108), int64_t(0x910E)}) {
+          if (const int64_t* oid = chan2id.Find(code)) {
+            if (*oid != e.oid) scan_oids.push_back(*oid);
+          }
+        }
+        double rz = 0.0;
+        bool any = false;
+        for (int64_t oid : scan_oids) {
+          if (oid < 0 || static_cast<size_t>(oid) >= objects.size() || !objects[static_cast<size_t>(oid)]) continue;
+          const c::Object& ob = *objects[static_cast<size_t>(oid)];
+          for (const c::Part* p : ob.ps) {
+            if (std::find(collar_parts.begin(), collar_parts.end(), p) != collar_parts.end()) continue;
+            for (const c::Vert& v : p->verts) {
+              const double lx = v.pos[0] - H[0];
+              const double ly = v.pos[1] - H[1];
+              const double lz = v.pos[2] - H[2];
+              if (lz >= -0.02 || std::fabs(lx) > max_x + 0.005) continue;
+              if (ly < y_lo || ly > y_anc - 0.015) continue;
+              const double ux = lx / rx;
+              const double uy = (ly - cy) / ry;
+              const double u = ux * ux + uy * uy;
+              if (u >= 0.90) continue;
+              const double need = (cz - (lz - kMargin)) / std::sqrt(1.0 - u);
+              if (need > rz) {
+                rz = need;
+                any = true;
+              }
+            }
+          }
+        }
+        if (any && rz > 0.02 && std::isfinite(rz)) {
+          sheet::Shape ellip;
+          ellip.bone = 0;
+          ellip.kind = 4;
+          ellip.params = {0.0, cy, cz, rx, ry, rz};
+          out.shapes[target_idx] = ellip;
+        }
+      }
+    }
+  }
   return out;
 }
 
@@ -829,7 +1062,8 @@ std::optional<Plan> Prep(const c::Model& suit, std::vector<std::optional<c::Obje
 }
 
 std::optional<SheetPlan> PrepSheets(const c::Model& suit, std::vector<std::optional<c::Object>>& objects,
-                                    const c::PyDict<int64_t, int64_t>& chan2id) {
+                                    const c::PyDict<int64_t, int64_t>& chan2id, const c::Model* body,
+                                    const c::Maps* maps, const c::PyDict<int64_t, Vec3>* bind4) {
   if (!suit.cat || U32(*suit.cat, 8) == 0) return std::nullopt;
   std::vector<sheet::Kind2Sheet> sheets = ReadDoax2Sheets(*suit.cat);
   if (sheets.empty()) return std::nullopt;
@@ -865,6 +1099,24 @@ std::optional<SheetPlan> PrepSheets(const c::Model& suit, std::vector<std::optio
       auto [oid, p] = hit[0];
       if (!obj(oid).pal.empty()) {
         // Move skinned accessory sheet parts (e.g., Christie's sailor collar back flap) onto the rigid sheet bone object.
+        // Re-map raw local vertices from the sheet's DOAX2 bone frame when body/maps are available, fixing accessories
+        // whose Hie matrix doubled their parent bone offset (e.g., Christie Obj 39 mat_y=+0.243 under chest wy=+0.243).
+        if (body && maps && p->attach && p->has_srcv && !p->srcv.empty() && p->srcv.size() == p->verts.size()) {
+          const int64_t did = DoaxBoneAt(s.bone);
+          if (suit.joint.Contains(p->obj_id) && body->joint.Contains(did) && maps->maps.Contains(did)) {
+            const Vec3 j_suit = suit.joint.At(p->obj_id);
+            const Vec3 j_body = body->joint.At(did);
+            const Vec3 sh = p->attach->shift;
+            const c::RetargetMap& f = maps->At(did);
+            for (size_t i = 0; i < p->verts.size(); ++i) {
+              const Vec3 v_local{p->srcv[i].pos[0] - j_suit[0] - sh[0], p->srcv[i].pos[1] - j_suit[1] - sh[1],
+                                 p->srcv[i].pos[2] - j_suit[2] - sh[2]};
+              const Vec3 g{v_local[0] + j_body[0], v_local[1] + j_body[1], v_local[2] + j_body[2]};
+              p->srcv[i].pos = g;
+              p->verts[i].pos = f(g);
+            }
+          }
+        }
         auto& from = obj(oid).ps;
         from.erase(std::find(from.begin(), from.end(), p));
         objects[frame]->ps.push_back(p);
@@ -891,6 +1143,240 @@ std::optional<SheetPlan> PrepSheets(const c::Model& suit, std::vector<std::optio
     se.oid = oid0;
     se.frame = frame;
     for (const auto& [k_src_, o_, pp] : kmap) se.kmap.emplace_back(k_src_, pp);
+
+    // Fix DOAX2 pleated skirt inner-fold z-fighting & glossy crease specular (e.g., col 7 at 0.48 mm depth + pow 50.0):
+    // 1. Ensure every pleat-fold inner vertex (O) is tucked behind its adjacent outer panel (Z) by >= 2.8..4.3 mm,
+    //    moving both outer-panel and fold-wall vertices identically so the mesh stays 0.000 mm watertight.
+    // 2. Replace the glossy pow=50.0 crease-wall material with matte cloth (pow=3.0, low specular) and recompute
+    //    crease-wall normals on tucked pleats so they tuck cleanly into shadow instead of flashing white.
+    if (se.s.ring == 0 && !se.s.offsets.empty() && bind4 && bind4->Contains(frame)) {
+      const size_t cols = se.s.cols, segs = se.s.segs, ng = cols * segs;
+      if (cols >= 3 && segs >= 2 && se.s.offsets.size() == ng) {
+        std::vector<std::vector<std::pair<c::Part*, size_t>>> runs;
+        std::vector<std::pair<c::Part*, size_t>> cur_run;
+        bool map_ok = true;
+        for (uint32_t w : se.s.map_words) {
+          if (w == 0xFFFFFFFFu) break;
+          const int64_t ks = (w >> 24) & 0x7F;
+          const uint32_t cont = w & 1u;
+          const uint64_t off = w & 0xFFFFFEu;
+          const auto it = std::find_if(se.kmap.begin(), se.kmap.end(), [&](const auto& kv) { return kv.first == ks; });
+          if (it == se.kmap.end()) {
+            map_ok = false;
+            break;
+          }
+          c::Part* pp = it->second;
+          const uint64_t ss = SrcStride(*pp);
+          if (ss == 0 || (off % ss) != 0 || (off / ss) >= pp->verts.size()) {
+            map_ok = false;
+            break;
+          }
+          cur_run.emplace_back(pp, static_cast<size_t>(off / ss));
+          if (cont == 0u) {
+            runs.push_back(std::move(cur_run));
+            cur_run.clear();
+          }
+        }
+        if (map_ok && cur_run.empty()) {
+          const Vec3 H = bind4->At(frame);
+          const size_t kNoRun = static_cast<size_t>(-1);
+          std::vector<size_t> z_run(ng, kNoRun), o_run(ng, kNoRun);
+          std::vector<Vec3> z_pos(ng), o_pos(ng);
+          std::set<std::pair<c::Part*, size_t>> o_verts;
+          size_t mc = 0;
+          for (size_t gi = 0; gi < ng && map_ok; ++gi) {
+            for (const Vec3& ov : se.s.offsets[gi]) {
+              if (mc >= runs.size()) {
+                map_ok = false;
+                break;
+              }
+              const bool is_zero = (ov[0] == 0.0 && ov[1] == 0.0 && ov[2] == 0.0);
+              if (is_zero && z_run[gi] == kNoRun) {
+                z_run[gi] = mc;
+              } else if (!is_zero && o_run[gi] == kNoRun) {
+                o_run[gi] = mc;
+                for (const auto& pv : runs[mc]) o_verts.insert(pv);
+              }
+              ++mc;
+            }
+          }
+          auto run_mean_loc = [&](size_t ri) -> Vec3 {
+            std::vector<double> flat;
+            flat.reserve(runs[ri].size() * 3);
+            for (const auto& [pp, vi] : runs[ri]) {
+              const Vec3& pos = pp->verts[vi].pos;
+              flat.push_back(pos[0] - H[0]);
+              flat.push_back(pos[1] - H[1]);
+              flat.push_back(pos[2] - H[2]);
+            }
+            double m3[3] = {0.0, 0.0, 0.0};
+            num::NpMeanAxis0(flat, 3, std::span<double>(m3, 3));
+            return {m3[0], m3[1], m3[2]};
+          };
+          auto unit3 = [](const Vec3& v) -> Vec3 {
+            const double l = std::sqrt(num::NpDotFused(v.data(), v.data(), 3));
+            return (l > 1e-12 && std::isfinite(l)) ? Vec3{v[0] / l, v[1] / l, v[2] / l} : Vec3{0.0, 0.0, 0.0};
+          };
+          auto cross3 = [](const Vec3& a, const Vec3& b) -> Vec3 {
+            return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+          };
+          if (map_ok) {
+            for (size_t gi = 0; gi < ng; ++gi) {
+              if (z_run[gi] != kNoRun) z_pos[gi] = run_mean_loc(z_run[gi]);
+              if (o_run[gi] != kNoRun) o_pos[gi] = run_mean_loc(o_run[gi]);
+            }
+            std::vector<uint8_t> tucked(ng, 0);
+            for (size_t col = 0; col < cols; ++col) {
+              const size_t col_l = (col + cols - 1) % cols;
+              const size_t col_r = (col + 1) % cols;
+              for (size_t r = 0; r < segs; ++r) {
+                const size_t gi = col * segs + r;
+                if (z_run[gi] == kNoRun || o_run[gi] == kNoRun) continue;
+                const size_t gi_l = col_l * segs + r;
+                const size_t gi_r = col_r * segs + r;
+                const size_t gi_up = col * segs + (r > 0 ? r - 1 : 1);
+                if (z_run[gi_l] == kNoRun || z_run[gi_r] == kNoRun || z_run[gi_up] == kNoRun) continue;
+                const Vec3& pz = z_pos[gi];
+                const double rl = std::sqrt(pz[0] * pz[0] + pz[2] * pz[2]);
+                if (!(rl > 1e-6)) continue;
+                const Vec3 rad{pz[0] / rl, 0.0, pz[2] / rl};
+                Vec3 ov{o_pos[gi][0] - pz[0], o_pos[gi][1] - pz[1], o_pos[gi][2] - pz[2]};
+                const double min_depth = 0.0028 + 0.0003 * static_cast<double>(r);
+                Vec3 shift{0.0, 0.0, 0.0};
+                const double inw = -(ov[0] * rad[0] + ov[2] * rad[2]);
+                if (inw < min_depth) {
+                  const double d = min_depth - inw;
+                  shift[0] -= d * rad[0];
+                  shift[2] -= d * rad[2];
+                  ov[0] -= d * rad[0];
+                  ov[2] -= d * rad[2];
+                }
+                const Vec3& pL = z_pos[gi_l];
+                const Vec3& pR = z_pos[gi_r];
+                const Vec3& pUp = z_pos[gi_up];
+                const Vec3 eL{pz[0] - pL[0], pz[1] - pL[1], pz[2] - pL[2]};
+                const Vec3 eR{pR[0] - pz[0], pR[1] - pz[1], pR[2] - pz[2]};
+                const Vec3 uL{pUp[0] - pL[0], pUp[1] - pL[1], pUp[2] - pL[2]};
+                const Vec3 uR{pUp[0] - pz[0], pUp[1] - pz[1], pUp[2] - pz[2]};
+                Vec3 nL = unit3(cross3(eL, uL));
+                if (num::NpDotFused(nL.data(), rad.data(), 3) < 0.0) nL = {-nL[0], -nL[1], -nL[2]};
+                Vec3 nR = unit3(cross3(eR, uR));
+                if (num::NpDotFused(nR.data(), rad.data(), 3) < 0.0) nR = {-nR[0], -nR[1], -nR[2]};
+                const Vec3 dL = unit3({pL[0] - pz[0], pL[1] - pz[1], pL[2] - pz[2]});
+                const Vec3 dR = unit3({pR[0] - pz[0], pR[1] - pz[1], pR[2] - pz[2]});
+                const Vec3& n_own =
+                    (num::NpDotFused(ov.data(), dL.data(), 3) > num::NpDotFused(ov.data(), dR.data(), 3)) ? nL : nR;
+                const double d_own = -num::NpDotFused(ov.data(), n_own.data(), 3);
+                if (d_own < min_depth) {
+                  const double d = min_depth - d_own;
+                  for (int c_i = 0; c_i < 3; ++c_i) {
+                    shift[c_i] -= d * n_own[c_i];
+                    ov[c_i] -= d * n_own[c_i];
+                  }
+                }
+                if (std::sqrt(num::NpDotFused(shift.data(), shift.data(), 3)) > 1e-6) {
+                  tucked[gi] = 1;
+                  for (int c_i = 0; c_i < 3; ++c_i) o_pos[gi][c_i] += shift[c_i];
+                  for (const auto& [pp, vi] : runs[o_run[gi]]) {
+                    for (int c_i = 0; c_i < 3; ++c_i) pp->verts[vi].pos[c_i] += shift[c_i];
+                  }
+                }
+              }
+            }
+            // Identify glossy pleat-fold crease mesh(es) (pow >= 20.0 overlapping O vertices), switch to matte cloth,
+            // and update crease-wall vertex normals on tucked pleats.
+            std::set<std::pair<c::Part*, size_t>> crease_verts;
+            for (const auto& [k_src_, pp] : se.kmap) {
+              (void)k_src_;
+              for (c::Bytes& m : pp->meshes) {
+                if (m.size() < 0xB4) continue;
+                const uint32_t start = U32(m, 0x10), count = U32(m, 0x14);
+                const double spow = F32(m, 0xB0);
+                if (!(spow >= 20.0)) continue;
+                bool hits_o = false;
+                std::vector<size_t> mverts;
+                mverts.reserve(count);
+                for (uint32_t k = 0; k < count; ++k) {
+                  const size_t io = (static_cast<size_t>(start) + k) * 2;
+                  if (io + 2 > pp->ib.size()) break;
+                  const uint16_t vi = static_cast<uint16_t>((uint32_t(pp->ib[io]) << 8) | pp->ib[io + 1]);
+                  if (vi == 0xFFFFu) continue;
+                  mverts.push_back(vi);
+                  if (o_verts.count({pp, vi})) hits_o = true;
+                }
+                if (!hits_o) continue;
+                // Matte dark cloth crease: pow 50.0 -> 3.0, low specular 0.08.
+                PutF32(m, 0xA0, 0.08);
+                PutF32(m, 0xA4, 0.08);
+                PutF32(m, 0xA8, 0.08);
+                PutF32(m, 0xB0, 3.0);
+                for (size_t vi : mverts) crease_verts.insert({pp, vi});
+              }
+            }
+            if (!crease_verts.empty()) {
+              for (size_t col = 0; col < cols; ++col) {
+                for (size_t r = 0; r < segs; ++r) {
+                  const size_t gi = col * segs + r;
+                  if (!tucked[gi]) continue;
+                  const size_t gi_nb = col * segs + (r + 1 < segs ? r + 1 : r - 1);
+                  if (z_run[gi_nb] == kNoRun) continue;
+                  const Vec3 e_ov{o_pos[gi][0] - z_pos[gi][0], o_pos[gi][1] - z_pos[gi][1],
+                                  o_pos[gi][2] - z_pos[gi][2]};
+                  const Vec3 e_dn = (r + 1 < segs)
+                                        ? Vec3{z_pos[gi_nb][0] - z_pos[gi][0], z_pos[gi_nb][1] - z_pos[gi][1],
+                                               z_pos[gi_nb][2] - z_pos[gi][2]}
+                                        : Vec3{z_pos[gi][0] - z_pos[gi_nb][0], z_pos[gi][1] - z_pos[gi_nb][1],
+                                               z_pos[gi][2] - z_pos[gi_nb][2]};
+                  const Vec3 nn0 = unit3(cross3(e_ov, e_dn));
+                  if (std::sqrt(num::NpDotFused(nn0.data(), nn0.data(), 3)) < 0.5) continue;
+                  for (size_t ri : {z_run[gi], o_run[gi]}) {
+                    for (const auto& [pp, vi] : runs[ri]) {
+                      if (!crease_verts.count({pp, vi})) continue;
+                      int nrm_off = -1, tan_off = -1, cur_off = 0;
+                      for (size_t ki = 0; ki < pp->kept.size() && ki < pp->raw_lens.size(); ++ki) {
+                        if (pp->kept[ki].usage == 3 && pp->kept[ki].ui == 0 && pp->raw_lens[ki] == 12)
+                          nrm_off = cur_off;
+                        if (pp->kept[ki].usage == 6 && pp->kept[ki].ui == 0 && pp->raw_lens[ki] == 12)
+                          tan_off = cur_off;
+                        cur_off += pp->raw_lens[ki];
+                      }
+                      if (nrm_off < 0) continue;
+                      const size_t base_r = vi * static_cast<size_t>(pp->raw_stride);
+                      const size_t no = base_r + static_cast<size_t>(nrm_off);
+                      if (no + 12 > pp->raws.size()) continue;
+                      const Vec3 old_n{F32(pp->raws, static_cast<int64_t>(no)),
+                                       F32(pp->raws, static_cast<int64_t>(no + 4)),
+                                       F32(pp->raws, static_cast<int64_t>(no + 8))};
+                      Vec3 nn = nn0;
+                      if (num::NpDotFused(nn.data(), old_n.data(), 3) < 0.0) nn = {-nn[0], -nn[1], -nn[2]};
+                      PutF32(pp->raws, no, nn[0]);
+                      PutF32(pp->raws, no + 4, nn[1]);
+                      PutF32(pp->raws, no + 8, nn[2]);
+                      if (tan_off >= 0) {
+                        const size_t to = base_r + static_cast<size_t>(tan_off);
+                        if (to + 12 <= pp->raws.size()) {
+                          const Vec3 old_t{F32(pp->raws, static_cast<int64_t>(to)),
+                                           F32(pp->raws, static_cast<int64_t>(to + 4)),
+                                           F32(pp->raws, static_cast<int64_t>(to + 8))};
+                          const double dtn = num::NpDotFused(old_t.data(), nn.data(), 3);
+                          const Vec3 nt = unit3({old_t[0] - dtn * nn[0], old_t[1] - dtn * nn[1], old_t[2] - dtn * nn[2]});
+                          if (std::sqrt(num::NpDotFused(nt.data(), nt.data(), 3)) > 0.5) {
+                            PutF32(pp->raws, to, nt[0]);
+                            PutF32(pp->raws, to + 4, nt[1]);
+                            PutF32(pp->raws, to + 8, nt[2]);
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
     plan.push_back(std::move(se));
   }
   return plan;
@@ -1120,6 +1606,95 @@ std::vector<uint8_t> MergeHead(std::span<const uint8_t> head, std::span<const ui
   h.at(static_cast<size_t>(q) + 8 * ents.size()) = 0xFF;
   h.insert(h.end(), cs.begin(), cs.end());
   return h;
+}
+
+void CullCoveredSleeveSkin(std::vector<std::optional<c::Object>>& objects,
+                           const c::PyDict<int64_t, int64_t>& chan2id, const c::Model& body, const c::Model& suit) {
+  constexpr double kNeckKeepX = 0.085;
+  constexpr double kCuffOverlap = 0.020;
+  constexpr std::array<std::pair<int64_t, int64_t>, 2> kPairs = {{{0x9108, 0x9008}, {0x910E, 0x900E}}};
+  for (const auto& [sh_code, arm_code] : kPairs) {
+    const int64_t* sh_oid = chan2id.Find(sh_code);
+    const int64_t* arm_oid = chan2id.Find(arm_code);
+    if (!sh_oid || !arm_oid) continue;
+    if (*sh_oid < 0 || static_cast<size_t>(*sh_oid) >= objects.size() || !objects[static_cast<size_t>(*sh_oid)])
+      continue;
+    if (*arm_oid < 0 || static_cast<size_t>(*arm_oid) >= objects.size() || !objects[static_cast<size_t>(*arm_oid)])
+      continue;
+    c::Object& sh_ob = *objects[static_cast<size_t>(*sh_oid)];
+    const c::Object& arm_ob = *objects[static_cast<size_t>(*arm_oid)];
+
+    // Verify the shoulder has suit sleeve geometry and find the sleeve cuff / upper-arm skin boundary.
+    bool has_sh_suit = false;
+    for (const c::Part* p : sh_ob.ps)
+      if (p->model == &suit && !p->verts.empty()) has_sh_suit = true;
+    if (!has_sh_suit) continue;
+
+    double arm_seam_x = 1e9, cuff_x = 0.0;
+    for (const c::Part* p : arm_ob.ps) {
+      if (p->model == &body) {
+        for (const c::Vert& v : p->verts) arm_seam_x = std::min(arm_seam_x, std::fabs(v.pos[0]));
+      } else if (p->model == &suit) {
+        for (const c::Vert& v : p->verts) cuff_x = std::max(cuff_x, std::fabs(v.pos[0]));
+      }
+    }
+    if (arm_seam_x > 1e8 || cuff_x <= 0.0) continue;
+    const double arm_keep_x = std::min(arm_seam_x, cuff_x) - kCuffOverlap;
+    if (arm_keep_x <= kNeckKeepX) continue;
+
+    for (c::Part* p : sh_ob.ps) {
+      if (p->model != &body || p->native || p->ib.empty() || p->icount == 0) continue;
+      if (p->ib.size() != static_cast<size_t>(p->icount) * 2) continue;
+      const std::vector<uint16_t> idx = be::Reader(std::span<const uint8_t>(p->ib.data(), p->ib.size())).U16s(0, p->icount);
+      std::vector<uint16_t> out;
+      std::vector<tpr::Bytes> meshes;
+      meshes.reserve(p->meshes.size());
+      size_t kept = 0;
+      for (const tpr::Bytes& m : p->meshes) {
+        const size_t at = out.size();
+        const uint32_t st = U32(m, 0x10), cnt = U32(m, 0x14);
+        const size_t lo = std::min<size_t>(st, idx.size());
+        const size_t hi = std::min<size_t>(static_cast<uint64_t>(st) + cnt, idx.size());
+        std::vector<uint16_t> run;
+        for (size_t k = lo; k < hi; ++k) {
+          const uint16_t vi = idx[k];
+          if (vi == 0xFFFF) {
+            run.clear();
+            continue;
+          }
+          run.push_back(vi);
+          if (run.size() >= 3) {
+            const uint16_t a = run[run.size() - 3], b = run[run.size() - 2], c = run[run.size() - 1];
+            if (a == b || b == c || a == c) continue;
+            if (a >= p->verts.size() || b >= p->verts.size() || c >= p->verts.size()) continue;
+            const double xa = std::fabs(p->verts[a].pos[0]);
+            const double xb = std::fabs(p->verts[b].pos[0]);
+            const double xc = std::fabs(p->verts[c].pos[0]);
+            const double x_min = std::min({xa, xb, xc});
+            const double x_max = std::max({xa, xb, xc});
+            if (x_min < kNeckKeepX || x_max >= arm_keep_x) {
+              const std::array<uint16_t, 3> tri =
+                  (run.size() % 2) ? std::array<uint16_t, 3>{a, b, c} : std::array<uint16_t, 3>{b, a, c};
+              out.insert(out.end(), {tri[0], tri[1], tri[2], uint16_t(0xFFFF)});
+              ++kept;
+            }
+          }
+        }
+        if (out.size() == at) out.insert(out.end(), {uint16_t(0), uint16_t(0), uint16_t(0), uint16_t(0xFFFF)});
+        meshes.push_back(tpr::MeshPatch(m, std::nullopt, std::nullopt, at, out.size() - at));
+      }
+      if (kept == 0) continue;
+      tpr::Bytes ib;
+      ib.reserve(out.size() * 2);
+      for (uint16_t vi : out) {
+        ib.push_back(static_cast<uint8_t>(vi >> 8));
+        ib.push_back(static_cast<uint8_t>(vi));
+      }
+      p->ib = std::move(ib);
+      p->icount = static_cast<uint32_t>(out.size());
+      p->meshes = std::move(meshes);
+    }
+  }
 }
 
 }  // namespace doa4::suitconv::chains
