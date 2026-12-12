@@ -23,8 +23,7 @@ import changelog_section  # noqa: E402
 import release_stage  # noqa: E402
 
 BINARY = "dead_or_alive_4"
-RB_BINARY = "dead_or_alive_4_rb"
-BINARIES = (BINARY, RB_BINARY)
+BINARIES = (BINARY,)
 REQUIRED_LIB = "librexapp.so"
 LIB_PREFIXES = ("librex", "libSDL3", "libTracyClient", "libc++", "libunwind")
 INNER_SUMS = "SHA256SUMS.txt"

@@ -5675,7 +5675,8 @@ void TestRuntimeCap1024Refuses1025th() {
 }
 
 void TestDoa3NeckPackageMovesHeadWithZeroPortraitRaise() {
-  const float r_bass = portrait::RaiseFor(portrait::kRows, 9, 0);
+  // d40b2164 aligned DOA3 portraits via portrait::kDoa3Rows (Bass = char 9 raises by kDoa3Rows).
+  const float r_bass = portrait::RaiseFor(portrait::kDoa3Rows, 9, 0);
   CHECK(r_bass != 0.0f);
   const NeckRowSpec bass_row = {9, kRowA.v};
   Scratch s("doa3_portrait_guard");
@@ -5689,6 +5690,8 @@ void TestDoa3NeckPackageMovesHeadWithZeroPortraitRaise() {
   BoxGate(1);
   SetFrame(100);
   const Bytes cam_before = Cameras();
+  const Bytes cam_want = Lowered(cam_before, 1, r_bass);
+  CHECK(cam_want != cam_before);
   const Bytes pal_before = Palettes();
   const neck::Words9 moved_words = neck::Moved(fx.pristine, fx.chest, bass_row.v, fx.h4);
   const Bytes pal_moved = WithWords(pal_before, 0, moved_words);
@@ -5698,44 +5701,48 @@ void TestDoa3NeckPackageMovesHeadWithZeroPortraitRaise() {
   NeckApply();
   CHECK(Palettes() == pal_moved);
   BoxDraw();
-  CHECK(AllInside(cam_before));
-  CHECK(g_box.recopy.empty());
+  CHECK(AllInside(cam_want));
+  CHECK(!g_box.recopy.empty());
   CHECK(Cameras() == cam_before);
   NeckRestore();
   CHECK(Palettes() == pal_before);
   PortraitFrames(599, true);
   CheckNeckProgress({.corrections = 600});
-  CheckPortraitProgress({.zero_row = 600});
+  CheckPortraitProgress({.raised = 600});
   if (g_failures) DumpLog();
 }
 
 void TestDoa3VsDoa2uNeckPortraitContrast() {
-  const float r_bass = portrait::RaiseFor(portrait::kRows, 9, 0);
-  CHECK(r_bass != 0.0f);
-  const NeckRowSpec bass_a = {9, kRowA.v};
-  const NeckRowSpec bass_b = {9, kRowB.v};
+  // Hayate (character 11) is in kDoa3Rows (DOA3-only neck raise) and absent from DOA2U kRows,
+  // verifying that doa3/* and doa2u/* dispatch to their respective tables.
+  const float r_hayate_doa3 = portrait::RaiseFor(portrait::kDoa3Rows, 11, 0);
+  const float r_hayate_doa2u = portrait::RaiseFor(portrait::kRows, 11, 0);
+  CHECK(r_hayate_doa3 != 0.0f);
+  CHECK(r_hayate_doa2u == 0.0f);
+  const NeckRowSpec hyt_a = {11, kRowA.v};
+  const NeckRowSpec hyt_b = {11, kRowB.v};
   Scratch s("doa3_vs_doa2u_portrait");
-  InstallNeck({NeckEntry(s, "doa3/bas00 bas00-pv.tpr", BuildResource(), &bass_a),
-               NeckEntry(s, "doa2u/bas00 bas00-pv.tpr", BuildResource2(), &bass_b)});
+  InstallNeck({NeckEntry(s, "doa3/hyt00 hyt00-pv.tpr", BuildResource(), &hyt_a),
+               NeckEntry(s, "doa2u/hyt00 hyt00-pv.tpr", BuildResource2(), &hyt_b)});
   BindTo(kModel, kResource);
   BindTo(kModelB, kResource2);
-  const NeckFx fx0 = NeckGuest(0, 0, 0, 9);
-  const NeckFx fx1 = NeckGuest(1, 1, 1, 9);
+  const NeckFx fx0 = NeckGuest(0, 0, 0, 11);
+  const NeckFx fx1 = NeckGuest(1, 1, 1, 11);
   NeckOwner(0, 0, kHolder, kModel);
   NeckOwner(1, 1, kHolder2, kModelB);
-  CheckNeckFixture(fx0, bass_a.v);
-  CheckNeckFixture(fx1, bass_b.v);
+  CheckNeckFixture(fx0, hyt_a.v);
+  CheckNeckFixture(fx1, hyt_b.v);
   FillCameras();
   BoxPanel(0, 0, true);
   BoxPanel(1, 1, true);
   BoxGate(1);
   SetFrame(100);
   const Bytes cam_before = Cameras();
-  const Bytes cam_want = Lowered(cam_before, 1, r_bass);
+  const Bytes cam_want = Lowered(cam_before, 0, r_hayate_doa3);
   CHECK(cam_want != cam_before);
   const Bytes pal_before = Palettes();
-  const neck::Words9 w0 = neck::Moved(fx0.pristine, fx0.chest, bass_a.v, fx0.h4);
-  const neck::Words9 w1 = neck::Moved(fx1.pristine, fx1.chest, bass_b.v, fx1.h4);
+  const neck::Words9 w0 = neck::Moved(fx0.pristine, fx0.chest, hyt_a.v, fx0.h4);
+  const neck::Words9 w1 = neck::Moved(fx1.pristine, fx1.chest, hyt_b.v, fx1.h4);
   const Bytes pal_moved = WithWords(WithWords(pal_before, 0, w0), 1, w1);
   g_box = {};
   g_box.loop_end = true;

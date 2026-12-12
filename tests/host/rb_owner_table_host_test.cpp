@@ -165,8 +165,11 @@ void TestAuditedRollbackTable() {
   const auto ranges = doa4::rb::owner::AuditedRollbackRanges();
   Check("audited rollback ranges count matches entries", ranges.size() == entries.size());
 
-  const std::filesystem::path table_path =
+  std::filesystem::path table_path =
       std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "tools" / "rb_rung2_owner_table.txt";
+  if (!std::filesystem::exists(table_path)) {
+    table_path = std::filesystem::path("..") / ".." / "tools" / "rb_rung2_owner_table.txt";
+  }
   std::ifstream in(table_path, std::ios::binary);
   std::ostringstream ss;
   ss << in.rdbuf();

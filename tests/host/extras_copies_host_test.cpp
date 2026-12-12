@@ -1126,7 +1126,9 @@ static void AllocationSweep(bool sticky) {
   // DOA4_EXTRAS_ALLOC_FULL=1: every K (stride 1; about 45 s a mode)
   const char* full_env = std::getenv("DOA4_EXTRAS_ALLOC_FULL");
   const bool full = full_env && std::string(full_env) == "1";
-  const long long stride = full ? 1 : 7;
+  // Scale stride with total allocations (~2,500 evenly-spaced Ks plus all boundary windows) so kSlimV2's
+  // ~165k allocations stay well under CI's 600s host-test timeout while keeping full boundary coverage.
+  const long long stride = full ? 1 : std::max<long long>(7, total / 2500);
   std::vector<long long> ks;
   for (long long k = 1; k <= total; ++k)
     if (k % stride == 0 || k <= 64 || (k > b2 - 64 && k <= b2 + 8) || (k > b3 - 64 && k <= b3 + 8) || k > total - 200)

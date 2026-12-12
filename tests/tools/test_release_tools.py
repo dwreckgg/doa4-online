@@ -5745,7 +5745,6 @@ def make_linux_build(build_dir, marker="release"):
     else:
         exe_bytes = b"\x7fELF" + b"x" * 1024
     write(os.path.join(build_dir, "dead_or_alive_4"), exe_bytes)
-    write(os.path.join(build_dir, "dead_or_alive_4_rb"), exe_bytes)
     for lib in ("librexapp.so", "librexbase.so", "librexkernel.so", "libSDL3.so.0.2.0", "libTracyClient.so"):
         write(os.path.join(build_dir, lib), b"\x7fELF" + lib.encode("ascii"))
     # Create intra-dir SONAME symlink when OS allows (Linux or Windows Developer Mode)
@@ -5781,13 +5780,12 @@ def test_linux_stage_exact_set_and_tarball(root):
           f"linux stage: SHA256SUMS-linux.txt hashes the tarball: {sums_text!r}")
     with tarfile.open(tar_path, "r:gz") as tf:
         members = {m.name: m for m in tf.getmembers()}
-        want_regular = ["dead_or_alive_4", "dead_or_alive_4_rb", "libSDL3.so.0.2.0", "libTracyClient.so", "librexapp.so", "librexbase.so", "librexkernel.so"]
+        want_regular = ["dead_or_alive_4", "libSDL3.so.0.2.0", "libTracyClient.so", "librexapp.so", "librexbase.so", "librexkernel.so"]
         for name in want_regular + ["SHA256SUMS.txt", "THIRD_PARTY_NOTICES.md", "README-netplay.txt"]:
             check(name in members, f"linux tarball: contains {name}")
-        for bname in ("dead_or_alive_4", "dead_or_alive_4_rb"):
-            if bname in members:
-                check((members[bname].mode & 0o777) == 0o755,
-                      f"linux tarball: {bname} mode 0755: {oct(members[bname].mode)}")
+        if "dead_or_alive_4" in members:
+            check((members["dead_or_alive_4"].mode & 0o777) == 0o755,
+                  f"linux tarball: dead_or_alive_4 mode 0755: {oct(members['dead_or_alive_4'].mode)}")
         if can_symlink:
             check("libSDL3.so.0" in members and members["libSDL3.so.0"].issym()
                   and members["libSDL3.so.0"].linkname == "libSDL3.so.0.2.0",
@@ -5795,7 +5793,7 @@ def test_linux_stage_exact_set_and_tarball(root):
         inner_sums = tf.extractfile("SHA256SUMS.txt").read().decode("ascii")
         expected_inner = "".join(
             f"{hashlib.sha256(read(os.path.join(build, n))).hexdigest()}  {n}\n"
-            for n in ["dead_or_alive_4", "dead_or_alive_4_rb"] + sorted(want_regular[2:], key=lambda s: (s.lower(), s))
+            for n in ["dead_or_alive_4"] + sorted(want_regular[1:], key=lambda s: (s.lower(), s))
         )
         check(inner_sums == expected_inner, f"linux tarball: inner SHA256SUMS.txt matches binary + regular .so files:\n{inner_sums!r}\nvs\n{expected_inner!r}")
         readme = tf.extractfile("README-netplay.txt").read().decode("utf-8")
