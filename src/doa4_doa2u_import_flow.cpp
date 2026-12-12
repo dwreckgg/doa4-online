@@ -156,7 +156,8 @@ struct ChildJobAdapter : Job {
 }  // namespace
 
 std::unique_ptr<Job> StartChildJob(const JobRequest& request, std::string* error) {
-  std::unique_ptr<ChildJob> child = ChildJob::Start(request.exe, request.args, request.cwd, request.log, error);
+  std::unique_ptr<ChildJob> child =
+      ChildJob::Start(request.exe, request.args, request.cwd, request.log, error, /*reject_cfg=*/true);
   if (!child) return nullptr;
   auto job = std::make_unique<ChildJobAdapter>();
   job->child = std::move(child);

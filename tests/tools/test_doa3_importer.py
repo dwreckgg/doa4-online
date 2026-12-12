@@ -803,6 +803,32 @@ class TestDoa3FixRound1(unittest.TestCase):
         self.assertEqual([(r["index"], r["tag"]) for r in parsed["rows"]], [(0, 0)])
         self.assertEqual([(b, o) for b, o, _ in parsed["binds"]], [(0, 0)])
 
+    def test_cfg_enabled_refused_before_conversion(self):
+        from tools.doa3_importer import ImportRefused, importer
+
+        lines = []
+        called = []
+        with mock.patch("tools.doa3_importer.importer.sources.check_doa4", return_value={"key": "rev1"}), \
+             mock.patch("tools.doa3_importer.importer.sources.check_doa3",
+                        return_value={"xbe": self.xbe_path, "afs_folder": self.doa3}), \
+             mock.patch("tools.doa3_importer.importer.default_cfg_enabled", return_value=True), \
+             self.assertRaises(ImportRefused) as cm:
+            importer.run_import(
+                self.ud,
+                engine_dir=self.engine,
+                game_dir=self.game,
+                doa3_dir=self.doa3,
+                convert_fn=lambda *a, **k: called.append(a),
+                from_game=True,
+                progress=lines.append,
+            )
+        e = cm.exception
+        self.assertEqual((e.code, e.path), ("other", sys.executable))
+        self.assertIn("Control Flow Guard (CFG)", str(e))
+        self.assertEqual(called, [])
+        ref_lines = [ln for ln in lines if ln.startswith("@refused other ")]
+        self.assertEqual(len(ref_lines), 1)
+        self.assertIn("Control Flow Guard (CFG)", ref_lines[0])
 
 
 if __name__ == "__main__":

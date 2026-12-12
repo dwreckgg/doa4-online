@@ -93,6 +93,12 @@ DEFAULT_EXPECTED = os.path.join(DATA_DIR, "expected_outputs.json")
 CANNOT_TELL = "cannot tell whether DOA4 is running"
 CLOSE_FIRST = "close DOA4 first"
 HELD = "DOA4 or another program has a file in it open"
+_PROCESS_CFG_POLICY = 7  # ProcessControlFlowGuardPolicy (winnt.h)
+CFG_REFUSAL = (
+    "Windows Control Flow Guard (CFG) is enabled for this Python process, which conflicts with the importer's "
+    "emulator (0xC0000409); turn CFG off for this python.exe in Windows Security "
+    "(Exploit protection -> Program settings)"
+)
 XBE_ERRORS = (ValueError, struct.error, IndexError)
 RENAME_CHECK = re.compile(r"doa2u\.rename-check-(\d{8}-\d{6})(?:-(\d+))?\Z")
 GUARDS = {"nt": "the DOA4 process check (tasklist) and the rename round trip of costumes/doa2u (any open handle "
@@ -158,6 +164,31 @@ def default_game_running(system=None) -> bool:
     if p.returncode != 0:
         raise ImportRefused(CANNOT_TELL, "exit %d" % p.returncode)
     return any(needle in line for line in (p.stdout or "").lower().splitlines())
+
+
+def default_cfg_enabled(system=None) -> bool:
+    """True when Windows Control Flow Guard (CFG) is active on the current process (issue #57).
+    Unicorn's non-unwinding setjmp/longjmp fast-fails with 0xC0000409 when CFG is forced on."""
+    if (os.name if system is None else system) != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.GetProcessMitigationPolicy.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t
+        ]
+        k32.GetProcessMitigationPolicy.restype = wintypes.BOOL
+        flags = wintypes.DWORD(0)
+        if not k32.GetProcessMitigationPolicy(
+            k32.GetCurrentProcess(), _PROCESS_CFG_POLICY, ctypes.byref(flags), ctypes.sizeof(flags)
+        ):
+            return False
+        return bool(flags.value & 1)
+    except (AttributeError, OSError):
+        return False
 
 
 # --------------------------------------------------------------------------------------------- file system seams
@@ -314,6 +345,10 @@ class _Run:
     def process_check(self):
         if self.game_running():
             raise ImportRefused(CLOSE_FIRST, "%s is running" % GAME_IMAGE)
+
+    def cfg_check(self):
+        if default_cfg_enabled():
+            raise ImportRefused(sys.executable, CFG_REFUSAL)
 
     # 3
     def leftovers(self):
@@ -660,6 +695,8 @@ class _Run:
             raise ImportRefused(self.ud, "the import stopped while %s (%s)" % (self.step, e)) from e
 
     def locked_steps(self):
+        self.step = "checking Windows Control Flow Guard (CFG)"
+        self.cfg_check()
         self.step = "handling the leftover states"
         self.leftovers()
         if self.from_game:

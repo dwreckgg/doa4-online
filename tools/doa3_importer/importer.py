@@ -21,10 +21,15 @@ from . import DATA_DIR, ImportRefused, LOCKED, NO_SPACE, NO_WRITE, OTHER, READ_E
 
 if __package__ and "." in __package__:
     from .. import doa2u_importer as _doa2u
+    from ..doa2u_importer import importer as _doa2u_importer
     from ..doa2u_importer import templates
 else:
     import doa2u_importer as _doa2u
+    from doa2u_importer import importer as _doa2u_importer
     from doa2u_importer import templates
+
+default_cfg_enabled = _doa2u_importer.default_cfg_enabled
+CFG_REFUSAL = _doa2u_importer.CFG_REFUSAL
 
 DEFAULT_EXPECTED = os.path.join(DATA_DIR, "expected_outputs.json")
 GAME_IMAGE = "dead_or_alive_4.exe"
@@ -312,7 +317,13 @@ class _Run:
         if self.game_running():
             raise ImportRefused(CLOSE_FIRST, f"{GAME_IMAGE} is running")
 
+    def cfg_check(self):
+        if default_cfg_enabled():
+            raise ImportRefused(sys.executable, CFG_REFUSAL)
+
     def locked_steps(self):
+        self.step = "checking Windows Control Flow Guard (CFG)"
+        self.cfg_check()
         self.step = "handling the leftover states"
         self.leftovers()
         if self.from_game:

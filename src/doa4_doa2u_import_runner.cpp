@@ -200,7 +200,7 @@ HANDLE CreateLog(const std::filesystem::path& log, std::filesystem::path* create
 
 std::unique_ptr<ChildJob> ChildJob::Start(const std::filesystem::path& exe, const std::vector<std::wstring>& args,
                                           const std::filesystem::path& cwd, const std::filesystem::path& log,
-                                          std::string* error) {
+                                          std::string* error, bool reject_cfg) {
   std::string scratch;
   std::string& err = error != nullptr ? *error : scratch;
   std::vector<std::wstring> argv;
@@ -280,6 +280,19 @@ std::unique_ptr<ChildJob> ChildJob::Start(const std::filesystem::path& exe, cons
     err = WinError(("cannot start " + Utf8(exe)).c_str(), start_error);
     return nullptr;
   }
+  if (reject_cfg) {
+    PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY cfg{};
+    if (GetProcessMitigationPolicy(pi.hProcess, ProcessControlFlowGuardPolicy, &cfg, sizeof(cfg)) &&
+        cfg.EnableControlFlowGuard) {
+      err = "Windows Control Flow Guard (CFG) is enabled for " + Utf8(exe) +
+            ", which conflicts with the importer's emulator; turn CFG off for this python.exe in Windows Security "
+            "(Exploit protection -> Program settings)";
+      TerminateProcess(pi.hProcess, kKilledExitCode);
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+      return nullptr;
+    }
+  }
   if (!AssignProcessToJobObject(job_h, pi.hProcess)) {
     err = WinError("cannot put the child in its job object", GetLastError());
     TerminateProcess(pi.hProcess, kKilledExitCode);
@@ -329,7 +342,7 @@ int ChildJob::active_processes() const {
 
 std::unique_ptr<ChildJob> ChildJob::Start(const std::filesystem::path&, const std::vector<std::wstring>&,
                                           const std::filesystem::path&, const std::filesystem::path&,
-                                          std::string* error) {
+                                          std::string* error, bool) {
   if (error != nullptr) *error = "unsupported";
   return nullptr;
 }

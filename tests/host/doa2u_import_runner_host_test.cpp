@@ -451,6 +451,21 @@ void TestChildBasics() {
   CHECK(err.find("cannot create the log") != std::string::npos);
 }
 
+void TestChildRejectCfg() {
+  Group("child_reject_cfg");
+  // Windows cmd.exe (%ComSpec%) is compiled with /GUARD:CF, so reject_cfg=true must refuse it while still suspended.
+  std::string err;
+  const auto before = ChildrenOf(GetCurrentProcessId(), L"cmd.exe");
+  const fs::path log = g_dir / "cfg_reject.log";
+  auto j = imp::ChildJob::Start(ComSpec(), {L"/d", L"/c", L"echo should_not_run"}, g_dir, log, &err,
+                                /*reject_cfg=*/true);
+  CHECK(j == nullptr);
+  CHECK(err.find("Control Flow Guard (CFG)") != std::string::npos);
+  CHECK(err.find("Exploit protection") != std::string::npos);
+  CHECK(ReadAll(log).empty());
+  CHECK(ChildrenOf(GetCurrentProcessId(), L"cmd.exe") == before);
+}
+
 void TestChildKill() {
   Group("child_kill");
   std::string err;
@@ -528,6 +543,7 @@ void EndSurvivors() {
 void TestChild() {
 #if defined(_WIN32)
   TestChildBasics();
+  TestChildRejectCfg();
   TestChildKill();
   TestChildDestructor();
   TestChildHandleList();

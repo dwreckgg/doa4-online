@@ -71,10 +71,12 @@ inline constexpr unsigned kKilledExitCode = 0xC000013A;
 // Kill ends the whole tree (TerminateJobObject with kKilledExitCode); so does the destructor, by closing the job.
 class ChildJob {
  public:
-  // Null on failure, with the reason in *error (when error is not null).
+  // Null on failure, with the reason in *error (when error is not null). When reject_cfg is true on Windows, a child
+  // created with Control Flow Guard (CFG) enabled is terminated while still suspended and refused (Unicorn's longjmp
+  // fast-fails with 0xC0000409 under CFG).
   static std::unique_ptr<ChildJob> Start(const std::filesystem::path& exe, const std::vector<std::wstring>& args,
                                          const std::filesystem::path& cwd, const std::filesystem::path& log,
-                                         std::string* error);
+                                         std::string* error, bool reject_cfg = false);
   ~ChildJob();
   ChildJob(const ChildJob&) = delete;
   ChildJob& operator=(const ChildJob&) = delete;
