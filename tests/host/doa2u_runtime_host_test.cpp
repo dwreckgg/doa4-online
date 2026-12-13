@@ -779,6 +779,7 @@ extern "C" void doa4_random_costume_finish_commit(uint8_t*, uint32_t, int, uint8
 extern "C" bool doa4_costume_filter_slot_allowed(const uint8_t*, int) { return false; }
 extern "C" uint32_t doa4_costume_filter_list_count(const uint8_t*, uint32_t, int) { return 0; }
 extern "C" bool doa4_costume_filter_random_enabled() { return false; }
+extern "C" uint32_t doa4_taken_mirror_rows(const uint8_t*, uint32_t, int, int, int, int) { return 0; }
 DOA2U_TEST_IMP(sub_82526B78)
 DOA2U_TEST_IMP(sub_825249A0)  // Task 8's reset hooks (no case drives them either)
 DOA2U_TEST_IMP(sub_82524D78)

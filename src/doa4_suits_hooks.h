@@ -38,9 +38,12 @@ uint32_t InstalledLabelTable();
 
 // The costume list as a 13-row window (costume limit plan Task 13, ruling C112; doa4_select_window.h): from this call
 // on, the hook on sub_82528190 draws every list with our copy of the drawer (doa4_select_drawer.cpp) instead of the
-// original. A LOBBY process only, called from SetUpLabels before any guest code runs; never called (a match process),
-// the hook runs the 0.3.8 path. `ink`: the digit cells' ink extents when they were composed and installed, else null.
-void InstallSelectWindow(const labels::DigitInk* ink);
+// original. Called from SetUpLabels before any guest code runs (with `random_slot = true` in offline/DOA ONLINE
+// lobbies and `random_slot = false` in Direct-IP match/record/replay runs). `ink`: the digit cells' ink extents when
+// they were composed and installed, else null.
+void InstallSelectWindow(const labels::DigitInk* ink, bool random_slot = true);
+// True when the 13-row select window is installed with the per-character RANDOM row enabled (and !np::Online()).
+bool SelectWindowRandomSlot();
 // What a row of the window is made of, from the installed state and the sheet-6 pointer word `pointer_word` (as the
 // drawer reads it): the button + digits with the lobby table still named by the word and the digit ink, the blank cell
 // with that table but no ink, the game's own label ids otherwise.

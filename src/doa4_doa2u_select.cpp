@@ -103,7 +103,7 @@ DimsByCharacter DimsFromApply(const std::vector<costumes::Applied>& applied, con
     const size_t k = applied_rows[j];
     if (k >= list.size() || !list[k].outfit) continue;
     const library::Outfit& o = *list[k].outfit;
-    const Dims dims{o.underwear, int(o.parts.size())};
+    const Dims dims{o.underwear, int(o.parts.size()), o.colour_rows && o.parts.size() > 1};
     if (dims.underwear <= 1 && dims.rows <= 1) continue;
     out[applied[j].character].push_back({int(applied[j].model), dims});
   }
@@ -138,6 +138,40 @@ std::optional<int> CommitDecision(Players& players, int player, uint32_t lr, int
   return variant;
 }
 
+bool AllRowsTaken(int rows, uint32_t taken_mask) {
+  if (rows <= 0) return true;
+  if (rows >= 32) return taken_mask == 0xFFFFFFFFu;
+  const uint32_t all_bits = (1u << uint32_t(rows)) - 1u;
+  return (taken_mask & all_bits) == all_bits;
+}
+
+int FirstUntakenRow(int rows, uint32_t taken_mask, int start) {
+  if (rows <= 0) return -1;
+  const int s = ((start % rows) + rows) % rows;
+  for (int i = 0; i < rows; ++i) {
+    const int r = (s + i) % rows;
+    if (r >= 32 || (taken_mask & (1u << uint32_t(r))) == 0u) return r;
+  }
+  return -1;
+}
+
+int StepUntakenRow(int cursor, int step, int rows, uint32_t taken_mask) {
+  if (rows <= 0) return -1;
+  const int cur = ((cursor % rows) + rows) % rows;
+  if (step == 0) {
+    if (cur >= 32 || (taken_mask & (1u << uint32_t(cur))) == 0u) return cur;
+    return FirstUntakenRow(rows, taken_mask, cur);
+  }
+  const int dir = step > 0 ? 1 : -1;
+  const int mag = step > 0 ? step : -step;
+  int r = ((cur + dir * (mag % rows)) % rows + rows) % rows;
+  for (int i = 0; i < rows; ++i) {
+    if (r >= 32 || (taken_mask & (1u << uint32_t(r))) == 0u) return r;
+    r = ((r + dir) % rows + rows) % rows;
+  }
+  return -1;
+}
+
 SelectStep OnSelect(Players& players, const SelectFrame& frame, const std::function<bool()>& direction_step,
                     const std::function<void()>& original, const std::function<void()>& opened) {
   if (frame.player < 0 || frame.player >= kPlayers) {
@@ -147,7 +181,10 @@ SelectStep OnSelect(Players& players, const SelectFrame& frame, const std::funct
   Player& p = players[size_t(frame.player)];
   if (p.open) return SelectStep::kConsumed;
   if (frame.dims != nullptr && frame.dims->rows > 1 && ConfirmButton(frame.pressed) && !direction_step()) {
-    p = Player{true, 0, Underwear(frame.pressed, frame.dims->underwear), frame.costume};
+    const uint32_t mask = frame.dims->mirror_variants ? frame.taken_rows : 0u;
+    const int first_row = FirstUntakenRow(frame.dims->rows, mask, 0);
+    if (first_row < 0) return SelectStep::kConsumed;
+    p = Player{true, first_row, Underwear(frame.pressed, frame.dims->underwear), frame.costume};
     opened();
     return SelectStep::kOpened;
   }
@@ -156,15 +193,39 @@ SelectStep OnSelect(Players& players, const SelectFrame& frame, const std::funct
 }
 
 ListStep OnOpenList(Player& p, int step, uint32_t pressed, const Dims* dims, const std::function<void(uint32_t)>& sound,
-                    const std::function<void()>& preview, const std::function<void(int)>& commit) {
+                    const std::function<void()>& preview, const std::function<void(int)>& commit,
+                    uint32_t taken_rows) {
   if (!p.open) return ListStep::kNothing;
   if (dims == nullptr || dims->rows <= 1) {
     p.open = false;
     return ListStep::kDropped;
   }
   const int R = dims->rows;
+  const uint32_t mask = dims->mirror_variants ? taken_rows : 0u;
+  if (mask != 0u) {
+    if (AllRowsTaken(R, mask)) {
+      p.open = false;
+      sound(kCloseSound);
+      preview();
+      return ListStep::kClosed;
+    }
+    if (p.cursor < 0 || p.cursor >= R || (p.cursor < 32 && (mask & (1u << uint32_t(p.cursor))) != 0u)) {
+      const int next = FirstUntakenRow(R, mask, p.cursor >= 0 ? p.cursor : 0);
+      if (next < 0) {
+        p.open = false;
+        sound(kCloseSound);
+        preview();
+        return ListStep::kClosed;
+      }
+      p.cursor = next;
+      preview();
+      if (step == 0 && !(pressed & kBack)) return ListStep::kMoved;
+    }
+  }
   if (step != 0) {
-    p.cursor = ((p.cursor + step) % R + R) % R;
+    const int next = mask != 0u ? StepUntakenRow(p.cursor, step, R, mask) : (((p.cursor + step) % R + R) % R);
+    if (next < 0 || next == p.cursor) return ListStep::kNothing;
+    p.cursor = next;
     sound(kMoveSound);
     preview();
     return ListStep::kMoved;
@@ -191,7 +252,8 @@ int PreviewVariant(const Player& player, const Dims& dims) {
   return player.open ? Fold(player.cursor, player.underwear, dims.underwear) : 0;
 }
 
-std::optional<int> PreviewSubstitute(uint32_t lr, const Player* player, int character, int costume, const Dims* dims) {
+std::optional<int> PreviewSubstitute(uint32_t lr, const Player* player, int character, int costume, const Dims* dims,
+                                     uint32_t taken_rows) {
   if (lr != kPreviewLookup || player == nullptr || dims == nullptr) return std::nullopt;
   if (player->open) {
     if (player->costume != costume) return std::nullopt;
@@ -200,6 +262,10 @@ std::optional<int> PreviewSubstitute(uint32_t lr, const Player* player, int char
   if (player->committed_costume >= 0 && player->committed_character == character &&
       player->committed_costume == costume && player->committed_variant >= 0) {
     return player->committed_variant;
+  }
+  if (dims->mirror_variants && dims->rows > 1 && taken_rows != 0u) {
+    const int first = FirstUntakenRow(dims->rows, taken_rows, 0);
+    if (first >= 0) return Fold(first, 0, dims->underwear);
   }
   return std::nullopt;
 }

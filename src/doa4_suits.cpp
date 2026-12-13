@@ -69,17 +69,15 @@ Slot ClassifySlot(const afs::Source& archive, const afs::Toc& toc, uint32_t entr
 
 namespace {
 
-// The combined archive as a byte source, so its rewritten TOC and its entries are read the way the
-// game reads them (through the overlay), with the same code as an original archive.
-class OverlaySource final : public afs::Source {
- public:
-  explicit OverlaySource(const afs::Overlay& overlay) : overlay_(overlay) {}
-  uint64_t size() const override { return overlay_.size(); }
-  bool Read(uint64_t offset, void* dst, size_t n) const override { return overlay_.Read(offset, dst, n); }
-
- private:
-  const afs::Overlay& overlay_;
-};
+Slot ClassifyOverlaySlot(const afs::Overlay& overlay, uint32_t entry) {
+  if (overlay.entry_size(entry) != kPlaceholderSize) return Slot::kWrongSize;
+  uint8_t bytes[kPlaceholderSize];
+  if (!overlay.Read(overlay.entry_offset(entry), bytes, sizeof bytes)) return Slot::kHoldsData;
+  for (uint8_t b : bytes) {
+    if (b != kPlaceholderByte) return Slot::kHoldsData;
+  }
+  return Slot::kEmpty;
+}
 
 }  // namespace
 
@@ -97,7 +95,7 @@ void ImportStatus::Fail(const std::string& why) {
 }
 
 ImportStatus LoadImport(const std::filesystem::path& folder, const std::filesystem::path& game_root,
-                        const GuestBytes& guest) {
+                        const GuestBytes& guest, bool suit_split_override) {
   ImportStatus status;
   status.path = folder;
   std::error_code ec;
@@ -136,7 +134,7 @@ ImportStatus LoadImport(const std::filesystem::path& folder, const std::filesyst
   };
 
   for (const Suit& s : parsed.manifest->suits) {
-    std::string why = costumes::CheckSuit(guest, s);
+    std::string why = costumes::CheckSuit(guest, s, suit_split_override);
     // An extra suit's files are no entries of the game's archives: no slot to check.
     const bool extra_suit = extra::IsExtraPair(s.body_tpr, s.body_cat);
     for (uint32_t file : {uint32_t(s.body_tpr), uint32_t(s.body_cat)}) {
@@ -330,13 +328,15 @@ std::string MarkEmptySlots(costumes::GuardState* state, const GuestBytes& guest,
                            const std::filesystem::path& game_root,
                            const std::map<std::string, std::shared_ptr<const afs::Overlay>>& overlays) {
   state->empty_slot = {};
-  // Each archive the models need is opened (or wrapped) once and its TOC read once; a failure is
-  // remembered too, so the note names an unreadable archive once and not once per model.
+  // Each archive the models need is looked up once: an active overlay is classified directly via its
+  // 64-bit entry table (bypassing the 32-bit TOC, which wraps past 4 GiB); otherwise the game
+  // folder's archive is opened once and its TOC read once. A failure is remembered too, so the note
+  // names an unreadable archive once and not once per model.
   struct View {
+    const afs::Overlay* overlay = nullptr;
     std::shared_ptr<afs::FileSource> own;
-    std::unique_ptr<OverlaySource> through_overlay;
-    const afs::Source* source = nullptr;
     std::optional<afs::Toc> toc;
+    bool ready() const { return overlay != nullptr || toc.has_value(); }
   };
   std::map<std::string, View> views;
   std::vector<std::string> notes;
@@ -347,18 +347,19 @@ std::string MarkEmptySlots(costumes::GuardState* state, const GuestBytes& guest,
       std::string why;
       const auto overlay = overlays.find(archive);
       if (overlay != overlays.end() && overlay->second) {
-        v.through_overlay = std::make_unique<OverlaySource>(*overlay->second);
-        v.source = v.through_overlay.get();
+        v.overlay = overlay->second.get();
       } else {
         v.own = afs::FileSource::Open(game_root / archive);
-        v.source = v.own.get();
-        if (!v.source) why = "cannot be opened in the game folder";
+        if (!v.own) {
+          why = "cannot be opened in the game folder";
+        } else {
+          v.toc = afs::ReadToc(*v.own, &why);
+        }
+        if (!v.toc) notes.push_back(std::string(archive) + ": " + why);
       }
-      if (v.source) v.toc = afs::ReadToc(*v.source, &why);
-      if (!v.toc) notes.push_back(std::string(archive) + ": " + why);
       it = views.emplace(archive, std::move(v)).first;
     }
-    return it->second.toc ? &it->second : nullptr;
+    return it->second.ready() ? &it->second : nullptr;
   };
   for (uint32_t c = 0; c < costumes::kCharCount; ++c) {
     const uint32_t count = std::min<uint32_t>(state->records[c], 256);
@@ -373,8 +374,16 @@ std::string MarkEmptySlots(costumes::GuardState* state, const GuestBytes& guest,
         const std::optional<costumes::FileLoc> loc = costumes::FileLocation(guest, file);
         if (!loc) continue;
         const View* view = view_of(loc->archive);
-        if (!view || loc->entry >= view->toc->count) continue;
-        if (ClassifySlot(*view->source, *view->toc, loc->entry) == Slot::kEmpty) {
+        if (!view) continue;
+        Slot slot;
+        if (view->overlay) {
+          if (loc->entry >= view->overlay->entry_count()) continue;
+          slot = ClassifyOverlaySlot(*view->overlay, loc->entry);
+        } else {
+          if (loc->entry >= view->toc->count) continue;
+          slot = ClassifySlot(*view->own, *view->toc, loc->entry);
+        }
+        if (slot == Slot::kEmpty) {
           state->empty_slot[c].insert(m);
           break;
         }

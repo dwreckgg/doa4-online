@@ -60,12 +60,12 @@ rpo::gate::FixedPick RollRandomPick(const rpo::gate::RetailSelect& s, const rpo:
 doa2u_select::SelectStep HandleCostumeInput(State& s, int character, int costume, const doa2u_select::Dims* dims,
                                             uint32_t pressed, const std::function<bool()>& direction_step,
                                             const std::function<void()>& original,
-                                            const std::function<void()>& opened) {
+                                            const std::function<void()>& opened, uint32_t taken_rows) {
   doa2u_select::Players players{};
   players[0] = s.doa2u;
   const doa2u_select::Dims* effective_dims =
       (character >= 0 && character < int(rpo::catalog::kCharCount)) ? dims : nullptr;
-  const doa2u_select::SelectFrame frame{0, costume, pressed, effective_dims};
+  const doa2u_select::SelectFrame frame{0, costume, pressed, effective_dims, taken_rows};
   const doa2u_select::SelectStep step = doa2u_select::OnSelect(players, frame, direction_step, original, opened);
   s.doa2u = players[0];
   if (step == doa2u_select::SelectStep::kOpened) s.from_open_list = false;
@@ -75,12 +75,14 @@ doa2u_select::SelectStep HandleCostumeInput(State& s, int character, int costume
 doa2u_select::ListStep HandleOpenListInput(State& s, int step, uint32_t pressed, const doa2u_select::Dims* dims,
                                            const std::function<void(uint32_t)>& sound,
                                            const std::function<void()>& preview,
-                                           const std::function<void(int)>& commit) {
+                                           const std::function<void(int)>& commit, uint32_t taken_rows) {
   const doa2u_select::ListStep result = doa2u_select::OnOpenList(
-      s.doa2u, step, pressed, dims, sound, preview, [&](int folded) {
+      s.doa2u, step, pressed, dims, sound, preview,
+      [&](int folded) {
         s.from_open_list = true;
         if (commit) commit(folded);
-      });
+      },
+      taken_rows);
   if (result == doa2u_select::ListStep::kClosed || result == doa2u_select::ListStep::kDropped) {
     s.from_open_list = false;
   }

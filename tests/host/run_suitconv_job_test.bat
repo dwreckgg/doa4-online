@@ -8,7 +8,7 @@ rem DOA4_SUITCONV_OUT, if set, replaces that output folder (the mutation probes 
 rem DOA4_SUITCONV_REUSE=1 (the probes): a converter object that already exists in the output folder is not rebuilt, except
 rem the job's own.
 rem Environment variables read by the test (all optional, all read-only): DOA4_SUITCONV_DISC (the DOAX2 ISO or an extracted
-rem folder), DOA4_SUITCONV_GAME_DIR (the DOA4 game folder) and DOA4_SUITCONV_ORACLE040_DIR (the 0.4.0 oracle, oracle_058: the 116 suit files,
+rem folder), DOA4_SUITCONV_GAME_DIR (the DOA4 game folder) and DOA4_SUITCONV_ORACLE042_DIR (the 0.4.2 oracle, oracle_042: the 116 suit files,
 rem manifest.txt and SHA1SUMS.txt): with all three set the test also runs the real sections (real imports into
 rem %TEMP%\doa4_suitconv_real\<case>\ud, compared with the reference file by file; determinism across worker counts, order, FMA3
 rem and control-word state; timing and memory). With DOA4_SUITCONV_ONLY=real only those sections run (a run of its own, so the
@@ -31,11 +31,11 @@ if exist "%OUT%\obj\doa4_suitconv_job.obj" del /q "%OUT%\obj\doa4_suitconv_job.o
 if exist "%OUT%\testobj\suitconv_job_host_test.obj" del /q "%OUT%\testobj\suitconv_job_host_test.obj"
 if exist "%OUT%\suitconv_job_host_test.exe" del /q "%OUT%\suitconv_job_host_test.exe"
 if not "%DOA4_SUITCONV_REUSE%"=="1" (
-  for %%f in (num sort tpr recipe inputs core trace catx bust waist hands cloth gencloth wrist neck chains hair) do if exist "%OUT%\obj\doa4_suitconv_%%f.obj" del /q "%OUT%\obj\doa4_suitconv_%%f.obj"
+  for %%f in (num sort tpr recipe inputs core trace catx bust waist hands cloth gencloth wrist neck chains hair slimread slimgrid slimscan slimwrite skirt bustcover sarong sheet leisheet ayanesheet) do if exist "%OUT%\obj\doa4_suitconv_%%f.obj" del /q "%OUT%\obj\doa4_suitconv_%%f.obj"
   if exist "%OUT%\obj\doa4_suitconv.obj" del /q "%OUT%\obj\doa4_suitconv.obj"
 )
 type nul > "%LOG%"
-for %%f in (num sort tpr recipe inputs core trace catx bust waist hands cloth gencloth wrist neck chains hair) do (
+for %%f in (num sort tpr recipe inputs core trace catx bust waist hands cloth gencloth wrist neck chains hair slimread slimgrid slimscan slimwrite skirt bustcover sarong sheet leisheet ayanesheet) do (
   if not exist "%OUT%\obj\doa4_suitconv_%%f.obj" clang-cl %CXXFLAGS% /c "%SRC%\doa4_suitconv_%%f.cpp" /Fo"%OUT%\obj\doa4_suitconv_%%f.obj" >> "%LOG%" 2>&1 || goto failed
 )
 if not exist "%OUT%\obj\doa4_suitconv.obj" (
@@ -48,7 +48,7 @@ for %%f in (afs_overlay xdvdfs gamefiles suits_manifest suits costumes file_rows
 )
 clang-cl %CXXFLAGS% /c "%~dp0suitconv_job_host_test.cpp" /Fo"%OUT%\testobj\suitconv_job_host_test.obj" >> "%LOG%" 2>&1
 if errorlevel 1 goto failed
-clang-cl /nologo "%OUT%\testobj\suitconv_job_host_test.obj" "%OUT%\obj\doa4_suitconv_num.obj" "%OUT%\obj\doa4_suitconv_sort.obj" "%OUT%\obj\doa4_suitconv_tpr.obj" "%OUT%\obj\doa4_suitconv_recipe.obj" "%OUT%\obj\doa4_suitconv_inputs.obj" "%OUT%\obj\doa4_suitconv_core.obj" "%OUT%\obj\doa4_suitconv_trace.obj" "%OUT%\obj\doa4_suitconv_catx.obj" "%OUT%\obj\doa4_suitconv_bust.obj" "%OUT%\obj\doa4_suitconv_waist.obj" "%OUT%\obj\doa4_suitconv_hands.obj" "%OUT%\obj\doa4_suitconv_cloth.obj" "%OUT%\obj\doa4_suitconv_gencloth.obj" "%OUT%\obj\doa4_suitconv_wrist.obj" "%OUT%\obj\doa4_suitconv_neck.obj" "%OUT%\obj\doa4_suitconv_chains.obj" "%OUT%\obj\doa4_suitconv_hair.obj" "%OUT%\obj\doa4_suitconv.obj" "%OUT%\obj\doa4_suitconv_job.obj" "%OUT%\testobj\doa4_afs_overlay.obj" "%OUT%\testobj\doa4_xdvdfs.obj" "%OUT%\testobj\doa4_gamefiles.obj" "%OUT%\testobj\doa4_suits_manifest.obj" "%OUT%\testobj\doa4_suits.obj" "%OUT%\testobj\doa4_costumes.obj" "%OUT%\testobj\doa4_file_rows.obj" bcrypt.lib /Fe"%OUT%\suitconv_job_host_test.exe" >> "%LOG%" 2>&1
+clang-cl /nologo "%OUT%\testobj\suitconv_job_host_test.obj" "%OUT%\obj\doa4_suitconv_num.obj" "%OUT%\obj\doa4_suitconv_sort.obj" "%OUT%\obj\doa4_suitconv_tpr.obj" "%OUT%\obj\doa4_suitconv_recipe.obj" "%OUT%\obj\doa4_suitconv_inputs.obj" "%OUT%\obj\doa4_suitconv_core.obj" "%OUT%\obj\doa4_suitconv_trace.obj" "%OUT%\obj\doa4_suitconv_catx.obj" "%OUT%\obj\doa4_suitconv_bust.obj" "%OUT%\obj\doa4_suitconv_waist.obj" "%OUT%\obj\doa4_suitconv_hands.obj" "%OUT%\obj\doa4_suitconv_cloth.obj" "%OUT%\obj\doa4_suitconv_gencloth.obj" "%OUT%\obj\doa4_suitconv_wrist.obj" "%OUT%\obj\doa4_suitconv_neck.obj" "%OUT%\obj\doa4_suitconv_chains.obj" "%OUT%\obj\doa4_suitconv_hair.obj" "%OUT%\obj\doa4_suitconv_slimread.obj" "%OUT%\obj\doa4_suitconv_slimgrid.obj" "%OUT%\obj\doa4_suitconv_slimscan.obj" "%OUT%\obj\doa4_suitconv_slimwrite.obj" "%OUT%\obj\doa4_suitconv_skirt.obj" "%OUT%\obj\doa4_suitconv_bustcover.obj" "%OUT%\obj\doa4_suitconv_sarong.obj" "%OUT%\obj\doa4_suitconv_sheet.obj" "%OUT%\obj\doa4_suitconv_leisheet.obj" "%OUT%\obj\doa4_suitconv_ayanesheet.obj" "%OUT%\obj\doa4_suitconv.obj" "%OUT%\obj\doa4_suitconv_job.obj" "%OUT%\testobj\doa4_afs_overlay.obj" "%OUT%\testobj\doa4_xdvdfs.obj" "%OUT%\testobj\doa4_gamefiles.obj" "%OUT%\testobj\doa4_suits_manifest.obj" "%OUT%\testobj\doa4_suits.obj" "%OUT%\testobj\doa4_costumes.obj" "%OUT%\testobj\doa4_file_rows.obj" bcrypt.lib /Fe"%OUT%\suitconv_job_host_test.exe" >> "%LOG%" 2>&1
 if errorlevel 1 goto failed
 rem The FP scan of every converter object comes first: any FMA instruction or C runtime math call (or a scan that
 rem cannot run) fails the runner with the default summary shape, as one failed check, and the test does not run.

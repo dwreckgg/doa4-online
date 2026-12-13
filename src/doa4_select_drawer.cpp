@@ -60,12 +60,15 @@
 #include "doa4_guest.h"
 #include "doa4_random_costume_slot.h"
 #include "doa4_select_window.h"
+#include "doa4_suits_hooks.h"
 #include "doa4_suits_labels.h"
 #include "doa4_ultrawide.h"
 #include "net/np_session.h"
 #include "generated/default/dead_or_alive_4_funcs.h"
 
 extern "C" bool doa4_costume_filter_slot_allowed(const uint8_t* base, int player);
+extern "C" uint32_t doa4_taken_mirror_rows(const uint8_t* base, uint32_t select_struct, int character, int costume,
+                                           int underwear, int rows);
 
 namespace {
 namespace sw = doa4::select_window;
@@ -89,10 +92,12 @@ struct Window {
   bool list = false;                // the rows are the DOA2U second list's
   bool override_highlight = false;  // filtered costume list: highlight uses window.highlight
   uint32_t highlight = 0;           // with `list` or `override_highlight`: the row drawn at alpha 255 / scale 1.0
+  uint32_t taken_rows = 0;          // with `list`: bit r set when row r is already committed (mirror_variants)
 };
 
 // The rows of the open DOA2U list of select struct `select` (R > 1), or 0 when none is open.
-uint32_t OpenListRows(uint8_t* base, uint32_t select, uint32_t& cursor) {
+uint32_t OpenListRows(uint8_t* base, uint32_t select, uint32_t& cursor, uint32_t& taken_rows) {
+  taken_rows = 0;
   const int index = sel::PlayerIndex(select);
   if (index < 0) return 0;
   const sel::Player& p = sel::LivePlayers()[size_t(index)];
@@ -101,6 +106,9 @@ uint32_t OpenListRows(uint8_t* base, uint32_t select, uint32_t& cursor) {
   const doa4::GuestBytes guest{[base](uint32_t address) { return base[address]; }, {}};
   const std::optional<sel::Dims> dims = sel::DimsForPlayer(guest, index, int(character), p.costume);
   if (!dims || dims->rows <= 1) return 0;
+  if (dims->mirror_variants) {
+    taken_rows = doa4_taken_mirror_rows(base, select, int(character), p.costume, dims->underwear, dims->rows);
+  }
   cursor = uint32_t(p.cursor);
   return uint32_t(dims->rows);
 }
@@ -195,9 +203,10 @@ uint32_t Begin(PPCContext& __restrict ctx, uint8_t* base, Window& window) {
   const uint32_t cursor = rex::memory::load_and_swap<uint32_t>(base + select + 44);
   const uint32_t count = ctx.r25.u32;
   const bool known = player < g_previous.size();
-  const bool random_slot = !doa4::np::Online();
+  const bool random_slot = doa4::suits::SelectWindowRandomSlot();
   uint32_t list_cursor = 0;
-  const uint32_t rows = OpenListRows(base, select, list_cursor);
+  uint32_t taken_rows = 0;
+  const uint32_t rows = OpenListRows(base, select, list_cursor, taken_rows);
   const bool open = rows > 0;
 
   const int player_idx = sel::PlayerIndex(select);
@@ -245,6 +254,7 @@ uint32_t Begin(PPCContext& __restrict ctx, uint8_t* base, Window& window) {
   window.list = view.row_is_list;
   window.override_highlight = false;
   window.highlight = view.highlight;
+  window.taken_rows = open ? taken_rows : 0u;
   if (known && open) g_list_previous[player].store(view.list_previous, std::memory_order_relaxed);
   if (known && !open) g_previous[player].store(view.costume_previous, std::memory_order_relaxed);
   return window.first;
@@ -376,11 +386,12 @@ void DrawRow(PPCContext& __restrict ctx, uint8_t* base, const Window& window) {
   const uint32_t costume = ctx.r31.u32;
   const uint32_t draw = ctx.r3.u32;
   if (window.list || window.override_highlight) {  // the list's or filtered view's highlight in place of struct +44
-    const bool on = costume == window.highlight;
+    const bool taken = window.list && costume < 32u && (window.taken_rows & (1u << costume)) != 0u;
+    const bool on = !taken && costume == window.highlight;
     const float scale = LoadFloat(base, on ? kScaleOn : kScaleOff);
     StoreFloat(base, draw + 24, scale);
     StoreFloat(base, draw + 28, scale);
-    rex::memory::store<uint8_t>(base + draw + 32, on ? 255 : 127);
+    rex::memory::store<uint8_t>(base + draw + 32, on ? 255 : (taken ? 48 : 127));
   }
   if (sw::IsRandomRow(window.random_slot, window.list, costume, window.count)) {
     const float x = LoadFloat(base, kPosition + 0), y = LoadFloat(base, kPosition + 4);

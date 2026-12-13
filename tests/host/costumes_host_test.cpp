@@ -645,8 +645,8 @@ static std::map<uint32_t, uint8_t> SessionTables(bool boxes, ApplyResult* out) {
   }
   std::vector<std::string> refused;
   const std::vector<Suit> fit = doa4::costumes::Fitting(g.guest, doa4::suits::PickSuits(), &refused);
-  CHECK(refused.empty());  // all 58 pass CheckSuit on the image's real tables, boxes or not
-  CHECK(fit.size() == 58);
+  CHECK(refused.empty());  // all 346 pass CheckSuit on the image's real tables, boxes or not
+  CHECK(fit.size() == 346);
   *out = Apply(g.guest, g.alloc, fit);
   CarrySuits(g, patcher, *out);
   return g.bytes;
@@ -691,15 +691,15 @@ static MatchRun RunMatchInput(uint32_t costume_limit, bool second_table = false,
     for (size_t i = 0; i < rows.size(); ++i) g.bytes[at + uint32_t(i)] = rows[i];
     fr::Install(fr::Second{at, doa4::suits::extra::kFiles});
     const std::optional<FileLoc> loc = FileLocation(g.guest, 1640);
-    const std::optional<FileLoc> last = FileLocation(g.guest, 1687);
+    const std::optional<FileLoc> last = FileLocation(g.guest, 2263);
     const bool took = at != 0 && loc && std::string(loc->archive) == "chrone.afs" && loc->entry == 73 && last &&
-                      std::string(last->archive) == "chrone.afs" && last->entry == 120;
+                      std::string(last->archive) == "chrone.afs" && last->entry == 696;
     CHECK(took);
     if (table_took) *table_took = took;
   }
   std::vector<std::string> refused;
   const std::vector<Suit> fit = doa4::costumes::Fitting(g.guest, doa4::suits::PickSuits(), &refused);
-  CHECK(refused.empty() && fit.size() == 58);  // precondition: every pick goes to Apply
+  CHECK(refused.empty() && fit.size() == 346);  // precondition: every pick goes to Apply
   MatchRun m;
   m.result = Apply(g.guest, g.alloc, ColourSlotExtras(), fit, costume_limit);
   m.tables = TableBytes(g.guest, m.result.guard);
@@ -733,17 +733,19 @@ static uint64_t Fnv1a(const std::vector<uint8_t>& bytes) {
 
 static void TestMatchInputSameAt17And255() {
   CHECK(kMaxCostumesLimit == 255);
-  // X040 Task 10d: both runs as the match process with the extra block on (the second table installed, uninstalled after).
-  bool took17 = false, took255 = false;
-  const MatchRun at17 = RunMatchInput(17, true, &took17);
+  // Wave 3 (346 suits): both runs as the match process with the extra block on (the second table installed, uninstalled
+  // after). Kokoro reaches 55 ungrouped costumes (7 own + 2 kimonos + 46 suits), so comparing at 55 vs 255 checks that
+  // raising the limit past the highest character count changes nothing.
+  bool took55 = false, took255 = false;
+  const MatchRun at55 = RunMatchInput(55, true, &took55);
   const MatchRun at255 = RunMatchInput(kMaxCostumesLimit, true, &took255);
-  CHECK(took17 && took255);
+  CHECK(took55 && took255);
   CHECK(doa4::file_rows::Installed().count == 0);  // uninstalled after
-  // Up to 17 nothing is refused: no refusal, no box refused, every character's maximum at most 17 (Kokoro's exactly 17 since
-  // X040 Task 10c: 7 of her own, 2 kimonos, 8 suits).
-  CHECK((at255.bytes.count(kMaxTable + 10) ? at255.bytes.at(kMaxTable + 10) : 0) == 17);
-  CHECK(at17.result.refused.empty() && at17.result.errors.empty() && at17.carried.empty());
-  for (const std::string& why : at17.box_on) CHECK(why.empty());
+  // Up to 55 nothing is refused: no refusal, no box refused, every character's maximum at most 55 (Kokoro's exactly 55:
+  // 7 of her own, 2 kimonos, 46 Wave 1+2 suits).
+  CHECK((at255.bytes.count(kMaxTable + 10) ? at255.bytes.at(kMaxTable + 10) : 0) == 55);
+  CHECK(at55.result.refused.empty() && at55.result.errors.empty() && at55.carried.empty());
+  for (const std::string& why : at55.box_on) CHECK(why.empty());
   for (const std::string& why : at255.box_on) CHECK(why.empty());
   uint32_t top = 0, top_char = 0;
   std::string maxima;
@@ -753,25 +755,56 @@ static void TestMatchInputSameAt17And255() {
     if (max > top) top = max, top_char = c;
   }
   std::printf("  C60: maxima by charId after the largest match input: %s (highest %u, charId %u)\n", maxima.c_str(), top, top_char);
-  CHECK(top <= 17);
-  // The non-vacuity of the comparison: something went in (58 picks + 7 colour rows) and the tables moved.
-  CHECK(at255.result.applied.size() == 65);
+  CHECK(top == 55);
+  // The non-vacuity of the comparison: something went in (346 picks + 7 colour rows) and the tables moved.
+  CHECK(at255.result.applied.size() == 353);
   CHECK(at255.tables.size() > 25 * 14);
-  // EQUAL at 17 and at 255: Apply's result, the table bytes, and every guest byte after CarrySuits and the boxes.
-  CHECK(SameApplied(at17.result.applied, at255.result.applied));
-  CHECK(at17.result.refused == at255.result.refused && at17.result.errors == at255.result.errors);
-  CHECK(at17.result.guard.records == at255.result.guard.records);
-  CHECK(at17.tables == at255.tables);
-  CHECK(at17.carried == at255.carried);
-  CHECK(at17.bytes == at255.bytes);
+  // EQUAL at 55 and at 255: Apply's result, the table bytes, and every guest byte after CarrySuits and the boxes.
+  CHECK(SameApplied(at55.result.applied, at255.result.applied));
+  CHECK(at55.result.refused == at255.result.refused && at55.result.errors == at255.result.errors);
+  CHECK(at55.result.guard.records == at255.result.guard.records);
+  CHECK(at55.tables == at255.tables);
+  CHECK(at55.carried == at255.carried);
+  CHECK(at55.bytes == at255.bytes);
   // The control: the call's limit reaches Apply. One below the highest maximum, that character's last costume is refused, so
-  // "equal at 17 and 255" is not two calls that ignore the argument.
+  // "equal at 55 and 255" is not two calls that ignore the argument.
   const MatchRun below = RunMatchInput(top - 1);
   CHECK(!below.result.refused.empty() && !SameApplied(below.result.applied, at255.result.applied));
+  // Direct-IP grouped swimsuits (Task 3 / Wave 2): GroupSuitsAsExtras(fit) + ColourSlotExtras() at kMaxCostumesLimit applies
+  // cleanly with multi-colour designs folded into consecutive variants (var[c][cos] == R) and carried across box toggles.
+  {
+    namespace tw = doa4::tweaks;
+    FakeGuest g;
+    tw::TweakPatcher patcher;
+    AllBoxesOn(g, patcher);
+    std::vector<std::string> refused;
+    const std::vector<Suit> fit = doa4::costumes::Fitting(g.guest, doa4::suits::PickSuits(), &refused);
+    CHECK(refused.empty() && fit.size() == 346);
+    const std::vector<Extra> colour_extras = ColourSlotExtras();
+    const std::vector<Extra> suit_extras = GroupSuitsAsExtras(fit);
+    CHECK(suit_extras.size() == 112);  // 346 picks collapse into 112 per-character (char, design) grouped COS slots
+    std::vector<Extra> all_extras = colour_extras;
+    all_extras.insert(all_extras.end(), suit_extras.begin(), suit_extras.end());
+    const ApplyResult r = Apply(g.guest, g.alloc, all_extras, {}, kMaxCostumesLimit);
+    CHECK(r.refused.empty() && r.errors.empty() && r.applied.size() == colour_extras.size() + suit_extras.size());
+    bool saw_kokoro_3 = false, saw_kasumi_3 = false;
+    for (const Applied& a : r.applied) {
+      if (a.character == 10 && a.label == "vco_ch_f") saw_kokoro_3 = (a.variants == 3 && a.key == "doax2_suits/c10/vco_ch_f");
+      if (a.character == 5 && a.label == "vks_ch_d") saw_kasumi_3 = (a.variants == 3 && a.key == "doax2_suits/c5/vks_ch_d");
+    }
+    CHECK(saw_kokoro_3 && saw_kasumi_3);
+    auto carried_var = AppendedVariants(r.applied);
+    for (const auto& [character, list] : AppendedModels(r.applied)) {
+      CHECK(patcher.CarrySuits(g.guest, g.alloc, character, list, carried_var[character]).empty());
+    }
+    for (const size_t box : {tw::kHelenaOpera, tw::kKokoroKimonos, tw::kChristieCostume}) {
+      CHECK(patcher.Apply(g.guest, box, true, AnyAddress).empty());
+    }
+  }
   // The same input without the second table (a match process with the block off, as before 10d): the picks and the tables'
   // contents are the same, because an extra pair is never looked up in a file table (CheckSuit, doa4_costumes.cpp). The guest
   // bytes are not compared: the table's block moves every later allocation. A CheckSuit that looked an extra pair up would
-  // refuse the 24 here (no row) while the run with the table fits them.
+  // refuse the 252 here (no row) while the run with the table fits them.
   const MatchRun no_table = RunMatchInput(kMaxCostumesLimit);
   CHECK(SameApplied(no_table.result.applied, at255.result.applied));
   CHECK(no_table.result.refused == at255.result.refused && no_table.result.errors == at255.result.errors);
@@ -780,8 +813,8 @@ static void TestMatchInputSameAt17And255() {
     const auto max_of = [&](const MatchRun& m) { return m.bytes.count(kMaxTable + c) ? m.bytes.at(kMaxTable + c) : 0; };
     CHECK(max_of(no_table) == max_of(at255));
   }
-  std::printf("  C60: table bytes %zu, digest %016llx at 17, %016llx at 255\n", at255.tables.size(),
-              static_cast<unsigned long long>(Fnv1a(at17.tables)), static_cast<unsigned long long>(Fnv1a(at255.tables)));
+  std::printf("  C60: table bytes %zu, digest %016llx at 55, %016llx at 255\n", at255.tables.size(),
+              static_cast<unsigned long long>(Fnv1a(at55.tables)), static_cast<unsigned long long>(Fnv1a(at255.tables)));
 }
 
 static void TestFitting() {
@@ -809,7 +842,7 @@ static void TestPicksMakeTheSameTables() {
     CHECK(a.applied.size() == b.applied.size());
     CHECK(a.errors == b.errors);
     // non-vacuous: every suit went in (no girl is over the limit with the boxes on), and the tables moved
-    CHECK(a.applied.size() == 58);
+    CHECK(a.applied.size() == 346);
     CHECK(a.errors.empty());
     FakeGuest vanilla;
     CHECK(host != vanilla.bytes);
@@ -851,14 +884,14 @@ static void TestPicksMakeTheSameTables() {
   AllBoxesOn(g, patcher);
   const std::vector<Suit> fit = doa4::costumes::Fitting(g.guest, doa4::suits::PickSuits(), nullptr);
   const ApplyResult r = Apply(g.guest, g.alloc, fit);
-  CHECK(g.Get(kMaxTable + 5) == 14);
+  CHECK(g.Get(kMaxTable + 5) == 49);     // Kasumi: 7 own + 42 Wave 1-3 suits
   CHECK(GameLookup(g, 5, 7, 0) == 7);    // vks_ch_d own:7
   CHECK(GameLookup(g, 5, 8, 0) == 8);    // vks_cs_a own:8
   CHECK(GameLookup(g, 5, 9, 0) == 31);   // vks_on_o append: past her 31 records (RecordCount, pinned in TestRecordCounts)
   CHECK(GameLookup(g, 5, 10, 0) == 32);  // vks_hn_i append
   CHECK(GameLookup(g, 5, 11, 0) == 33);  // vks_sp_d append: the first extra suit, after her old ones
-  CHECK(GameLookup(g, 5, 13, 0) == 35);  // vle_hn_a append: her last
-  CHECK(g.Get(kMaxTable + 10) == 17);    // Kokoro: 7 + 2 kimonos + 8 suits
+  CHECK(GameLookup(g, 5, 13, 0) == 35);  // vle_hn_a append: her last legacy extra suit
+  CHECK(g.Get(kMaxTable + 10) == 55);    // Kokoro: 7 + 2 kimonos + 46 Wave 1+2 suits
   CHECK(GameLookup(g, 10, 9, 0) == 2);   // vco_cs_i own:2, after the kimonos
 }
 
@@ -1047,24 +1080,29 @@ static void TestCheckSuitExtra() {
   CHECK(fr::Installed().count == 0);  // precondition
   constexpr uint32_t kT = 0x50000000;
   FakeGuest g;
-  // 60 rows, so 1640-1699 all have one. Rows 0 and 1 (files 1640, 1641) name archives a suit may not use (0 = avt.afs, and 7,
-  // which FileLocation does not name); every other row names chrone.afs, so a look-up would accept the pairs refused below.
-  for (uint32_t i = 0; i < 60; ++i) {
+  // kFiles + 12 rows, so 1640 .. kFirst + kFiles + 11 all have one. Rows 0 and 1 (files 1640, 1641) name archives a suit may
+  // not use (0 = avt.afs, and 7, which FileLocation does not name); every other row names chrone.afs, so a look-up would
+  // accept the pairs refused below.
+  constexpr uint32_t kRows = doa4::suits::extra::kFiles + 12;
+  constexpr uint16_t kPast = uint16_t(doa4::suits::extra::kFirst + doa4::suits::extra::kFiles);
+  for (uint32_t i = 0; i < kRows; ++i) {
     PokeBe32(g, kT + 4 * i, (i == 0 ? 0x00000000u : i == 1 ? 0x07000000u : 0x03000000u) | (73 + i));
   }
   for (const bool table : {false, true}) {
-    fr::Install(table ? fr::Second{kT, 60} : fr::Second{});
-    CHECK(FileLocation(g.guest, 1642).has_value() == table && FileLocation(g.guest, 1689).has_value() == table);  // precondition
+    fr::Install(table ? fr::Second{kT, kRows} : fr::Second{});
+    CHECK(FileLocation(g.guest, 1642).has_value() == table && FileLocation(g.guest, kPast + 1).has_value() == table);  // precondition
     ExpectCheckExactOn(g, MakeSuit(5, -1, 1640, 1641, 509, 510, "xfirst"), "");
     ExpectCheckExactOn(g, MakeSuit(13, -1, 1642, 1643, 543, 544, "xsecond"), "");
-    ExpectCheckExactOn(g, MakeSuit(0, -1, 1686, 1687, kNoPart, kNoPart, "xlast"), "");
+    ExpectCheckExactOn(g, MakeSuit(0, -1, uint16_t(kPast - 2), uint16_t(kPast - 1), kNoPart, kNoPart, "xlast"), "");
     struct Pair {
       uint16_t tpr, cat;
     };
     for (const Pair& p : {Pair{1640, 270}, Pair{269, 1641}, Pair{1642, 270}, Pair{269, 1643}, Pair{1639, 1640},
                           Pair{1641, 1640}, Pair{1640, 1643},
                           Pair{1640, 1640}, Pair{1641, 1641}, Pair{1641, 1642}, Pair{1643, 1644}, Pair{1687, 1688},
-                          Pair{1688, 1689}, Pair{1690, 1691}, Pair{1640, 1689}, Pair{1686, 1689}}) {
+                          Pair{uint16_t(kPast - 1), kPast}, Pair{kPast, uint16_t(kPast + 1)},
+                          Pair{uint16_t(kPast + 2), uint16_t(kPast + 3)}, Pair{1640, uint16_t(kPast + 1)},
+                          Pair{1686, uint16_t(kPast + 1)}}) {
       ExpectCheckExactOn(g, MakeSuit(5, -1, p.tpr, p.cat, 509, 510, "xbad"),
                          "files " + std::to_string(p.tpr) + "/" + std::to_string(p.cat) + " are not character archive files");
     }
@@ -2577,6 +2615,169 @@ static void TestLeonSplitNotWrittenWithoutLibrary() {
   CHECK(g.written.empty());
 }
 
+// kasumi_split_gate (X041 Task 2): ShouldWriteKasumiSplit truth table across all 8 (session, vanilla, session_has_suits) rows.
+static void TestKasumiSplitGate() {
+  std::printf("group: kasumi_split_gate\n");
+  struct Row {
+    bool session, vanilla, session_has_suits, want;
+  };
+  const Row rows[] = {
+      {false, false, false, true},   // offline/lobby, not vanilla
+      {false, false, true, true},    // offline/lobby, not vanilla (with suits)
+      {false, true, false, false},   // vanilla mode, no session suits: keep retail 0xA00000
+      {false, true, true, true},     // session_has_suits overrides
+      {true, false, false, false},   // online session without swimsuits: keep retail 0xA00000
+      {true, false, true, true},     // online session with swimsuits: write 0xB00000
+      {true, true, false, false},    // online session, vanilla, no swimsuits
+      {true, true, true, true},      // online session with swimsuits
+  };
+  for (const Row& r : rows) {
+    CHECK(ShouldWriteKasumiSplit(r.session, r.vanilla, r.session_has_suits) == r.want);
+  }
+}
+
+// write_kasumi_split (X041 Task 2; Wave 2 raised to 0xE00000): WriteKasumiSplit writes exactly 8 bytes
+// {0xE00000, 0x200000} at kSplitTable + 40 (char 5), leaving every other character's split untouched; CheckSuit then
+// accepts 0xA50000 and 0xE00000 Kasumi bodies and rejects 0xE00001; WriteSplitsAndCheck accepts kasDA.tpr (5144576 B)
+// and 0x600000 inside the remaining 0x600000 head budget while rejecting 0x600001.
+static void TestWriteKasumiSplit() {
+  std::printf("group: write_kasumi_split\n");
+  CHECK(kKasumiCharacter == 5 && kKasumiSplit.tpr == 0xE00000u && kKasumiSplit.cat == 0x200000u);
+  FakeGuest g;
+  const std::vector<uint8_t> before = SplitBytes(g);
+  WriteKasumiSplit(g.guest);
+  CHECK(g.written.size() == 8);
+  const std::vector<uint8_t> want = {0x00, 0xE0, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00};
+  std::vector<uint8_t> got;
+  for (uint32_t i = 0; i < 8; ++i) got.push_back(g.Get(kSplitTable + 40 + i));
+  CHECK(got == want);
+  const std::vector<uint8_t> after = SplitBytes(g);
+  bool others_equal = before.size() == after.size();
+  for (size_t i = 0; others_equal && i < before.size(); ++i) others_equal = (i / 8 == 5) || before[i] == after[i];
+  CHECK(others_equal);
+  // CheckSuit sees the raised 0xE00000 body budget (accepts 0xA50000 and 0xE00000, rejects 0xE00001).
+  ExpectCheckExactOn(g, WithSizes(MakeSuit(5, 7, 269, 270, 509, 510, "ks_a5"), 0xA50000, 0x200000), "");
+  ExpectCheckExactOn(g, WithSizes(MakeSuit(5, 7, 269, 270, 509, 510, "ks_e0"), 0xE00000, 0x200000), "");
+  ExpectCheckExactOn(g, WithSizes(MakeSuit(5, 7, 269, 270, 509, 510, "ks_e1"), 0xE00001, 0x200000),
+                     "the model file is 0xE00001 bytes, over her budget of 0xE00000");
+  // WriteSplitsAndCheck checks Kasumi's head part against remaining 0x1400000 - 0xE00000 = 0x600000.
+  auto kas_rec = [](const char* key, uint64_t part_tpr) {
+    SplitRecord r;
+    r.key = key;
+    r.character = kKasumiCharacter;
+    r.bodies.push_back({{"vks_sp_d_0.tpr", 0xA50000}, {"vks_sp_d_0.cat", 0x100000}});
+    r.parts.push_back({{"kasDA.tpr", part_tpr}, {"kasDA.cat", 0x10000}});
+    return r;
+  };
+  CHECK(WriteSplitsAndCheck(g.guest, {kas_rec("k/da", 5144576u), kas_rec("k/max", 0x600000u)}).empty());
+  const auto refused = WriteSplitsAndCheck(g.guest, {kas_rec("k/over", 0x600001u)});
+  CHECK(refused.size() == 1 && refused.count("k/over") &&
+        refused.at("k/over") == "head part tpr kasDA.tpr is 0x600001 bytes, over the room left 0x600000");
+}
+
+// check_suit_kasumi_split_override (X041 + Wave 2): CheckSuit(..., /*suit_split_override=*/true) on an untouched retail
+// FakeGuest (kSplitTable[5] == 0xA00000, [20] == 0xC40000) accepts up to the override budgets (Kasumi 0xE00000,
+// Lei Fang 0xE00000, Ayane 0xA00000, Christie 0xE00000), rejects budget+1, and leaves guest memory untouched.
+static void TestCheckSuitKasumiSplitOverride() {
+  std::printf("group: check_suit_kasumi_split_override\n");
+  FakeGuest g;
+  CHECK(g.Be32(kSplitTable + 8 * kKasumiCharacter) == 0xA00000u);  // precondition: retail Kasumi split
+  const Suit s_a31 = WithSizes(MakeSuit(5, -1, 1640, 1641, 509, 510, "vks_sp_d"), 0xA31000, 0x200000);
+  const Suit s_e0 = WithSizes(MakeSuit(5, -1, 1640, 1641, 509, 510, "ks_e0"), 0xE00000, 0x200000);
+  const Suit s_e1 = WithSizes(MakeSuit(5, -1, 1640, 1641, 509, 510, "ks_e1"), 0xE00001, 0x200000);
+  const Suit ay_over = WithSizes(MakeSuit(13, -1, 275, 276, 543, 544, "ay_over"), 0xA31000, 0x100000);
+  // Default / override=false: retail 0xA00000 rejects 0xA31000.
+  CHECK(CheckSuit(g.guest, s_a31) == "the model file is 0xA31000 bytes, over her budget of 0xA00000");
+  CHECK(CheckSuit(g.guest, s_a31, false) == "the model file is 0xA31000 bytes, over her budget of 0xA00000");
+  // override=true: accepts 0xA31000 and 0xE00000, rejects 0xE00001, leaves guest untouched.
+  CHECK(CheckSuit(g.guest, s_a31, true).empty());
+  CHECK(CheckSuit(g.guest, s_e0, true).empty());
+  CHECK(CheckSuit(g.guest, s_e1, true) == "the model file is 0xE00001 bytes, over her budget of 0xE00000");
+  // Non-overridden character keeps her own retail split (Hitomi: 0xC00000) even with override=true;
+  // Ayane (0x900000 -> 0xA00000), Lei Fang (0xC00000 -> 0xE00000), and Christie (0xC40000 -> 0xE00000) get overrides.
+  const Suit ht_over = WithSizes(MakeSuit(21, -1, 347, 348, 559, 560, "ht_over"), 0xC00001, 0x100000);
+  const Suit ay_fit = WithSizes(MakeSuit(13, -1, 275, 276, 543, 544, "vay_dl_f"), 0x967000, 0x100000);
+  const Suit le_fit = WithSizes(MakeSuit(12, -1, 1688, 1689, 517, 518, "vle_on_i"), 0xD53000, 0x100000);
+  const Suit le_over = WithSizes(MakeSuit(12, -1, 1688, 1689, 517, 518, "le_over"), 0xE00001, 0x100000);
+  const Suit cr_fit = WithSizes(MakeSuit(20, -1, 1670, 1671, 557, 558, "vcr_sk_l"), 0xD53000, 0x100000);
+  const Suit cr_over = WithSizes(MakeSuit(20, -1, 1670, 1671, 557, 558, "cr_over"), 0xE00001, 0x100000);
+  CHECK(CheckSuit(g.guest, ay_fit, false) == "the model file is 0x967000 bytes, over her budget of 0x900000");
+  CHECK(CheckSuit(g.guest, ay_fit, true).empty());
+  CHECK(CheckSuit(g.guest, ay_over, true) == "the model file is 0xA31000 bytes, over her budget of 0xA00000");
+  CHECK(CheckSuit(g.guest, le_fit, false) == "the model file is 0xD53000 bytes, over her budget of 0xC00000");
+  CHECK(CheckSuit(g.guest, le_fit, true).empty());
+  CHECK(CheckSuit(g.guest, le_over, true) == "the model file is 0xE00001 bytes, over her budget of 0xE00000");
+  CHECK(CheckSuit(g.guest, cr_fit, false) == "the model file is 0xD53000 bytes, over her budget of 0xC40000");
+  CHECK(CheckSuit(g.guest, cr_fit, true).empty());
+  CHECK(CheckSuit(g.guest, cr_over, true) == "the model file is 0xE00001 bytes, over her budget of 0xE00000");
+  CHECK(CheckSuit(g.guest, ht_over, true) == "the model file is 0xC00001 bytes, over her budget of 0xC00000");
+  CHECK(g.written.empty());
+  CHECK(g.Be32(kSplitTable + 8 * kKasumiCharacter) == 0xA00000u);
+  CHECK(g.Be32(kSplitTable + 8 * kLeifangCharacter) == 0xC00000u);
+  CHECK(g.Be32(kSplitTable + 8 * kAyaneCharacter) == 0x900000u);
+  CHECK(g.Be32(kSplitTable + 8 * kChristieCharacter) == 0xC40000u);
+}
+
+// write_suit_splits (Wave 1 Task 5 + Wave 2 Task 1): WriteSuitSplits writes all four kSuitSplitOverrides entries
+// (Kasumi 5, Lei Fang 12, Ayane 13, Christie 20), leaving every other character untouched, and preserves
+// kWholeTpr - split.tpr >= 0x600000 (>= max retail head tpr) for each.
+static void TestWriteSuitSplits() {
+  std::printf("group: write_suit_splits\n");
+  CHECK(kKasumiCharacter == 5 && kKasumiSplit.tpr == 0xE00000u && kKasumiSplit.cat == 0x200000u);
+  CHECK(kLeifangCharacter == 12 && kLeifangSplit.tpr == 0xE00000u && kLeifangSplit.cat == 0x200000u);
+  CHECK(kAyaneCharacter == 13 && kAyaneSplit.tpr == 0xA00000u && kAyaneSplit.cat == 0x200000u);
+  CHECK(kChristieCharacter == 20 && kChristieSplit.tpr == 0xE00000u && kChristieSplit.cat == 0x200000u);
+  CHECK(SuitSplitOverrideFor(kKasumiCharacter) != nullptr &&
+        SuitSplitOverrideFor(kKasumiCharacter)->tpr == 0xE00000u);
+  CHECK(SuitSplitOverrideFor(kChristieCharacter) != nullptr &&
+        SuitSplitOverrideFor(kChristieCharacter)->tpr == 0xE00000u);
+  CHECK(std::size(kSuitSplitOverrides) == 4);
+  for (const SuitSplitEntry& e : kSuitSplitOverrides) {
+    CHECK(kWholeTpr - e.split.tpr >= 0x600000u);
+  }
+  FakeGuest g;
+  const std::vector<uint8_t> before = SplitBytes(g);
+  WriteSuitSplits(g.guest);
+  CHECK(g.written.size() == 32);
+  CHECK(g.Be32(kSplitTable + 8 * kKasumiCharacter) == 0xE00000u &&
+        g.Be32(kSplitTable + 8 * kKasumiCharacter + 4) == 0x200000u);
+  CHECK(g.Be32(kSplitTable + 8 * kLeifangCharacter) == 0xE00000u &&
+        g.Be32(kSplitTable + 8 * kLeifangCharacter + 4) == 0x200000u);
+  CHECK(g.Be32(kSplitTable + 8 * kAyaneCharacter) == 0xA00000u &&
+        g.Be32(kSplitTable + 8 * kAyaneCharacter + 4) == 0x200000u);
+  CHECK(g.Be32(kSplitTable + 8 * kChristieCharacter) == 0xE00000u &&
+        g.Be32(kSplitTable + 8 * kChristieCharacter + 4) == 0x200000u);
+  const std::vector<uint8_t> after = SplitBytes(g);
+  bool others_equal = before.size() == after.size();
+  for (size_t i = 0; others_equal && i < before.size(); ++i) {
+    const uint32_t ch = uint32_t(i / 8);
+    others_equal = (ch == 5 || ch == 12 || ch == 13 || ch == 20) || before[i] == after[i];
+  }
+  CHECK(others_equal);
+  // Head-part room checks against each girl's largest retail head .tpr:
+  //   Kasumi kasDA.tpr = 5144576 B <= 0x600000; Lei Fang leiDA.tpr = 4200448 B <= 0x600000;
+  //   Ayane ayaAA.tpr = 2394112 B <= 0xA00000; Christie criAA.tpr = 3287040 B <= 0x600000.
+  auto mk = [](uint8_t ch, const char* key, uint64_t body_tpr, uint64_t part_tpr) {
+    SplitRecord r;
+    r.key = key;
+    r.character = ch;
+    r.bodies.push_back({{"b.tpr", body_tpr}, {"b.cat", 0x100000}});
+    r.parts.push_back({{"h.tpr", part_tpr}, {"h.cat", 0x90000}});
+    return r;
+  };
+  CHECK(WriteSplitsAndCheck(g.guest, {mk(5, "k/da", 0xD53000, 5144576u), mk(5, "k/max", 0xE00000, 0x600000u),
+                                      mk(12, "l/da", 0xD53000, 4200448u), mk(12, "l/max", 0xE00000, 0x600000u),
+                                      mk(13, "a/aa", 0x967000, 2394112u), mk(13, "a/max", 0xA00000, 0xA00000u),
+                                      mk(20, "c/aa", 0xD53000, 3287040u), mk(20, "c/max", 0xE00000, 0x600000u)})
+            .empty());
+  const auto refused = WriteSplitsAndCheck(g.guest, {mk(5, "k/over", 0xD53000, 0x600001u),
+                                                     mk(12, "l/over", 0xD53000, 0x600001u),
+                                                     mk(13, "a/over", 0x967000, 0xA00001u),
+                                                     mk(20, "c/over", 0xD53000, 0x600001u)});
+  CHECK(refused.size() == 4 && refused.count("k/over") && refused.count("l/over") && refused.count("a/over") &&
+        refused.count("c/over"));
+}
+
 // retail_leon_unaffected: the table's bytes for every character but 8 are equal before and after the Leon write; 8's are
 // {0, 0} before (retail Leon has no part, so his records take the whole budget at :160-167 of the loader either way).
 static void TestRetailLeonUnaffected() {
@@ -2814,6 +3015,139 @@ static void TestApplyToCarrySuitsVariants() {
   }
 }
 
+// GroupSuitsAsExtras (Task 3): groups multi-colour suits per (character, design) in first-seen design order with
+// colours sorted ascending c0, c1, ..., preserves distinct "doax2_suits/c<char>/<design>" keys across the 7 cross-girl
+// shared designs, and applies cleanly via costumes::Apply so var[c][cos] == R with R consecutive models in list[c] and
+// records. Runs unconditionally on a synthetic GuestBytes without needing DOA4_TEST_IMAGE.
+static void TestGroupSuitsAsExtras() {
+  std::printf("group: group_suits_as_extras\n");
+  const auto suit = [](uint8_t c, uint16_t bt, uint16_t bc, uint16_t pt, uint16_t pc, const char* design, int colour) {
+    Suit s = MakeSuit(c, -1, bt, bc, pt, pc, design);
+    s.colour = colour;
+    return s;
+  };
+  // Out-of-order colours on Kasumi (5) plus 7 cross-girl shared designs across distinct characters.
+  std::vector<Suit> input = {
+      suit(5, 1644, 1645, 509, 510, "vks_ch_d", 2),
+      suit(5, 269, 270, 509, 510, "vks_ch_d", 0),
+      suit(5, 1642, 1643, 509, 510, "vks_ch_d", 1),
+      suit(5, 271, 272, 509, 510, "vks_cs_a", 0),
+      // 7 cross-girl shared designs (each on two characters):
+      suit(5, 1700, 1701, 509, 510, "vks_wi_b", 1),
+      suit(5, 1702, 1703, 509, 510, "vks_wi_b", 0),
+      suit(21, 245, 246, 559, 560, "vks_wi_b", 0),
+      suit(5, 1644, 1645, 509, 510, "vle_hn_a", 0),
+      suit(12, 1704, 1705, 517, 518, "vle_hn_a", 0),
+      suit(10, 335, 336, 569, 570, "vhe_on_c", 0),
+      suit(7, 1706, 1707, 591, 592, "vhe_on_c", 0),
+      suit(10, 1652, 1653, 569, 570, "vhe_on_l", 0),
+      suit(7, 1658, 1659, 591, 592, "vhe_on_l", 2),
+      suit(15, 1664, 1665, 545, 546, "vay_wi_c", 1),
+      suit(13, 1708, 1709, 543, 544, "vay_wi_c", 0),
+      suit(20, 1674, 1675, 557, 558, "vtn_on_m", 1),
+      suit(1, 1710, 1711, kNoPart, kNoPart, "vtn_on_m", 0),
+      suit(1, 451, 452, kNoPart, kNoPart, "vls_on_b", 1),
+      suit(15, 1712, 1713, 545, 546, "vls_on_b", 0),
+  };
+  CHECK(GroupSuitsAsExtras({}).empty());
+  const std::vector<Extra> extras = GroupSuitsAsExtras(input);
+  CHECK(extras.size() == 16);  // 2 Kasumi-only + 14 (7 shared designs x 2 characters)
+  // First group: Kasumi vks_ch_d sorted ascending c0 (269/270), c1 (1642/1643), c2 (1644/1645).
+  CHECK(extras[0].character == 5 && extras[0].replaces == -1 && extras[0].label == "vks_ch_d" &&
+        extras[0].key == "doax2_suits/c5/vks_ch_d");
+  CHECK(extras[0].records.size() == 3);
+  CHECK(extras[0].body_tpr == 269 && extras[0].body_cat == 270 && extras[0].part_tpr == 509 && extras[0].part_cat == 510);
+  CHECK(extras[0].records[0].body_tpr == 269 && extras[0].records[1].body_tpr == 1642 && extras[0].records[2].body_tpr == 1644);
+  // Second group: Kasumi vks_cs_a (single colour).
+  CHECK(extras[1].character == 5 && extras[1].label == "vks_cs_a" && extras[1].key == "doax2_suits/c5/vks_cs_a" &&
+        extras[1].records.size() == 1);
+  // All 16 groups have distinct keys (no cross-girl collision on any of the 7 shared designs).
+  std::set<std::string> keys;
+  for (const Extra& e : extras) {
+    CHECK(e.replaces == -1);
+    CHECK(e.key == "doax2_suits/c" + std::to_string(e.character) + "/" + e.label);
+    CHECK(!e.records.empty());
+    CHECK(e.body_tpr == e.records[0].body_tpr && e.body_cat == e.records[0].body_cat &&
+          e.part_tpr == e.records[0].part_tpr && e.part_cat == e.records[0].part_cat);
+    keys.insert(e.key);
+  }
+  CHECK(keys.size() == extras.size());
+  CHECK(keys.count("doax2_suits/c5/vks_wi_b") == 1 && keys.count("doax2_suits/c21/vks_wi_b") == 1);
+
+  // Apply grouped extras on a synthetic guest (Kasumi char 5 and Hitomi char 21) and verify var[c][cos] == R and R
+  // consecutive models in list[c] and records.
+  std::map<uint32_t, uint8_t> mem;
+  uint32_t next_alloc = 0x40000000u;
+  auto put16 = [&](uint32_t a, uint16_t v) {
+    mem[a] = uint8_t(v >> 8);
+    mem[a + 1] = uint8_t(v);
+  };
+  auto put32 = [&](uint32_t a, uint32_t v) {
+    for (int i = 0; i < 4; ++i) mem[a + uint32_t(i)] = uint8_t(v >> (24 - 8 * i));
+  };
+  auto get8 = [&](uint32_t a) -> uint8_t {
+    auto it = mem.find(a);
+    return it == mem.end() ? 0 : it->second;
+  };
+  auto get16 = [&](uint32_t a) -> uint16_t { return uint16_t((uint16_t(get8(a)) << 8) | get8(a + 1)); };
+  auto get32 = [&](uint32_t a) -> uint32_t {
+    return (uint32_t(get8(a)) << 24) | (uint32_t(get8(a + 1)) << 16) | (uint32_t(get8(a + 2)) << 8) | get8(a + 3);
+  };
+  const doa4::GuestBytes guest{get8, [&](uint32_t a, uint8_t v) { mem[a] = v; }};
+  const AllocFn alloc = [&](uint32_t size) {
+    const uint32_t p = next_alloc;
+    next_alloc += (size + 31u) & ~31u;
+    return p;
+  };
+  // Set up synthetic retail tables for char 5 (2 costumes, len 2, 4 records) and char 21 (3 costumes, len 3, 5 records).
+  auto init_char = [&](uint32_t c, uint8_t max_c, uint32_t rec_count, uint32_t list_a, uint32_t var_a, uint32_t rec_a) {
+    mem[kMaxTable + c] = max_c;
+    mem[kLenTable + c] = max_c;
+    put32(kListTable + 4 * c, list_a);
+    put32(kVarTable + 4 * c, var_a);
+    put32(kModelTable + 8 * c + 4, rec_a);
+    for (uint8_t i = 0; i < max_c; ++i) {
+      mem[list_a + i] = i;
+      mem[var_a + i] = 1;
+    }
+    for (uint32_t m = 0; m < rec_count; ++m) {
+      put16(rec_a + 8 * m + 0, uint16_t(100 + m));
+      put16(rec_a + 8 * m + 2, uint16_t(200 + m));
+      put16(rec_a + 8 * m + 4, 0xFFFF);
+      put16(rec_a + 8 * m + 6, 0xFFFF);
+    }
+  };
+  init_char(5, 2, 4, 0x82C40000u, 0x82C40100u, 0x82C50000u);
+  put32(kModelTable + 8 * 6 + 4, 0x82C50000u + 8u * 4u);  // bounds char 5's record block at 4
+  init_char(21, 3, 5, 0x82C40200u, 0x82C40300u, 0x82C50100u);
+  put32(kModelTable + 8 * 22 + 4, 0x82C50100u + 8u * 5u);  // bounds char 21's record block at 5
+
+  std::vector<Extra> subset;
+  for (const Extra& e : extras) {
+    if (e.character == 5 || e.character == 21) subset.push_back(e);
+  }
+  // Kasumi: vks_ch_d (3), vks_cs_a (1), vks_wi_b (2), vle_hn_a (1) => 4 costumes, 7 models; Hitomi: vks_wi_b (1).
+  const ApplyResult r = Apply(guest, alloc, subset, {}, kMaxCostumesLimit);
+  CHECK(r.errors.empty() && r.refused.empty() && r.applied.size() == 5);
+  CHECK(get8(kMaxTable + 5) == 6 && get8(kLenTable + 5) == 9 && r.guard.records[5] == 11);
+  CHECK(get8(kMaxTable + 21) == 4 && get8(kLenTable + 21) == 4 && r.guard.records[21] == 6);
+  const uint32_t k_var = get32(kVarTable + 4 * 5);
+  const uint32_t k_list = get32(kListTable + 4 * 5);
+  const uint32_t k_rec = get32(kModelTable + 8 * 5 + 4);
+  CHECK(get8(k_var + 2) == 3 && get8(k_var + 3) == 1 && get8(k_var + 4) == 2 && get8(k_var + 5) == 1);
+  // Consecutive models in list[5]: cos 2 (vks_ch_d) = 4, 5, 6; cos 3 = 7; cos 4 (vks_wi_b) = 8, 9; cos 5 = 10.
+  for (uint32_t i = 0; i < 7; ++i) CHECK(get8(k_list + 2 + i) == uint8_t(4 + i));
+  CHECK(get16(k_rec + 8 * 4) == 269 && get16(k_rec + 8 * 4 + 2) == 270 && get16(k_rec + 8 * 4 + 4) == 509);
+  CHECK(get16(k_rec + 8 * 5) == 1642 && get16(k_rec + 8 * 5 + 2) == 1643);
+  CHECK(get16(k_rec + 8 * 6) == 1644 && get16(k_rec + 8 * 6 + 2) == 1645);
+  // vks_wi_b on Kasumi sorted c0 (1702/1703) then c1 (1700/1701):
+  CHECK(get16(k_rec + 8 * 8) == 1702 && get16(k_rec + 8 * 9) == 1700);
+  // Hitomi vks_wi_b: model 5, cos 3, 1 variant, 245/246 + 559/560.
+  const uint32_t h_var = get32(kVarTable + 4 * 21);
+  const uint32_t h_rec = get32(kModelTable + 8 * 21 + 4);
+  CHECK(get8(h_var + 3) == 1 && get16(h_rec + 8 * 5) == 245 && get16(h_rec + 8 * 5 + 4) == 559);
+}
+
 int main() {
   // The image first (before TestImageReader touches the variable and puts it back).
   std::string why;
@@ -2830,6 +3164,8 @@ int main() {
   TestVisibleCount();
   TestFileLocationSecondTable();
   TestForceFullReload();
+  TestKasumiSplitGate();
+  TestGroupSuitsAsExtras();
   if (image && max_costumes) {
     g_image = &*image;
     g_max_costumes = *max_costumes;
@@ -2887,6 +3223,9 @@ int main() {
     TestLeonSplitWrittenOnlyWithLeonPart();
     TestLeonSplitNotWrittenWithoutLibrary();
     TestRetailLeonUnaffected();
+    TestWriteKasumiSplit();
+    TestWriteSuitSplits();
+    TestCheckSuitKasumiSplitOverride();
     TestApplyExcept();
     TestLimitDropsDoa2uFirst();
     TestYieldingNoneSameAsBefore();

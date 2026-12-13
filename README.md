@@ -58,7 +58,7 @@ No building required — just download, extract, and point the game at your disc
    ![The setup screen: choose the disc image or the extracted folder](docs/images/setup-screen.png)
 
    - **DOA4 files:** Pick your *Dead or Alive 4* `.iso` (extracted to `game/` beside the executable by default) or an already extracted folder.
-   - **Optional — DOAX2 swimsuits:** Pick your **USA** *DOAX2* `.iso` or folder to build all 58 swimsuits locally in a few seconds (~535 MB in `user/doax2_suits`), or skip and import later from **Esc -> Extras**.
+   - **Optional — DOAX2 swimsuits:** Pick your **USA** *DOAX2* `.iso` or folder to build all 346 swimsuits locally (~3.4 GB in `user/doax2_suits`), or skip and import later from **Esc -> Extras**.
    - **Optional — DOA2U costumes (Windows):** Pick your **NTSC** *DOA2U* `.iso` or folder to import in the background (~1–2 minutes on a fast PC), or skip and import later from **Esc -> Extras**.
    - **Optional — DOA3 costumes (Windows):** Pick your **Japan edition** *Dead or Alive 3* `.iso` or folder to import in the background (~3 minutes on a fast PC), or skip and import later from **Esc -> Extras**.
 4. **Play online.** Select **DOA ONLINE** from the in-game **MODE SELECT** menu to join or create a public lobby — no Xbox account or port forwarding needed. Set your gamertag anytime in **Esc -> Online**.
@@ -150,13 +150,13 @@ For unranked 2-player direct matches outside the public server (where **Alpha-15
 
 ### DOAX2 swimsuits
 
-Build **58 swimsuits** from *Dead or Alive Xtreme 2* locally from your own disc. They appear after each character's regular and extra costumes and work both **offline** and in **DOA ONLINE** rooms.
+Build **346 swimsuits** (grouped into 112 colour-variant slots) from *Dead or Alive Xtreme 2* locally from your own disc. They appear after each character's regular and extra costumes and work both **offline** and in **DOA ONLINE** rooms.
 
 ![Ayane and Kasumi in two DOAX2 swimsuits on Seaside Market](docs/images/doax2-swimsuits.jpg)
 
 - **Required disc:** Your own **USA** copy of *DOAX2* (`.iso` or extracted folder), paired with *DOA4* Rev 1 files.
 - **How to import:** Offered during first-run setup, or anytime via **Esc -> Extras -> Import DOAX2 swimsuits...** (**Import again...** to refresh).
-- **Time & space:** ~6 seconds on a modern multi-core PC (~17s single-threaded); writes ~535 MB to `user/doax2_suits` (needs ~600 MB free). Restart when prompted (**Restart now**).
+- **Time & space:** ~30–60 seconds on a modern multi-core PC; writes ~3.4 GB to `user/doax2_suits` (needs ~3.6 GB free). Restart when prompted (**Restart now**).
 - **Bonus:** Importing unlocks all retail DOA4 costumes for the nine girls who receive swimsuits without altering your save.
 - **Online:** Works in both **DOA ONLINE** (automatic per-player catalog sync; players without a suit see **COS. 1**) and private lobby-code sessions (best when both players use the same importer version).
 
@@ -278,7 +278,7 @@ Native Linux x86-64 builds (`DOA4-alpha-v...-Linux-x64.tar.gz`) ship with every 
 | Game does not start after Check for Updates | Rename `dead_or_alive_4.exe.old` (and any `.dll.old`) back, or extract the latest release archive over the folder. |
 | Setup screen keeps reappearing | `dead_or_alive_4.toml` couldn't be written (check `logs/`), or the game folder moved. |
 | *"This folder holds an unfinished extraction"* | An earlier extraction was interrupted. Delete that folder and extract again. |
-| DOAX2 import refused | Use the **USA** DOAX2 disc/folder with **USA/Europe Rev 1** DOA4 files, ~600 MB free space, and write permissions in `user/`. |
+| DOAX2 import refused | Use the **USA** DOAX2 disc/folder with **USA/Europe Rev 1** DOA4 files, ~3.6 GB free space, and write permissions in `user/`. |
 | DOAX2 suits missing or mismatched online | Check `logs/`. If imported on an older version, run **Extras -> Import again...** and restart. |
 | Slowdown on older/integrated GPU | Try **Esc -> Game -> Performance -> Batch GPU uploads** (may draw moving hair/cloth 1 frame late occasionally). |
 | Private match: *"older release"* / *"self-built exe"* | Both players need the exact same official release — run **Check for Updates** and restart. |

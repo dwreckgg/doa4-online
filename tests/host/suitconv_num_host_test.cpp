@@ -743,6 +743,477 @@ static void FusedDot() {
               m);
 }
 
+// X041 Task 4: num::NpDegrees pins from Interpreter E (CPython 3.12.1 + numpy 1.26.3, np.degrees(x) = x * (180.0 / NPY_PI)).
+// Rows: {input_bits, want_bits, alt_bits} where alt = (x * 180.0) / pi; five rows differ in the last bit.
+static void NpDegreesPins() {
+  static constexpr uint64_t kRows[][3] = {
+      {0x0000000000000000ull, 0x0000000000000000ull, 0x0000000000000000ull},  // +0.0
+      {0x8000000000000000ull, 0x8000000000000000ull, 0x8000000000000000ull},  // -0.0
+      {0x3ff0000000000000ull, 0x404ca5dc1a63c1f8ull, 0x404ca5dc1a63c1f8ull},  // 1.0
+      {0xbff0000000000000ull, 0xc04ca5dc1a63c1f8ull, 0xc04ca5dc1a63c1f8ull},  // -1.0
+      {0x400921fb54442d18ull, 0x4066800000000000ull, 0x4066800000000000ull},  // pi
+      {0xc00921fb54442d18ull, 0xc066800000000000ull, 0xc066800000000000ull},  // -pi
+      {0x3ff921fb54442d18ull, 0x4056800000000000ull, 0x4056800000000000ull},  // pi/2
+      {0xbff921fb54442d18ull, 0xc056800000000000ull, 0xc056800000000000ull},  // -pi/2
+      {0x3fb999999999999aull, 0x4016eb167b830194ull, 0x4016eb167b830193ull},  // 0.1 (differs from (x*180)/pi)
+      {0xbfb999999999999aull, 0xc016eb167b830194ull, 0xc016eb167b830193ull},  // -0.1 (differs)
+      {0x3fc999999999999aull, 0x4026eb167b830194ull, 0x4026eb167b830193ull},  // 0.2 (differs)
+      {0x3fd3333333333333ull, 0x40313050dca2412eull, 0x40313050dca2412eull},  // 0.3
+      {0x3fe0000000000000ull, 0x403ca5dc1a63c1f8ull, 0x403ca5dc1a63c1f8ull},  // 0.5
+      {0x3fe6666666666666ull, 0x40440db3ac12a160ull, 0x40440db3ac12a160ull},  // 0.7
+      {0x3ff3c0ca428c59fbull, 0x4051af12eadab474ull, 0x4051af12eadab474ull},  // 1.2345678901234567
+      {0xc002c3f34cbdc1e9ull, 0xc060ccb8544c215bull, 0xc060ccb8544c215bull},  // -2.345678901234568
+      {0x3ddb7cdfd9d7bdbbull, 0x3e389bbcd20626edull, 0x3e389bbcd20626ecull},  // 1e-10 (differs)
+      {0xbddb7cdfd9d7bdbbull, 0xbe389bbcd20626edull, 0xbe389bbcd20626ecull},  // -1e-10 (differs)
+      {0x4008000000000000ull, 0x40657c6513cad17aull, 0x40657c6513cad17aull},  // 3.0
+      {0x7ff0000000000000ull, 0x7ff0000000000000ull, 0x7ff0000000000000ull},  // +inf
+      {0xfff0000000000000ull, 0xfff0000000000000ull, 0xfff0000000000000ull},  // -inf
+  };
+  int diff_from_alt = 0;
+  for (size_t i = 0; i < std::size(kRows); ++i) {
+    const double x = D(kRows[i][0]);
+    const uint64_t want = kRows[i][1], alt = kRows[i][2];
+    Pin("NpDegrees", i, [&] {
+      const uint64_t got = B(NpDegrees(x));
+      Check(got == want, "NpDegrees pin %zu (0x%016llx): got 0x%016llx, want 0x%016llx", i, U(kRows[i][0]), U(got), U(want));
+      if (alt != want) {
+        ++diff_from_alt;
+        Check(got != alt, "NpDegrees pin %zu: matched (x*180)/pi 0x%016llx instead of x*(180/pi)", i, U(alt));
+      }
+    });
+  }
+  Pin("NpDegrees NaN", 99, [&] {
+    Check(std::isnan(NpDegrees(std::numeric_limits<double>::quiet_NaN())), "NpDegrees(NaN) is NaN");
+  });
+  Check(diff_from_alt >= 5, "NpDegrees: %d pins distinguish x*(180/pi) from (x*180)/pi", diff_from_alt);
+  std::printf("np_degrees: %zu finite/inf pins (%d differ from (x*180)/pi) + NaN\n", std::size(kRows), diff_from_alt);
+}
+
+// X041 Task 5: num::PyTuple3Hash and num::PySetOrderTuple3 pins from Interpreter E (CPython 3.12.1,
+// oracle_041/census/pins.json b3_unflip.py312_tuple3_hashes & py312_set_order_tuple3).
+static void PySetOrderTuple3Pins() {
+  using T3 = std::array<int64_t, 3>;
+  struct HashRow {
+    T3 t;
+    int64_t want;
+  };
+  static constexpr HashRow kHashRows[] = {
+      {{0, 0, 0}, 3010437511937009226LL},
+      {{-1, -1, -1}, -6133384102531166807LL},
+      {{1, -1, 0}, 426056430309831993LL},
+      {{-1, 0, 1}, 5003556802939907908LL},
+      {{0, 534, 264}, 3642753102754258215LL},
+      {{20, 534, 264}, 6856490039666095565LL},
+      {{-20, 534, 264}, 7401233276787798461LL},
+      {{123456, -789012, 345678}, 4849146175658886454LL},
+      {{-999, 0, 999}, -1664575267604501021LL},
+      {{42, 42, 42}, -3136601766042112207LL},
+      {{0, 1, 2}, 2187946392326065592LL},
+      {{2, 1, 0}, 9037650559624857480LL},
+  };
+  for (size_t i = 0; i < std::size(kHashRows); ++i) {
+    const auto& r = kHashRows[i];
+    Pin("PyTuple3Hash", i, [&] {
+      const int64_t got = PyTuple3Hash(r.t[0], r.t[1], r.t[2]);
+      Check(got == r.want, "PyTuple3Hash(%lld, %lld, %lld): got %lld, want %lld", (long long)r.t[0], (long long)r.t[1],
+            (long long)r.t[2], (long long)got, (long long)r.want);
+    });
+  }
+
+  struct SetCase {
+    const char* name;
+    std::vector<T3> in;
+    std::vector<T3> want;
+  };
+  const SetCase kSetCases[] = {
+      {"vks_on_o_region_iter0",
+       {{-20, 534, 264}, {-10, 518, 249}, {0, 534, 264},  {0, 534, 264},  {10, 518, 249},  {20, 534, 264},
+        {-20, 534, 264}, {-57, 513, 245}, {-24, 516, 248}, {0, 519, 249}, {0, 534, 264},   {-10, 518, 249},
+        {0, 519, 249},   {10, 518, 249},  {0, 534, 264},  {20, 534, 264}, {10, 518, 249},  {24, 516, 248},
+        {24, 516, 248},  {57, 513, 245},  {20, 534, 264}, {-24, 516, 248}, {-10, 518, 249}, {-20, 534, 264}},
+       {{-57, 513, 245}, {0, 534, 264},  {20, 534, 264},  {-10, 518, 249}, {-24, 516, 248},
+        {24, 516, 248},  {0, 519, 249},  {57, 513, 245},  {10, 518, 249},  {-20, 534, 264}}},
+      {"vks_on_o_nbr_center",
+       {{10, 518, 249},  {0, 519, 249},   {10, 518, 249}, {20, 534, 264}, {-20, 534, 264}, {0, 548, 270},
+        {0, 519, 249},   {-10, 518, 249}, {0, 548, 270},  {18, 548, 270}, {18, 548, 270},  {20, 534, 264},
+        {-10, 518, 249}, {-20, 534, 264}},
+       {{18, 548, 270}, {0, 548, 270}, {20, 534, 264}, {-10, 518, 249}, {0, 519, 249}, {10, 518, 249}, {-20, 534, 264}}},
+      {"vks_on_o_nbr_pos20",
+       {{57, 513, 245}, {24, 516, 248}, {10, 518, 249}, {0, 534, 264},  {10, 518, 249}, {24, 516, 248},
+        {0, 534, 264},  {18, 548, 270}, {57, 513, 245}, {46, 536, 266}, {46, 536, 266}, {18, 548, 270}},
+       {{18, 548, 270}, {0, 534, 264}, {46, 536, 266}, {24, 516, 248}, {57, 513, 245}, {10, 518, 249}}},
+      {"vks_on_o_nbr_neg20",
+       {{-57, 513, 245}, {-24, 516, 248}, {-10, 518, 249}, {-24, 516, 248}, {-46, 536, 266},
+        {-18, 548, 270}, {-18, 548, 270}, {0, 548, 270},   {0, 548, 270},   {0, 534, 264},
+        {-57, 513, 245}, {-46, 536, 266}, {-10, 518, 249}, {0, 534, 264}},
+       {{-46, 536, 266}, {-57, 513, 245}, {0, 534, 264}, {0, 548, 270}, {-24, 516, 248}, {-10, 518, 249}, {-18, 548, 270}}},
+      {"resized_28_tuples",
+       {{-100, -200, -50}, {-83, -169, -37}, {-66, -138, -24}, {-49, -107, -11}, {-32, -76, 2},    {-15, -45, 15},
+        {2, -14, 28},      {19, 17, 41},     {36, 48, 54},     {53, 79, 67},     {70, 110, 80},    {87, 141, 93},
+        {104, 172, 106},   {121, 203, 119},  {138, 234, 132},  {155, 265, 145},  {172, 296, 158},  {189, 327, 171},
+        {206, 358, 184},   {223, 389, 197},  {240, 420, 210},  {257, 451, 223},  {274, 482, 236},  {291, 513, 249},
+        {308, 544, 262},   {-1, -1, -1},     {0, 534, 264},    {20, 534, 264}},
+       {{-83, -169, -37},  {-49, -107, -11}, {189, 327, 171},  {-32, -76, 2},    {87, 141, 93},    {36, 48, 54},
+        {206, 358, 184},   {104, 172, 106},  {274, 482, 236},  {223, 389, 197},  {0, 534, 264},    {-1, -1, -1},
+        {291, 513, 249},   {53, 79, 67},     {121, 203, 119},  {240, 420, 210},  {20, 534, 264},   {138, 234, 132},
+        {308, 544, 262},   {-15, -45, 15},   {257, 451, 223},  {155, 265, 145},  {2, -14, 28},     {172, 296, 158},
+        {-66, -138, -24},  {-100, -200, -50}, {70, 110, 80},   {19, 17, 41}}},
+      {"empty", {}, {}},
+      {"duplicates_only", {{0, 534, 264}, {0, 534, 264}, {0, 534, 264}}, {{0, 534, 264}}},
+  };
+  for (size_t i = 0; i < std::size(kSetCases); ++i) {
+    const auto& sc = kSetCases[i];
+    Pin("PySetOrderTuple3", i, [&] {
+      const auto got = PySetOrderTuple3(sc.in);
+      Check(got.size() == sc.want.size(), "PySetOrderTuple3(%s): size %zu, want %zu", sc.name, got.size(), sc.want.size());
+      for (size_t k = 0; k < got.size() && k < sc.want.size(); ++k) {
+        Check(got[k] == sc.want[k], "PySetOrderTuple3(%s)[%zu]: got (%lld,%lld,%lld), want (%lld,%lld,%lld)", sc.name, k,
+              (long long)got[k][0], (long long)got[k][1], (long long)got[k][2], (long long)sc.want[k][0],
+              (long long)sc.want[k][1], (long long)sc.want[k][2]);
+      }
+    });
+  }
+  std::printf("py_set_order_tuple3: %zu hash pins + %zu set-order cases\n", std::size(kHashRows), std::size(kSetCases));
+}
+
+// X041 Task 6: num::Pcg64Uniform2Pi pinned to all 400 seed-5 bit patterns plus first 8 of seeds 0 and 42 from
+// Interpreter E (numpy 1.26.3, oracle_041/census/pins.json pcg64).
+static void Pcg64Seed5Pins() {
+  static constexpr uint64_t kSeed5[400] = {
+      0x40143b5fc692c668ull, 0x40144e46bb977c88ull, 0x4009e730c593edebull, 0x3ffcbb5d0bb11442ull,
+      0x3fd5afd3945561c0ull, 0x4003452d40b2ded7ull, 0x40048837e2a04dddull, 0x3fd234cbdd33ded7ull,
+      0x3fd39b4cae9d2a65ull, 0x40191cae4f103f29ull, 0x40106554b9df60c5ull, 0x3ff7935662273b5eull,
+      0x4005dce3a49a9d4bull, 0x40187be56ce6f9aaull, 0x40168fa42fa5b5d7ull, 0x401537c4602e4289ull,
+      0x4003b972eb34ca9full, 0x4008c833c44f1d5cull, 0x401101ce93d40a87ull, 0x3fd87341b93d79d0ull,
+      0x400bed63fba18eb9ull, 0x3ffb4a0f05dc15caull, 0x40161ba8db8514c3ull, 0x3fd9d278e7e9fdd5ull,
+      0x401111d7728a2dc3ull, 0x4015de22304168a5ull, 0x3ff6da40c2ddd6ccull, 0x4016814c31c6e6bbull,
+      0x4015ebb091fe1fe9ull, 0x3fbdc8ec9869fb40ull, 0x4011c803796ee6dfull, 0x3f7edffdfbdbc073ull,
+      0x40094d44e6650359ull, 0x4005f304047541ceull, 0x3ff46ee670a7d5dfull, 0x400055599fb10d50ull,
+      0x4014432cbb1c17c1ull, 0x3fffd0301560c05full, 0x3fedf74acec2ff26ull, 0x40118e36a17367ceull,
+      0x40068bd95ffb35fcull, 0x4014145cb31993dbull, 0x3ff7ad3bfecef6c1ull, 0x400012fa2de0b4f3ull,
+      0x40141a6907e113d7ull, 0x40097cef2ed41501ull, 0x40097424cad2f899ull, 0x3ff7beacc30106f9ull,
+      0x3fb761aca6109b63ull, 0x4017745875c405e1ull, 0x3fe1419cd2c9ebf5ull, 0x40153c3e5e2ec1c3ull,
+      0x40027de03c8e6883ull, 0x4017e6dd50792285ull, 0x400413ca2929f146ull, 0x4017890d178446a1ull,
+      0x400bf4a4c950472bull, 0x3ff8241af3df44a2ull, 0x4012a24b22a51466ull, 0x4010f302d8d41251ull,
+      0x40113229f242afe2ull, 0x4007507995ae173bull, 0x3ff64e81fce041f6ull, 0x40101bcc13bacac3ull,
+      0x3fe588184c48dffeull, 0x401165bed81d8a9full, 0x400ff02257fe185cull, 0x4002ecf30e7fac35ull,
+      0x401411af4467390cull, 0x3ff3816cececd40cull, 0x4003a0693adf07a9ull, 0x40140de45e569543ull,
+      0x40031ff1749bb7baull, 0x4011ed168cad6cb3ull, 0x400ec9db5424b288ull, 0x4017a662133785f9ull,
+      0x4018ec6e0e285cd6ull, 0x4012301eac6ef6baull, 0x401454161862fdf8ull, 0x3feebc3f044075e1ull,
+      0x4011eab912bffa7dull, 0x40154d998c505f4eull, 0x40042af5521b08b5ull, 0x400bcf3389ef66a0ull,
+      0x40081a07e895da58ull, 0x4018171e97078e47ull, 0x3fffe57078b5379eull, 0x400436024f2604cfull,
+      0x3f77abefa4e65d13ull, 0x40051eeb54978b0eull, 0x400fbd4bf940a206ull, 0x40177f85ca80f91cull,
+      0x401736eb15475ca7ull, 0x4000745350dc0137ull, 0x4018da5054f9ad8cull, 0x3ff2ddfd1298e7a9ull,
+      0x4014b0c9d8bd78ddull, 0x3fef9e6ff7279a88ull, 0x40045ccb7051b50dull, 0x3fdd8b9d7b3eeffeull,
+      0x4015909b5914d22bull, 0x4014d478bf28f87dull, 0x3fec1b36e0fb3c4dull, 0x400a7ec972a7b82eull,
+      0x3ff9f382bedfca8full, 0x4008b826d9e85990ull, 0x400bcea27b8a428cull, 0x3fe55d8139d89e99ull,
+      0x4015b96068fe5409ull, 0x3ffc0482149aed52ull, 0x400679910bc92fb0ull, 0x3fd706698a326215ull,
+      0x3f91a9a0ac959a79ull, 0x3ff39e9c77e9bf67ull, 0x40012ca9eee021e3ull, 0x40175376fe3e949bull,
+      0x40165c7eddfd1d04ull, 0x40082711cdeaae8eull, 0x4006dbd52f2a2e8aull, 0x4010c36bcb8afe9cull,
+      0x401595369faeabe8ull, 0x4000f454fdab55b8ull, 0x4013f25bd71b4c1cull, 0x40040e274618a67bull,
+      0x400ddc438099334dull, 0x401288d95f65076bull, 0x400933723aea2503ull, 0x40115c704f321921ull,
+      0x4011868091aab5f8ull, 0x3fa260af125dd7b5ull, 0x3fcf6b1a092aff9aull, 0x3fedf74736d028a8ull,
+      0x3ff57a1925591d42ull, 0x3ff46dea92745b4full, 0x3fd3b0b2d4687ff3ull, 0x3ff5d623050d1170ull,
+      0x400e34f8049c0642ull, 0x401644fdcdd1c2f2ull, 0x40019166f96cdb3bull, 0x40026ae2326c2f9cull,
+      0x4004f29e0ee5ec6eull, 0x4011194e7e94d350ull, 0x4013bc70332c4299ull, 0x4017a61b6d17d320ull,
+      0x4002e27e92946b75ull, 0x4011c35f516c66ceull, 0x40012c224c1ba80bull, 0x4014b59ccf4d7468ull,
+      0x3ff72ff69e54f43eull, 0x4015e41619b83bcfull, 0x400963ad0c0d5e0aull, 0x40123ad9ab0074f0ull,
+      0x400ae445457a5901ull, 0x3fffc7ad0ca3b009ull, 0x4008d8a8a73d75f0ull, 0x3fd4498d7ad923f0ull,
+      0x3fd149d065a2d2f0ull, 0x400aa38c7a92a7b0ull, 0x4007fc4384afe026ull, 0x4014f063ee59ddfaull,
+      0x3fc02efe6a35373aull, 0x400bfdf5e6eca618ull, 0x4008a9801743629full, 0x400e0f015e42ad1bull,
+      0x40125618765e2645ull, 0x400a6057cf3ad3d5ull, 0x400c4d27c005b021ull, 0x4008b841cbe087d1ull,
+      0x400eec7612062a24ull, 0x3ff8f1c8ad873d83ull, 0x400bc7026ab06eedull, 0x4010e61fe0a6c6a0ull,
+      0x3ff33676eed12ca0ull, 0x4018e400f43aeec3ull, 0x4012c2b4e85beec5ull, 0x401802957d1a21e2ull,
+      0x3ffd8cfb7bb19e06ull, 0x40064ad9a3994b69ull, 0x3ffa485d121f9a57ull, 0x3fd2c69ba75965dcull,
+      0x3fbad31a2f27707bull, 0x3ff8ce48d088e47aull, 0x4015a558f069291dull, 0x3ff074d22b1fa83eull,
+      0x40115504ec11eec2ull, 0x3ff91212fa3c348bull, 0x3fda5f59c68b9d78ull, 0x3ff359d1f388d554ull,
+      0x401109c4065f8192ull, 0x4009374b325d9fe4ull, 0x400b98e951aa8423ull, 0x4006c74d285f71a7ull,
+      0x3ffb949924f8bae1ull, 0x40088c0ac513b3c0ull, 0x40172f0065bf35d3ull, 0x3ff441a8a4bbf2c6ull,
+      0x40126a65da786a7dull, 0x3ff93f0e1adb6c88ull, 0x3ff371bdc5732c4eull, 0x4000473b05915489ull,
+      0x3fe2a7840d16b475ull, 0x4017822e5eb6ef67ull, 0x40025a87ed3741deull, 0x3ff1ad5874335e30ull,
+      0x3ee1ec0e96381ef3ull, 0x3fd84ca1bcf1b530ull, 0x3ff59441175bb5fbull, 0x4004fe5a1a12c78full,
+      0x400e3cfbd9408c09ull, 0x4018a7eedf2dfba7ull, 0x401661506a2bc2cfull, 0x3ff85aa224e8613aull,
+      0x400ebd5780125e1bull, 0x4017292eee488a4cull, 0x3fe46da945d12e71ull, 0x401576def5226777ull,
+      0x4003e89f8cb31168ull, 0x4013a55cd9f45466ull, 0x4000372b2b909087ull, 0x400f73c75b1c0d51ull,
+      0x40097c42dd538de6ull, 0x3fe4fec0c882f0dbull, 0x4013188d85a54243ull, 0x4014aeceea0b2fd7ull,
+      0x400847080cc403acull, 0x400380e71a7d1e5bull, 0x4017d024e4e843d1ull, 0x4002d09a4cc0c630ull,
+      0x40161b738f295656ull, 0x40050a321512f273ull, 0x4002c66489cbaa91ull, 0x40022ad66e67fac1ull,
+      0x3fd8205d1cd11387ull, 0x3ffbe10d2e71a529ull, 0x3ff711e23fbf2131ull, 0x3fd911f5ab62a578ull,
+      0x400b38e2b0c2cc4cull, 0x40063a3a528e6eefull, 0x3fc4317db92ee20aull, 0x3fef59720dd0d545ull,
+      0x401716f254c8a84full, 0x3feadce695c1cba6ull, 0x4002c3f951b92c7cull, 0x4017e5477b07203dull,
+      0x3fe6caa3524e1e2cull, 0x400499a87649c2bbull, 0x4014225a0e9135f1ull, 0x3fbeb216cbaa8cb8ull,
+      0x3fdb460f0301a8abull, 0x40175f2495add351ull, 0x4011325567b5a45cull, 0x3ffa3e0d96e77ff1ull,
+      0x400823b35deaef82ull, 0x3ff906e79996719full, 0x40166def00a49df5ull, 0x4017df0beee0a51full,
+      0x3fdc8fc599aae4f9ull, 0x400a57e5509422d6ull, 0x3ff28064d5339f24ull, 0x40045393704930d8ull,
+      0x4012a0d51021dca6ull, 0x4011ed89ef608b04ull, 0x3ff3150f9dd17902ull, 0x4000b3bc6c0ea637ull,
+      0x400560539994978cull, 0x40036ab45d8aa2aaull, 0x401124e365dbc8d3ull, 0x4013d04068321e2aull,
+      0x4000dc4dce5dbe1full, 0x40062d8ef0a88902ull, 0x3fdb10854e267256ull, 0x4002700fa9f788b6ull,
+      0x4017ccb5b5f4c842ull, 0x40093e022d6ff343ull, 0x400c01e80b40c18eull, 0x400e777c1d6e0360ull,
+      0x400c8270a69f6435ull, 0x401437dbf7c61e97ull, 0x3ffa1870b7defb01ull, 0x3fffd3842c45ecb5ull,
+      0x401649cdbbbeec42ull, 0x4009211839bd2d5full, 0x40181f93d02eddefull, 0x3febef9e27b68517ull,
+      0x4013aed3fafaf7a8ull, 0x4007c6c0a5509c51ull, 0x4007d17c752e3532ull, 0x401624d2a4af44c5ull,
+      0x3fea448b346ff32full, 0x4009dbe32b374400ull, 0x3ff917142168f6f4ull, 0x40013b829a9fa3deull,
+      0x40148aa4143f89b5ull, 0x40040384d2f488a8ull, 0x4013b6e53344b2d3ull, 0x3fb5b28fc59c1327ull,
+      0x40191db90a1393e2ull, 0x4018022aa2a28052ull, 0x40110d7611a8ff8dull, 0x3ff3c93632be05c3ull,
+      0x4010820947621a9bull, 0x3ff31fa2138ddebfull, 0x4002c5133c61e031ull, 0x3fcc216e8ba442eeull,
+      0x3fdc3dd72914c4d8ull, 0x3fefb701dd8b86d1ull, 0x3ff248369f17343eull, 0x401512904529dfa4ull,
+      0x3ff888e72780e0acull, 0x4014bec5390226bbull, 0x3fa3eb56b2cae821ull, 0x3fd745eba3cfdfa3ull,
+      0x3fd87c7150e2ee7dull, 0x40176a2adbd8103dull, 0x40148a48f76998f8ull, 0x3fb90f4b60c5a756ull,
+      0x40176988818c869eull, 0x3ff6c6575ea4904eull, 0x3ffa9802cdf8b10cull, 0x400d5fde0a188d4full,
+      0x3ff4956b7b4ceab1ull, 0x401880ace06266b1ull, 0x400268fcfde5b3a1ull, 0x400cb460bbbb08eaull,
+      0x400cc6da1bf27702ull, 0x3ffc50bd63f8edb4ull, 0x4012765268043b7full, 0x4018f04a9d8fe8e7ull,
+      0x400df10a994a23c9ull, 0x3fe0d6dc9b032afdull, 0x40144f046804c84bull, 0x4010c22164d42590ull,
+      0x40089ef008cb087cull, 0x401071c79bd2f135ull, 0x3ffa4625bff37349ull, 0x3ffe8b1423115c1dull,
+      0x4009e71b53617828ull, 0x3fdb83252b25e5c7ull, 0x400d8e2c9d477c19ull, 0x3ff255ea16da6e90ull,
+      0x3ff985a407ba063aull, 0x40169e2ebe1371f3ull, 0x400d8cf7f9a50b77ull, 0x3ff88492e9f87a88ull,
+      0x40119181e2684500ull, 0x40190c3d4ca07d62ull, 0x40168f12c283e51cull, 0x40141390e6be9d02ull,
+      0x4000b767cc3003a2ull, 0x400d4f6e449e0226ull, 0x400d67990f33b426ull, 0x3fe1c9ef5f714548ull,
+      0x401168c08dd718afull, 0x400a31a892ad4ba4ull, 0x400a3c55203d309dull, 0x4012879678475adbull,
+      0x3fdf20f8e72c09a2ull, 0x3ff55f265a84da3full, 0x4018d357c8adc9cfull, 0x3ffe224bf4526fe5ull,
+      0x3ff9a9778e6f8987ull, 0x3fdce1289d313c7eull, 0x3fff69130c2d9ffaull, 0x400c2c84d50b3c59ull,
+      0x3fcf74845233907cull, 0x3ffd0e630a8e95e7ull, 0x3ff9c5cd4103a901ull, 0x3feef5fd6fdc1de0ull,
+      0x4013e70a299d8d19ull, 0x40182f21652f6029ull, 0x4017028b8b2d4973ull, 0x40062851716f1ba6ull,
+      0x3fdaacacea2a88aaull, 0x40018abb4efd394cull, 0x400a5de534b79a47ull, 0x40031d0f1338992cull,
+      0x4012603ddc06b91cull, 0x4012ad48767c82caull, 0x401689227fd8288eull, 0x40079513ee7bf334ull,
+      0x3ff7f8a32d712a61ull, 0x4016e6541d53dabeull, 0x4016399af8df76c5ull, 0x3fe97e50c7adca10ull,
+      0x3ff540fca96782c2ull, 0x401096e11ed4f725ull, 0x4014a0e2d0117deeull, 0x401821c7a46215aaull,
+      0x3fc0ff9c85c7b2e5ull, 0x3ff304d85b6a0bc9ull, 0x4005433f0032b803ull, 0x400bb0551ba8150full,
+      0x40139065bd259acdull, 0x400bfbc7b92b8f00ull, 0x400a11c194588807ull, 0x3ff80dabf9e5beb9ull,
+      0x401056f1c1b20a27ull, 0x400d45e0ce9dea18ull, 0x4017c4592657ce43ull, 0x3ff31383300a7bfbull,
+  };
+  static constexpr uint64_t kSeed0[8] = {
+      0x401002332afaea2full, 0x3ffb1f360f9fd6f8ull, 0x3fd079f76badd9d6ull, 0x3fba95aa12b4c1c2ull,
+      0x40147090dd8bf597ull, 0x4016f0a71959c4bbull, 0x400e7e2ac2356a97ull, 0x401255914bd568efull,
+  };
+  static constexpr uint64_t kSeed42[8] = {
+      0x4013739e7d0677c8ull, 0x40060f78c4746b77ull, 0x401594340ed31b91ull, 0x401186da69b035aaull,
+      0x3fe2ef7b927d6fb1ull, 0x40188522ebc012d0ull, 0x40132128b14aea77ull, 0x4013c185fd6a3f2bull,
+  };
+  auto check_seed = [](uint64_t seed, const uint64_t* want, size_t n) {
+    Pin("Pcg64Uniform2Pi", static_cast<size_t>(seed), [&] {
+      const std::vector<double> got = Pcg64Uniform2Pi(seed, n);
+      Check(got.size() == n, "Pcg64Uniform2Pi(%llu, %zu): size %zu, want %zu", U(seed), n, got.size(), n);
+      for (size_t i = 0; i < got.size() && i < n; ++i) {
+        const uint64_t g = B(got[i]);
+        Check(g == want[i], "Pcg64Uniform2Pi(%llu)[%zu]: got 0x%016llx, want 0x%016llx", U(seed), i, U(g), U(want[i]));
+      }
+    });
+  };
+  check_seed(5, kSeed5, std::size(kSeed5));
+  check_seed(0, kSeed0, std::size(kSeed0));
+  check_seed(42, kSeed42, std::size(kSeed42));
+  Pin("Pcg64Uniform2Pi empty", 999, [&] { Check(Pcg64Uniform2Pi(5, 0).empty(), "Pcg64Uniform2Pi(5, 0) is empty"); });
+  std::printf("pcg64_seed5_400: 400 seed-5 + 8 seed-0 + 8 seed-42 bit-exact pins\n");
+}
+
+// X042 Task 1: PyFloorMod, Hypot2, NpMedian1D, and NpInterpPeriodic360 bit-exact pins from Python / numpy.
+static void X042NumPrimitives() {
+  // PyFloorMod: exact CPython float_rem / numpy remainder on float64.
+  static constexpr uint64_t kFloorModPins[][3] = {
+      {0x0000000000000000ull, 0x4076800000000000ull, 0x0000000000000000ull},  // 0.0 % 360.0 = 0.0
+      {0x8000000000000000ull, 0x4076800000000000ull, 0x0000000000000000ull},  // -0.0 % 360.0 = 0.0
+      {0x0000000000000000ull, 0xc076800000000000ull, 0x8000000000000000ull},  // 0.0 % -360.0 = -0.0
+      {0x8000000000000000ull, 0xc076800000000000ull, 0x8000000000000000ull},  // -0.0 % -360.0 = -0.0
+      {0x4046c00000000000ull, 0x4076800000000000ull, 0x4046c00000000000ull},  // 45.5 % 360.0 = 45.5
+      {0xc046c00000000000ull, 0x4076800000000000ull, 0x4073a80000000000ull},  // -45.5 % 360.0 = 314.5
+      {0x4076800000000000ull, 0x4076800000000000ull, 0x0000000000000000ull},  // 360.0 % 360.0 = 0.0
+      {0xc076800000000000ull, 0x4076800000000000ull, 0x0000000000000000ull},  // -360.0 % 360.0 = 0.0
+      {0x4086aa0000000000ull, 0x4076800000000000ull, 0x4015000000000000ull},  // 725.25 % 360.0 = 5.25
+      {0xc086aa0000000000ull, 0x4076800000000000ull, 0x40762c0000000000ull},  // -725.25 % 360.0 = 354.75
+      {0xc066800000000000ull, 0x4076800000000000ull, 0x4066800000000000ull},  // -180.0 % 360.0 = 180.0
+      {0x4066800000000000ull, 0x4076800000000000ull, 0x4066800000000000ull},  // 180.0 % 360.0 = 180.0
+      {0x4016000000000000ull, 0x4008000000000000ull, 0x4004000000000000ull},  // 5.5 % 3.0 = 2.5
+      {0xc016000000000000ull, 0x4008000000000000ull, 0x3fe0000000000000ull},  // -5.5 % 3.0 = 0.5
+      {0x4016000000000000ull, 0xc008000000000000ull, 0xbfe0000000000000ull},  // 5.5 % -3.0 = -0.5
+      {0xc016000000000000ull, 0xc008000000000000ull, 0xc004000000000000ull},  // -5.5 % -3.0 = -2.5
+      {0xbc670ef54646d497ull, 0x3ff0000000000000ull, 0x3ff0000000000000ull},  // -1e-17 % 1.0 = 1.0
+      {0xbc670ef54646d497ull, 0x4076800000000000ull, 0x4076800000000000ull},  // -1e-17 % 360.0 = 360.0
+      {0x3c670ef54646d497ull, 0xbff0000000000000ull, 0xbff0000000000000ull},  // 1e-17 % -1.0 = -1.0
+      {0x81a56e1fc2f8f359ull, 0x4076800000000000ull, 0x4076800000000000ull},  // -1e-300 % 360.0 = 360.0
+      {0x4024000000000000ull, 0x3fd3333333333333ull, 0x3fb99999999999b4ull},  // 10.0 % 0.3
+      {0xc024000000000000ull, 0x3fd3333333333333ull, 0x3fc999999999998cull},  // -10.0 % 0.3
+      {0x4059000000000000ull, 0x3fd3333333333333ull, 0x3fb9999999999aa4ull},  // 100.0 % 0.3
+      {0xbfb999999999999aull, 0x4076800000000000ull, 0x40767e6666666666ull},  // -0.1 % 360.0 = 359.9
+      {0x3ff0000000000000ull, 0x7ff0000000000000ull, 0x3ff0000000000000ull},  // 1.0 % inf = 1.0
+      {0xbff0000000000000ull, 0x7ff0000000000000ull, 0x7ff0000000000000ull},  // -1.0 % inf = inf
+      {0x3ff0000000000000ull, 0xfff0000000000000ull, 0xfff0000000000000ull},  // 1.0 % -inf = -inf
+      {0xbff0000000000000ull, 0xfff0000000000000ull, 0xbff0000000000000ull},  // -1.0 % -inf = -1.0
+  };
+  for (size_t i = 0; i < std::size(kFloorModPins); ++i) {
+    const double x = D(kFloorModPins[i][0]), m = D(kFloorModPins[i][1]);
+    const uint64_t want = kFloorModPins[i][2];
+    Pin("PyFloorMod", i, [&] {
+      const uint64_t got = B(PyFloorMod(x, m));
+      Check(got == want, "PyFloorMod(0x%016llx, 0x%016llx): got 0x%016llx, want 0x%016llx", U(B(x)), U(B(m)), U(got),
+            U(want));
+    });
+  }
+  Pin("PyFloorMod NaN/Inf", 99, [&] {
+    Check(std::isnan(PyFloorMod(INFINITY, 360.0)), "PyFloorMod(inf, 360) is NaN");
+    Check(std::isnan(PyFloorMod(-INFINITY, 360.0)), "PyFloorMod(-inf, 360) is NaN");
+    Check(std::isnan(PyFloorMod(NAN, 360.0)), "PyFloorMod(nan, 360) is NaN");
+    Check(std::isnan(PyFloorMod(1.0, NAN)), "PyFloorMod(1, nan) is NaN");
+  });
+  CheckThrows([] { (void)PyFloorMod(1.0, 0.0); }, "float modulo", "PyFloorMod(1, 0)");
+  CheckThrows([] { (void)PyFloorMod(-1.0, -0.0); }, "float modulo", "PyFloorMod(-1, -0)");
+
+  // Hypot2: std::sqrt(x * x + y * y) under kConvertMxcsr.
+  static constexpr uint64_t kHypot2Pins[][3] = {
+      {0x0000000000000000ull, 0x0000000000000000ull, 0x0000000000000000ull},
+      {0x8000000000000000ull, 0x8000000000000000ull, 0x0000000000000000ull},
+      {0x4008000000000000ull, 0x4010000000000000ull, 0x4014000000000000ull},
+      {0xc008000000000000ull, 0x4010000000000000ull, 0x4014000000000000ull},
+      {0x3fb999999999999aull, 0x3fc999999999999aull, 0x3fcc9f25c5bfeddaull},
+      {0xbfbf9add3739635full, 0x3fef9add3c0e56b8ull, 0x3fefd9d43deba0aeull},
+      {0x3ddb7cdfd9d7bdbbull, 0x3ddb7cdfd9d7bdbbull, 0x3de36fd255a2213bull},
+      {0x3ff3c0ca428c59fbull, 0xc002c3f34cbdc1e9ull, 0x400534b1b7b671fbull},
+      {0x7ff0000000000000ull, 0x3ff0000000000000ull, 0x7ff0000000000000ull},
+  };
+  for (size_t i = 0; i < std::size(kHypot2Pins); ++i) {
+    const double x = D(kHypot2Pins[i][0]), y = D(kHypot2Pins[i][1]);
+    const uint64_t want = kHypot2Pins[i][2];
+    Pin("Hypot2", i, [&] {
+      const uint64_t got = B(Hypot2(x, y));
+      Check(got == want, "Hypot2(0x%016llx, 0x%016llx): got 0x%016llx, want 0x%016llx", U(B(x)), U(B(y)), U(got),
+            U(want));
+    });
+  }
+  Pin("Hypot2 NaN", 99, [&] { Check(std::isnan(Hypot2(NAN, 1.0)), "Hypot2(nan, 1) is NaN"); });
+
+  // NpMedian1D: numpy 1-D median.
+  struct MedPin {
+    const char* name;
+    std::vector<uint64_t> v;
+    uint64_t want;
+  };
+  const MedPin kMedPins[] = {
+      {"single", {0x4045200000000000ull}, 0x4045200000000000ull},
+      {"odd3", {0x4008000000000000ull, 0x3ff0000000000000ull, 0x4000000000000000ull}, 0x4000000000000000ull},
+      {"odd5",
+       {0x3fb999999999999aull, 0xbfd3333333333333ull, 0x3fe6666666666666ull, 0x3fc999999999999aull,
+        0xbfe0000000000000ull},
+       0x3fb999999999999aull},
+      {"even2", {0x3ff0000000000000ull, 0x4000000000000000ull}, 0x3ff8000000000000ull},
+      {"even4",
+       {0x3fd3333333333333ull, 0x3fb999999999999aull, 0x3fd999999999999aull, 0x3fc999999999999aull},
+       0x3fd0000000000000ull},
+      {"even_neg0", {0x8000000000000000ull, 0x8000000000000000ull}, 0x0000000000000000ull},
+      {"even_mix0", {0x8000000000000000ull, 0x0000000000000000ull}, 0x0000000000000000ull},
+      {"odd_neg0", {0x8000000000000000ull}, 0x0000000000000000ull},
+      {"nan_mid", {0x3ff0000000000000ull, 0x7ff8000000000000ull, 0x4008000000000000ull}, 0x7ff8000000000000ull},
+      {"nan_first",
+       {0x7ff8000000000000ull, 0x4000000000000000ull, 0x3ff0000000000000ull, 0x4010000000000000ull},
+       0x7ff8000000000000ull},
+      {"empty", {}, 0xfff8000000000000ull},
+  };
+  for (size_t i = 0; i < std::size(kMedPins); ++i) {
+    const MedPin& p = kMedPins[i];
+    std::vector<double> v;
+    for (uint64_t b : p.v) v.push_back(D(b));
+    Pin("NpMedian1D", i, [&] {
+      const uint64_t got = B(NpMedian1D(v));
+      Check(got == p.want, "NpMedian1D(%s): got 0x%016llx, want 0x%016llx", p.name, U(got), U(p.want));
+    });
+  }
+
+  // NpInterpPeriodic360: numpy np.interp(x, xp, fp, period=360.0).
+  struct InterpPerPin {
+    const char* name;
+    std::vector<uint64_t> x, xp, fp, want;
+  };
+  const InterpPerPin kInterpPerPins[] = {
+      {"doc_example",
+       {0xc066800000000000ull, 0xc065400000000000ull, 0xc067200000000000ull, 0x4067200000000000ull,
+        0xc024000000000000ull, 0xc014000000000000ull, 0x0000000000000000ull, 0x4076d00000000000ull},
+       {0x4067c00000000000ull, 0xc067c00000000000ull, 0x4075e00000000000ull, 0xc075e00000000000ull},
+       {0x4014000000000000ull, 0x4024000000000000ull, 0x4008000000000000ull, 0x4010000000000000ull},
+       {0x401e000000000000ull, 0x4014000000000000ull, 0x4021800000000000ull, 0x4019000000000000ull,
+        0x4008000000000000ull, 0x400a000000000000ull, 0x400c000000000000ull, 0x400e000000000000ull}},
+      {"wrap_180_unsorted",
+       {0xc066800000000000ull, 0xc066700000000000ull, 0xc056800000000000ull, 0xbfb999999999999aull,
+        0x0000000000000000ull, 0x3fb999999999999aull, 0x4056800000000000ull, 0x4066700000000000ull,
+        0x4066800000000000ull, 0x4080e00000000000ull, 0xc080e00000000000ull},
+       {0x4065400000000000ull, 0xc065400000000000ull, 0x0000000000000000ull, 0x4055400000000000ull,
+        0xc055400000000000ull, 0xc024000000000000ull, 0x4024000000000000ull},
+       {0x3fbeb851eb851eb8ull, 0x3fc70a3d70a3d70aull, 0x3fa999999999999aull, 0x3fb70a3d70a3d70aull,
+        0x3fbc28f5c28f5c29ull, 0x3faeb851eb851eb8ull, 0x3fa47ae147ae147bull},
+       {0x3fc3333333333333ull, 0x3fc3645a1cac0831ull, 0x3fbd36d06a039d37ull, 0x3fa9a6b50b0f27bfull,
+        0x3fa999999999999aull, 0x3fa98c7e28240b78ull, 0x3fb77de44ab1177eull, 0x3fc3020c49ba5e35ull,
+        0x3fc3333333333333ull, 0x3fc3333333333333ull, 0x3fc3333333333333ull}},
+      {"single_point",
+       {0xc066800000000000ull, 0x0000000000000000ull, 0x4056800000000000ull, 0x40767e6666666666ull},
+       {0x4046800000000000ull},
+       {0x4006000000000000ull},
+       {0x4006000000000000ull, 0x4006000000000000ull, 0x4006000000000000ull, 0x4006000000000000ull}},
+      {"with_nan_x",
+       {0xc046800000000000ull, 0x7ff8000000000000ull, 0x4046800000000000ull},
+       {0xc056800000000000ull, 0x0000000000000000ull, 0x4056800000000000ull},
+       {0x3ff0000000000000ull, 0x4000000000000000ull, 0x4008000000000000ull},
+       {0x3ff8000000000000ull, 0x7ff8000000000000ull, 0x4004000000000000ull}},
+      {"empty_x",
+       {},
+       {0x0000000000000000ull, 0x4056800000000000ull, 0x4066800000000000ull},
+       {0x3ff0000000000000ull, 0x4000000000000000ull, 0x4008000000000000ull},
+       {}},
+      {"dup_wrap_0_360",
+       {0xc046800000000000ull, 0x0000000000000000ull, 0x4046800000000000ull, 0x4066800000000000ull,
+        0x4073b00000000000ull, 0x4076800000000000ull},
+       {0x0000000000000000ull, 0x4066800000000000ull, 0x4076800000000000ull},
+       {0x3ff0000000000000ull, 0x4014000000000000ull, 0x4022000000000000ull},
+       {0x4000000000000000ull, 0x4022000000000000ull, 0x4020000000000000ull, 0x4014000000000000ull,
+        0x4000000000000000ull, 0x4022000000000000ull}},
+      {"dup_wrap_360_0",
+       {0xc046800000000000ull, 0x0000000000000000ull, 0x4046800000000000ull, 0x4066800000000000ull,
+        0x4073b00000000000ull, 0x4076800000000000ull},
+       {0x4076800000000000ull, 0x4066800000000000ull, 0x0000000000000000ull},
+       {0x4022000000000000ull, 0x4014000000000000ull, 0x3ff0000000000000ull},
+       {0x4020000000000000ull, 0x3ff0000000000000ull, 0x4000000000000000ull, 0x4014000000000000ull,
+        0x4020000000000000ull, 0x3ff0000000000000ull}},
+      {"xp_with_nan",
+       {0x0000000000000000ull, 0x4046800000000000ull, 0x4056800000000000ull, 0x4066800000000000ull,
+        0x4070e00000000000ull},
+       {0x4056800000000000ull, 0x7ff8000000000000ull, 0x0000000000000000ull, 0x4066800000000000ull},
+       {0x4000000000000000ull, 0x4058c00000000000ull, 0x3ff0000000000000ull, 0x4008000000000000ull},
+       {0x3ff0000000000000ull, 0x3ff8000000000000ull, 0x4000000000000000ull, 0x4008000000000000ull,
+        0x7ff8000000000000ull}},
+      {"xp_with_pos_neg_inf",
+       {0x0000000000000000ull, 0x4046800000000000ull, 0x4056800000000000ull, 0x4066800000000000ull,
+        0x4070e00000000000ull},
+       {0x7ff0000000000000ull, 0x4056800000000000ull, 0xfff0000000000000ull, 0x0000000000000000ull,
+        0x4066800000000000ull},
+       {0x4056000000000000ull, 0x4000000000000000ull, 0x4053400000000000ull, 0x3ff0000000000000ull,
+        0x4008000000000000ull},
+       {0x3ff0000000000000ull, 0x3ff8000000000000ull, 0x4000000000000000ull, 0x4008000000000000ull,
+        0xfff8000000000000ull}},
+  };
+  for (size_t i = 0; i < std::size(kInterpPerPins); ++i) {
+    const InterpPerPin& p = kInterpPerPins[i];
+    std::vector<double> x, xp, fp;
+    for (uint64_t b : p.x) x.push_back(D(b));
+    for (uint64_t b : p.xp) xp.push_back(D(b));
+    for (uint64_t b : p.fp) fp.push_back(D(b));
+    Pin("NpInterpPeriodic360", i, [&] {
+      const std::vector<double> got = NpInterpPeriodic360(x, xp, fp);
+      Check(got.size() == p.want.size(), "NpInterpPeriodic360(%s): size %zu, want %zu", p.name, got.size(),
+            p.want.size());
+      for (size_t k = 0; k < got.size() && k < p.want.size(); ++k) {
+        const uint64_t gb = B(got[k]), wb = p.want[k];
+        const bool ok = (gb == wb) || (std::isnan(got[k]) && std::isnan(D(wb)));
+        Check(ok, "NpInterpPeriodic360(%s)[%zu]: got 0x%016llx, want 0x%016llx", p.name, k, U(gb), U(wb));
+      }
+    });
+  }
+  {
+    const double x1[1] = {0.0}, a2[2] = {0.0, 1.0}, b1[1] = {0.0};
+    CheckThrows([&] { (void)NpInterpPeriodic360(x1, {}, {}); }, "array of sample points is empty",
+                "NpInterpPeriodic360 empty xp");
+    CheckThrows([&] { (void)NpInterpPeriodic360(x1, a2, b1); }, "fp and xp are not of the same length.",
+                "NpInterpPeriodic360 length mismatch");
+  }
+  std::printf("x042_num_primitives: PyFloorMod(%zu) + Hypot2(%zu) + NpMedian1D(%zu) + NpInterpPeriodic360(%zu)\n",
+              std::size(kFloorModPins), std::size(kHypot2Pins), std::size(kMedPins), std::size(kInterpPerPins));
+}
+
 template <typename F>
 static void Group(const char* name, F&& f) {
   const int c0 = g_checks, f0 = g_failures;
@@ -773,6 +1244,13 @@ int main() {
   Group("x040_interp", X040Interp);
   Group("x040_arange", X040Arange);
   Group("x040_round_decimals", X040RoundDecimals);
+  {
+    FpEnvGuard guard;
+    Group("np_degrees", NpDegreesPins);
+    Group("py_set_order_tuple3", PySetOrderTuple3Pins);
+    Group("pcg64_seed5_400", Pcg64Seed5Pins);
+    Group("x042_num_primitives", X042NumPrimitives);
+  }
   std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
   return g_failures ? 1 : 0;
 }

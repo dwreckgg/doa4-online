@@ -83,12 +83,13 @@
 
 namespace doa4::suitconv {
 
-// The level the import converts at: every m1 stage plus the 0.4.0 fixes (X040).
-inline constexpr Level kImportLevel = Level::kX040;
+// The level the import converts at: every m1 and 0.4.0 fix stage plus Stage 1 (X041), Stage 2 (X042), seamless
+// reflection/shadow copies (X043 / CopyMode::kSlimV2), and X044 (core-joint SelectCopy fallback).
+inline constexpr Level kImportLevel = Level::kX044;
 
 struct ImportRequest {
   std::filesystem::path doax2, game_root, user_data;
-  int workers = 0;  // 0: clamp(hardware_concurrency - 1, 1, 4)
+  int workers = 0;  // 0: clamp(hardware_concurrency - 1, 1, 8)
   std::function<void(std::string_view)> log;  // may be empty; called from worker threads (calls are serialised); may throw
 };
 
@@ -129,7 +130,7 @@ struct Hooks {
                                           ConvertFailure*)>
       convert;
   // The tables: the 58 suits in picks order (reference sizes and SHA-1s), the girls (budgets), the entries the two
-  // checks verify (the recipe entries plus the 0.4.0 fixes' entries: 137 disc, 24 game).
+  // checks verify (the recipe entries plus the 0.4.0/0.4.2 fixes' entries: 137 disc, 29 game).
   std::span<const SuitRecipe> suits = Suits();
   std::span<const GirlRecipe> girls = Girls();
   std::span<const EntryRef> disc = CheckedDiscEntries();

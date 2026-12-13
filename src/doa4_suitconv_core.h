@@ -179,6 +179,8 @@ PyDict<int64_t, int64_t> SuitToBodyIds(const Model& suit, const Model& body,
 // ---------------------------------------------------------------- retarget maps (fit_maps)
 struct TorsoFit {
   double yh2, yh4, ys2, ys4, zh2, zh4, zs2, zs4, xh, xs, a;
+  bool neck_clamp = false;
+  double yb2 = 0.0, yt2 = 0.0, a_neck = 1.0;
 };
 struct RetargetMap {
   enum Kind { kTorso, kSeg, kMove } kind = kTorso;
@@ -199,7 +201,8 @@ struct Maps {
   FitInfo info{};
   const RetargetMap& At(int64_t bid) const { return maps.At(bid); }
 };
-Maps FitMaps(const Model& body, const Model& ref, const PyDict<int64_t, int64_t>& chan2id, bool leg_midline);
+Maps FitMaps(const Model& body, const Model& ref, const PyDict<int64_t, int64_t>& chan2id, bool leg_midline,
+             bool neck_clamp = false);
 
 // ---------------------------------------------------------------- parts
 struct Vert {
@@ -342,6 +345,7 @@ struct TexSpan {
   uint32_t base = 0, mip = 0;
 };
 std::vector<TexSpan> TexSpans(const Model& model);
+void PruneUnusedTextures(std::vector<tpr::ObjGeo>& geos, std::vector<TexSpan>& textures);
 Bytes Doa4TexDesc(std::span<const uint8_t> desc);
 Bytes BuildTpr(const std::vector<tpr::Node>& nodes, const std::vector<tpr::ObjGeo>& geos,
                const std::vector<tpr::ObjInfo>& infos, const std::vector<Bytes>& vbs, const std::vector<Bytes>& ibs,

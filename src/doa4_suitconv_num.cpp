@@ -1291,4 +1291,280 @@ double NpRoundDecimals(double x, int decimals) {
   return decimals >= 0 ? rint(x * f) / f : rint(x / f) * f;
 }
 
+// X041 Task 4: numpy/core/src/npymath/npy_math_internal.h.src npy_rad2deg: RAD2DEG = 180.0 / NPY_PI, x * RAD2DEG.
+double NpDegrees(double x) {
+  constexpr double kNpyPi = 3.141592653589793238462643383279502884;  // NPY_PI
+  constexpr double kRad2Deg = 180.0 / kNpyPi;
+  static_assert(std::bit_cast<uint64_t>(kRad2Deg) == 0x404ca5dc1a63c1f8ull);
+  return x * kRad2Deg;
+}
+
+// X041 Task 5: CPython v3.12.1 Objects/tupleobject.c:tuplehash (64-bit xxHash64) for a 3-tuple of ints with
+// |v| < 2^61 - 1 (hash(v) = v except -1 -> -2).
+int64_t PyTuple3Hash(int64_t a, int64_t b, int64_t c) {
+  constexpr uint64_t kP1 = 11400714785074694791ull;
+  constexpr uint64_t kP2 = 14029467366897019727ull;
+  constexpr uint64_t kP5 = 2870177450012600261ull;
+  uint64_t acc = kP5;
+  const int64_t vals[3] = {a, b, c};
+  for (int64_t v : vals) {
+    const uint64_t lane = static_cast<uint64_t>(v == -1 ? -2 : v);
+    acc += lane * kP2;
+    acc = (acc << 31) | (acc >> 33);
+    acc *= kP1;
+  }
+  acc += 3ull ^ (kP5 ^ 3527539ull);
+  if (acc == static_cast<uint64_t>(-1)) return 1546275796ll;
+  return static_cast<int64_t>(acc);
+}
+
+// X041 Task 5: CPython v3.12.1 Objects/setobject.c insertion, resize, and slot-order iteration for a set of
+// 3-int tuples (LINEAR_PROBES 9, PERTURB_SHIFT 5, fill * 5 >= mask * 3 -> used > 50000 ? used * 2 : used * 4).
+std::vector<std::array<int64_t, 3>> PySetOrderTuple3(std::span<const std::array<int64_t, 3>> keys) {
+  using Key3 = std::array<int64_t, 3>;
+  struct Slot {
+    bool used = false;
+    Key3 key{};
+    int64_t hash = 0;
+  };
+  std::vector<Slot> table(8);
+  size_t mask = 7, fill = 0;
+  auto insert_clean = [](std::vector<Slot>& t, size_t m, const Key3& key, int64_t hash) {
+    uint64_t perturb = static_cast<uint64_t>(hash);
+    size_t i = static_cast<size_t>(static_cast<uint64_t>(hash) & m);
+    for (;;) {
+      if (!t[i].used) {
+        t[i] = Slot{true, key, hash};
+        return;
+      }
+      if (i + 9 <= m)
+        for (size_t j = 1; j <= 9; ++j)
+          if (!t[i + j].used) {
+            t[i + j] = Slot{true, key, hash};
+            return;
+          }
+      perturb >>= 5;
+      i = static_cast<size_t>((i * 5 + 1 + perturb) & m);
+    }
+  };
+  for (const Key3& key : keys) {
+    const int64_t hash = PyTuple3Hash(key[0], key[1], key[2]);
+    uint64_t perturb = static_cast<uint64_t>(hash);
+    size_t i = static_cast<size_t>(static_cast<uint64_t>(hash) & mask);
+    bool present = false;
+    size_t slot = 0;
+    for (bool done = false; !done;) {
+      const size_t probes = (i + 9 <= mask) ? 9 : 0;
+      for (size_t j = 0; j <= probes; ++j) {
+        const Slot& e = table[i + j];
+        if (!e.used) {
+          slot = i + j;
+          done = true;
+          break;
+        }
+        if (e.hash == hash && e.key == key) {
+          present = true;
+          done = true;
+          break;
+        }
+      }
+      if (done) break;
+      perturb >>= 5;
+      i = static_cast<size_t>((i * 5 + 1 + perturb) & mask);
+    }
+    if (present) continue;
+    table[slot] = Slot{true, key, hash};
+    ++fill;
+    if (fill * 5 < mask * 3) continue;
+    const size_t used = fill;  // no deletions: fill == used
+    const size_t minused = used > 50000 ? used * 2 : used * 4;
+    size_t newsize = 8;
+    while (newsize <= minused) newsize <<= 1;
+    std::vector<Slot> nt(newsize);
+    for (const Slot& e : table)
+      if (e.used) insert_clean(nt, newsize - 1, e.key, e.hash);
+    table = std::move(nt);
+    mask = newsize - 1;
+  }
+  std::vector<Key3> order;
+  order.reserve(fill);
+  for (const Slot& e : table)
+    if (e.used) order.push_back(e.key);
+  return order;
+}
+
+// X041 Task 6: numpy v1.26.3 SeedSequence(seed) + PCG64 (pcg_setseq_128_xsl_rr_64_random_r) +
+// random_standard_uniform * (2 * NPY_PI). Portable hi/lo uint64_t 128-bit arithmetic (no __uint128_t).
+// Sources: numpy/random/bit_generator.pyx (SeedSequence), numpy/random/_pcg64.pyx,
+// numpy/random/src/pcg64/pcg64.h, numpy/random/include/numpy/random/distributions.h.
+namespace {
+
+struct U128 {
+  uint64_t hi = 0;
+  uint64_t lo = 0;
+};
+
+U128 Add128(U128 a, U128 b) {
+  const uint64_t lo = a.lo + b.lo;
+  const uint64_t hi = a.hi + b.hi + (lo < a.lo ? 1ull : 0ull);
+  return U128{hi, lo};
+}
+
+U128 Mul64(uint64_t a, uint64_t b) {
+  const uint64_t a0 = a & 0xFFFFFFFFull, a1 = a >> 32;
+  const uint64_t b0 = b & 0xFFFFFFFFull, b1 = b >> 32;
+  const uint64_t p00 = a0 * b0;
+  const uint64_t p01 = a0 * b1;
+  const uint64_t p10 = a1 * b0;
+  const uint64_t p11 = a1 * b1;
+  const uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFull) + (p10 & 0xFFFFFFFFull);
+  const uint64_t lo = (p00 & 0xFFFFFFFFull) | (mid << 32);
+  const uint64_t hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+  return U128{hi, lo};
+}
+
+U128 Mul128(U128 a, U128 b) {
+  U128 r = Mul64(a.lo, b.lo);
+  r.hi += a.hi * b.lo + a.lo * b.hi;
+  return r;
+}
+
+}  // namespace
+
+std::vector<double> Pcg64Uniform2Pi(uint64_t seed, size_t count) {
+  // SeedSequence(seed) with DEFAULT_POOL_SIZE = 4.
+  uint32_t entropy[2] = {0, 0};
+  size_t n_ent = 0;
+  if (seed == 0) {
+    entropy[n_ent++] = 0u;
+  } else {
+    entropy[n_ent++] = static_cast<uint32_t>(seed & 0xFFFFFFFFull);
+    if ((seed >> 32) != 0) entropy[n_ent++] = static_cast<uint32_t>(seed >> 32);
+  }
+  uint32_t hash_const = 0x43b0d7e5u;  // INIT_A
+  auto hashmix = [&](uint32_t value) -> uint32_t {
+    value ^= hash_const;
+    hash_const *= 0x931e8875u;  // MULT_A
+    value *= hash_const;
+    value ^= value >> 16;
+    return value;
+  };
+  auto mix = [](uint32_t x, uint32_t y) -> uint32_t {
+    uint32_t result = 0xca01f9ddu * x - 0x4973f715u * y;  // MIX_MULT_L, MIX_MULT_R
+    result ^= result >> 16;
+    return result;
+  };
+  uint32_t pool[4] = {0, 0, 0, 0};
+  for (size_t i = 0; i < 4; ++i) pool[i] = hashmix(i < n_ent ? entropy[i] : 0u);
+  for (size_t i_src = 0; i_src < 4; ++i_src)
+    for (size_t i_dst = 0; i_dst < 4; ++i_dst)
+      if (i_src != i_dst) pool[i_dst] = mix(pool[i_dst], hashmix(pool[i_src]));
+
+  // generate_state(4, dtype=uint64) -> 8 little-endian uint32 words viewed as 4 uint64s.
+  uint32_t hc_b = 0x8b51f9ddu;  // INIT_B
+  uint32_t w[8];
+  for (size_t i = 0; i < 8; ++i) {
+    uint32_t v = pool[i % 4];
+    v ^= hc_b;
+    hc_b *= 0x58f38dedu;  // MULT_B
+    v *= hc_b;
+    v ^= v >> 16;
+    w[i] = v;
+  }
+  uint64_t val[4];
+  for (size_t k = 0; k < 4; ++k) val[k] = static_cast<uint64_t>(w[2 * k]) | (static_cast<uint64_t>(w[2 * k + 1]) << 32);
+
+  // PCG64 srandom_r: initstate = (val[0] << 64) | val[1], initseq = (val[2] << 64) | val[3].
+  constexpr U128 kMult{2549297995355413924ull, 4865540595714422341ull};
+  const U128 initstate{val[0], val[1]};
+  const U128 initseq{val[2], val[3]};
+  U128 state{0, 0};
+  const U128 inc{(initseq.hi << 1) | (initseq.lo >> 63), (initseq.lo << 1) | 1ull};
+  auto step = [&]() { state = Add128(Mul128(state, kMult), inc); };
+  step();
+  state = Add128(state, initstate);
+  step();
+
+  constexpr double kNpyPi = 3.141592653589793238462643383279502884;
+  constexpr double kTwoPi = 2.0 * kNpyPi;
+  constexpr double kInv2Pow53 = 1.0 / 9007199254740992.0;
+
+  std::vector<double> out(count);
+  for (size_t i = 0; i < count; ++i) {
+    step();
+    const uint64_t x = state.hi ^ state.lo;
+    const uint32_t rot = static_cast<uint32_t>(state.hi >> 58);
+    const uint64_t u64 = (rot == 0u) ? x : ((x >> rot) | (x << (64u - rot)));
+    const double u01 = static_cast<double>(u64 >> 11) * kInv2Pow53;
+    out[i] = 0.0 + kTwoPi * u01;
+  }
+  return out;
+}
+
+// X042 Task 1: CPython v3.12.1 Objects/floatobject.c float_rem (also matches numpy.remainder on float64).
+double PyFloorMod(double x, double m) {
+  if (m == 0.0) throw ConvertError("float modulo");
+  double mod = std::fmod(x, m);
+#if !defined(_WIN32)
+  if (std::isinf(x) && !std::isnan(m)) mod = std::copysign(std::numeric_limits<double>::quiet_NaN(), x);
+#endif
+  if (mod != 0.0) {
+    if ((m < 0.0) != (mod < 0.0)) mod += m;
+  } else {
+    mod = std::copysign(0.0, m);
+  }
+  return mod;
+}
+
+// X042 Task 1: deterministic 2-D Euclidean norm via SSE2 sqrt(x*x + y*y) under kConvertMxcsr (no CRT std::hypot).
+double Hypot2(double x, double y) { return std::sqrt(x * x + y * y); }
+
+// X042 Task 1: numpy 1.26.3 np.median(v) on a 1-D float64 array (same reduction as NpMedianAxis0 for one column).
+double NpMedian1D(std::vector<double> v) {
+  const size_t n = v.size();
+  if (n == 0) return D(0xfff8000000000000ull);
+  for (double x : v)
+    if (std::isnan(x)) return x;
+  std::sort(v.begin(), v.end());
+  const size_t mid = n / 2;
+  double acc = 0.0;
+  if (n % 2 == 1) {
+    acc = acc + v[mid];
+    return acc / 1.0;
+  }
+  acc = acc + v[mid - 1];
+  acc = acc + v[mid];
+  return acc / 2.0;
+}
+
+// X042 Task 1: numpy 1.26.3 np.interp(x, xp, fp, period=360.0) (numpy/lib/function_base.py interp).
+std::vector<double> NpInterpPeriodic360(std::span<const double> x, std::span<const double> xp,
+                                        std::span<const double> fp) {
+  constexpr double kPeriod = 360.0;
+  if (xp.empty()) throw ConvertError("array of sample points is empty");
+  if (fp.size() != xp.size()) throw ConvertError("fp and xp are not of the same length.");
+  const size_t n = xp.size();
+  std::vector<double> xm(x.size());
+  for (size_t i = 0; i < x.size(); ++i) xm[i] = PyFloorMod(x[i], kPeriod);
+  std::vector<double> xpm(n);
+  for (size_t i = 0; i < n; ++i) xpm[i] = PyFloorMod(xp[i], kPeriod);
+  std::vector<size_t> order(n);
+  for (size_t i = 0; i < n; ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    if (std::isnan(xpm[a])) return false;
+    if (std::isnan(xpm[b])) return true;
+    return xpm[a] < xpm[b];
+  });
+  std::vector<double> xps(n + 2), fps(n + 2);
+  for (size_t i = 0; i < n; ++i) {
+    xps[i + 1] = xpm[order[i]];
+    fps[i + 1] = fp[order[i]];
+  }
+  xps[0] = xps[n] - kPeriod;
+  fps[0] = fps[n];
+  xps[n + 1] = xps[1] + kPeriod;
+  fps[n + 1] = fps[1];
+  return NpInterp(xm, xps, fps);
+}
+
 }  // namespace doa4::suitconv::num

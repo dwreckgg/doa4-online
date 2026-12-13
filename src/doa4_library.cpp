@@ -120,8 +120,10 @@ RecordLook LookOf(const Outfit& o, int v) {
 }
 
 std::array<uint8_t, 20> Identity(const Outfit& o) {
-  std::string text = "doa4-outfit-2\ncharacter " + std::to_string(o.character) + "\nunderwear " +
-                     std::to_string(o.underwear) + "\nrows " + std::to_string(o.parts.size()) + "\n";
+  std::string text = "doa4-outfit-2\n";
+  if (o.colour_rows) text += "colour-rows\n";
+  text += "character " + std::to_string(o.character) + "\nunderwear " + std::to_string(o.underwear) + "\nrows " +
+          std::to_string(o.parts.size()) + "\n";
   bool good = true;
   const auto sha = [&](const File& f) {
     good = good && Sha1Text(f.sha1);
@@ -508,6 +510,12 @@ ParseResult ParseLibraryManifest(std::string_view text) {
   return result;
 }
 
+bool IsDoax2SuitsSource(std::string_view source) { return source == kLegacyFolder; }
+
+std::string Doax2GroupKey(uint8_t character, std::string_view design) {
+  return std::string(kLegacyFolder) + "/c" + std::to_string(character) + "/" + std::string(design);
+}
+
 ParseResult FromSuitsManifest(const suits::Manifest& m, const std::function<std::vector<HeadPair>(uint32_t)>& heads) {
   ParseResult result;
   for (const suits::Suit& s : m.suits) {
@@ -747,27 +755,140 @@ Loaded Load(const std::filesystem::path& user_data, const std::function<std::vec
   };
   std::error_code ec;
 
-  // The legacy folder: its suits one by one, so a suit the mapping refuses leaves the others.
+  // The legacy folder: validate each suit individually, then group accepted suits by (character, design)
+  // in first-seen design order into colour_rows outfits (colours sorted ascending).
   const std::string legacy_name(kLegacyFolder);
   const std::filesystem::path legacy = user_data / legacy_name;
   if (std::filesystem::is_directory(legacy, ec)) {
     std::string text, why;
     if (ReadManifest(legacy, &text, &why)) {
       const suits::ParseResult parsed = suits::ParseManifest(text);
-      if (!parsed.manifest) why = parsed.error;
-      const std::vector<suits::Suit> none;
-      for (const suits::Suit& s : parsed.manifest ? parsed.manifest->suits : none) {
-        const std::string character = CheckCharacter(s.character);  // C45: the character before the head
-        if (!character.empty()) {
-          loaded.skipped.push_back(legacy_name + "/" + s.Label() + ": " + character);
-          continue;
+      if (!parsed.manifest) {
+        why = parsed.error;
+      } else {
+        struct AcceptedSuit {
+          int colour = 0;
+          FilePair files;
+          HeldPair held;
+          PartRef part;
+        };
+        struct SuitGroup {
+          uint8_t character = 0;
+          std::string design;
+          std::vector<AcceptedSuit> members;
+        };
+        std::vector<SuitGroup> groups;
+        std::map<std::pair<uint8_t, std::string>, size_t> group_index;
+
+        for (const suits::Suit& s : parsed.manifest->suits) {
+          const std::string key = s.Key();
+          const std::string character = CheckCharacter(s.character);  // C45: the character before the head
+          if (!character.empty()) {
+            loaded.skipped.push_back(legacy_name + "/" + key + ": " + character);
+            continue;
+          }
+          PartRef part;
+          const std::vector<HeadPair> list = heads(s.character);
+          if (s.part_tpr == suits::kNoPart && s.part_cat == suits::kNoPart) {
+            if (!list.empty()) {
+              loaded.skipped.push_back(legacy_name + "/" + key + ": names no head part, but she has " +
+                                       std::to_string(list.size()));
+              continue;
+            }
+            part.kind = PartRef::Kind::kNone;
+          } else {
+            const auto it = std::find(list.begin(), list.end(), HeadPair(s.part_tpr, s.part_cat));
+            if (it == list.end() || it - list.begin() >= kOwnHead) {
+              loaded.skipped.push_back(legacy_name + "/" + key + ": not one of her head parts");
+              continue;
+            }
+            part.kind = PartRef::Kind::kRetail;
+            part.retail = uint8_t(it - list.begin());
+          }
+          const File tpr{s.tpr.name, s.tpr.size, s.tpr.sha1};
+          const File cat{s.cat.name, s.cat.size, s.cat.sha1};
+          if (tpr.size >= afs::kEntryLimit) {
+            loaded.skipped.push_back(legacy_name + "/" + key + ": " + tpr.name + " is above " +
+                                     std::to_string(afs::kEntryLimit - 1) + " bytes");
+            continue;
+          }
+          if (cat.size >= afs::kEntryLimit) {
+            loaded.skipped.push_back(legacy_name + "/" + key + ": " + cat.name + " is above " +
+                                     std::to_string(afs::kEntryLimit - 1) + " bytes");
+            continue;
+          }
+          std::string file_err;
+          std::shared_ptr<const afs::Source> held_tpr = suits::OpenChecked(legacy, s.tpr, &file_err);
+          if (!held_tpr) {
+            loaded.skipped.push_back(legacy_name + "/" + key + ": " + file_err);
+            continue;
+          }
+          file_err = ModelBytes(tpr, *held_tpr);
+          if (!file_err.empty()) {
+            loaded.skipped.push_back(legacy_name + "/" + key + ": " + file_err);
+            continue;
+          }
+          std::shared_ptr<const afs::Source> held_cat = suits::OpenChecked(legacy, s.cat, &file_err);
+          if (!held_cat) {
+            loaded.skipped.push_back(legacy_name + "/" + key + ": " + file_err);
+            continue;
+          }
+          file_err = ModelBytes(cat, *held_cat);
+          if (!file_err.empty()) {
+            loaded.skipped.push_back(legacy_name + "/" + key + ": " + file_err);
+            continue;
+          }
+          const auto gk = std::make_pair(s.character, s.design);
+          auto it = group_index.find(gk);
+          if (it == group_index.end()) {
+            it = group_index.emplace(gk, groups.size()).first;
+            groups.push_back(SuitGroup{s.character, s.design, {}});
+          }
+          groups[it->second].members.push_back(
+              AcceptedSuit{s.colour, FilePair{tpr, cat}, HeldPair{std::move(held_tpr), std::move(held_cat)}, part});
         }
-        const ParseResult one = FromSuitsManifest(suits::Manifest{parsed.manifest->converter, {s}}, heads);
-        if (!one.error.empty()) {
-          loaded.skipped.push_back(legacy_name + "/" + one.error);
-          continue;
+
+        for (SuitGroup& g : groups) {
+          std::stable_sort(g.members.begin(), g.members.end(),
+                           [](const AcceptedSuit& a, const AcceptedSuit& b) { return a.colour < b.colour; });
+          if (g.members.size() > size_t(kMaxRows)) {
+            loaded.skipped.push_back(Doax2GroupKey(g.character, g.design) + ": has " +
+                                     std::to_string(g.members.size()) + " colours, max is " + std::to_string(kMaxRows));
+            continue;
+          }
+          const PartRef& shared_part = g.members[0].part;
+          bool mixed_heads = false;
+          for (size_t i = 1; i < g.members.size(); ++i) {
+            if (g.members[i].part.kind != shared_part.kind || g.members[i].part.retail != shared_part.retail) {
+              mixed_heads = true;
+              break;
+            }
+          }
+          if (mixed_heads) {
+            loaded.skipped.push_back(Doax2GroupKey(g.character, g.design) + ": colours do not share one head part");
+            continue;
+          }
+          CheckedOutfit checked;
+          checked.outfit.character = int(g.character);
+          checked.outfit.label = g.design;
+          checked.outfit.source = legacy_name;
+          checked.outfit.underwear = 1;
+          checked.outfit.colour_rows = true;
+          checked.outfit.bodies.reserve(g.members.size());
+          checked.outfit.parts.assign(g.members.size(), shared_part);
+          checked.bodies.reserve(g.members.size());
+          checked.parts.resize(g.members.size());
+          for (AcceptedSuit& m : g.members) {
+            checked.outfit.bodies.push_back(std::move(m.files));
+            checked.bodies.push_back(std::move(m.held));
+          }
+          checked.outfit.identity = Identity(checked.outfit);
+          if (checked.outfit.identity == std::array<uint8_t, 20>{}) {
+            loaded.skipped.push_back(Doax2GroupKey(g.character, g.design) + ": its identity could not be computed");
+            continue;
+          }
+          loaded.outfits.push_back(std::move(checked));
         }
-        check(legacy, one.costumes[0]);
       }
     }
     if (!why.empty()) loaded.skipped.push_back(legacy_name + ": " + why);

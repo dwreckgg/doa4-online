@@ -522,6 +522,7 @@ std::optional<std::set<int64_t>> SelectCopy(const Model& suit, const Model& body
       double best = 0.0;
       for (const auto& [j, bj] : body.joint.items()) {
         const double d = Dist(sj, bj);
+        Assert(!std::isnan(d), "select_copy: NaN joint distance");
         if (first || d < best) best = d;
         first = false;
       }
@@ -539,14 +540,68 @@ std::optional<std::set<int64_t>> SelectCopy(const Model& suit, const Model& body
       t += (i ? ", (" : "(") + ReprD(v[i].s) + ", " + ReprI(v[i].r) + ", " + ReprInts(v[i].ids) + ")";
     return t + "]";
   };
-  Assert(best.s < 0.005, "('no suit copy fits the body', " + repr_scored(scored, 3) + ")");
-  const Scored& second = sorted[1];
-  if (best.s == 0.0 && second.s > 0.0) {
-    // (report only)
-  } else {
-    Assert(second.s > 0.01, "('two suit copies fit the body', " + repr_scored(sorted, 2) + ")");
+  if (best.s < 0.005) {
+    const Scored& second = sorted[1];
+    if (best.s == 0.0 && second.s > 0.0) {
+      // (report only)
+    } else {
+      Assert(second.s > 0.01, "('two suit copies fit the body', " + repr_scored(sorted, 2) + ")");
+    }
+    return std::set<int64_t>(best.ids.begin(), best.ids.end());
   }
-  return std::set<int64_t>(best.ids.begin(), best.ids.end());
+  // Core-joint fallback (kX044): when outlier accessory joints push the overall mean >= 0.005, score each copy by the
+  // mean of its smallest K = min(30, N) nearest-body distances and count exact matches (< 0.001).
+  struct CoreScored {
+    double core_s;
+    int64_t r;
+    std::vector<int64_t> ids;
+    size_t exact;
+    bool operator<(const CoreScored& o) const {
+      return std::tie(core_s, r, ids) < std::tie(o.core_s, o.r, o.ids);
+    }
+  };
+  std::vector<CoreScored> core_sorted;
+  core_sorted.reserve(big.size());
+  for (const auto& [r, ids] : big) {
+    std::vector<double> dists;
+    dists.reserve(ids.size());
+    for (int64_t i : ids) {
+      const Vec3& sj = suit.joint.At(i);
+      bool first = true;
+      double nearest = 0.0;
+      for (const auto& [j, bj] : body.joint.items()) {
+        const double d = Dist(sj, bj);
+        Assert(!std::isnan(d), "select_copy: NaN joint distance");
+        if (first || d < nearest) nearest = d;
+        first = false;
+      }
+      if (first) Fail("ValueError: min() arg is an empty sequence");
+      Assert(!std::isnan(nearest), "select_copy: NaN joint distance");
+      dists.push_back(nearest);
+    }
+    std::sort(dists.begin(), dists.end());
+    size_t exact = 0;
+    for (double d : dists)
+      if (d < 0.001) ++exact;
+    const size_t k = std::min<size_t>(30, dists.size());
+    num::PySum core_sum;
+    for (size_t idx = 0; idx < k; ++idx) core_sum.Add(dists[idx]);
+    const double core_s = num::PyRoundDigits(PyDiv(core_sum.Result(), double(k)), 6);
+    core_sorted.push_back({core_s, r, ids, exact});
+  }
+  std::stable_sort(core_sorted.begin(), core_sorted.end());
+  if (core_sorted[0].core_s < 0.001 && core_sorted[0].exact >= 30) {
+    auto repr_core = [](const std::vector<CoreScored>& v, size_t n) {
+      std::string t = "[";
+      for (size_t i = 0; i < v.size() && i < n; ++i)
+        t += (i ? ", (" : "(") + ReprD(v[i].core_s) + ", " + ReprI(v[i].r) + ", " + ReprInts(v[i].ids) + ")";
+      return t + "]";
+    };
+    Assert(core_sorted[1].core_s > 0.01, "('two suit copies fit the body', " + repr_core(core_sorted, 2) + ")");
+    return std::set<int64_t>(core_sorted[0].ids.begin(), core_sorted[0].ids.end());
+  }
+  Assert(best.s < 0.005, "('no suit copy fits the body', " + repr_scored(scored, 3) + ")");
+  return std::nullopt;
 }
 
 // ------------------------------------------------------------------ accessory_ids (line 317)
@@ -556,12 +611,18 @@ std::vector<int64_t> AccessoryIds(const Model& suit, const Model& body, const st
   for (const auto& [sid, j] : suit.joint.items()) sids.push_back(sid);
   std::sort(sids.begin(), sids.end());
   std::vector<int64_t> out;
+  struct Match {
+    int64_t sid = 0;
+    double d = 0.0;
+  };
+  std::map<int64_t, std::vector<Match>> by_bid;
   for (int64_t sid : sids) {
     if (only && !only->count(sid)) continue;
     const int64_t sp = suit.ParentId(sid);
     std::optional<Vec3> spj;
     if (sp >= 0) spj = suit.joint.At(sp);
     double best = 9e9;
+    int64_t best_bid = -1;
     for (const auto& [bid, bj] : body.joint.items()) {
       if (DropObjectsBody().count(bid)) continue;
       const int64_t bp = body.ParentId(bid);
@@ -569,10 +630,28 @@ std::vector<int64_t> AccessoryIds(const Model& suit, const Model& body, const st
       if (bp >= 0) bpj = body.joint.At(bp);
       double d = Dist(suit.joint.At(sid), bj);
       d += ParentTerm(spj, bpj);
-      if (d < best) best = d;
+      if (d < best) {
+        best = d;
+        best_bid = bid;
+      }
     }
-    if (best >= tol) out.push_back(sid);
+    if (best >= tol) {
+      out.push_back(sid);
+    } else if (best_bid >= 0) {
+      by_bid[best_bid].push_back(Match{sid, best});
+    }
   }
+  for (const auto& [bid, ms] : by_bid) {
+    if (ms.size() < 2) continue;
+    double d_min = ms[0].d;
+    for (const Match& m : ms)
+      if (m.d < d_min) d_min = m.d;
+    if (d_min < 0.001) {
+      for (const Match& m : ms)
+        if (m.d >= 0.01) out.push_back(m.sid);
+    }
+  }
+  std::sort(out.begin(), out.end());
   return out;
 }
 
@@ -645,6 +724,27 @@ Vec3 RetargetMap::operator()(const Vec3& p) const {
   switch (kind) {
     case kTorso: {
       const TorsoFit& f = *torso;
+      if (f.neck_clamp && p[1] > f.ys2) {
+        // Above shoulder height (kX044): stop extrapolating hip-to-shoulder X/Y/Z into the neck.
+        // Smoothly blend X scale from shoulder ratio f.xs to 1.0 (DOA4's native neck width) inside the neck column
+        // (|x| <= 65 mm -> 125 mm) while leaving the shoulder-cap/arm seam (|x| >= 125 mm) at f.xs and 1:1 Y, clamp Z
+        // to the shoulder shift (zs4 - zs2), and scale neck Y with a_neck so the neck top ring lands flush on DOA4's
+        // head-to-neck seam across all 9 characters.
+        auto smoothstep = [](double u) {
+          if (u <= 0.0) return 0.0;
+          if (u >= 1.0) return 1.0;
+          return u * u * (3.0 - 2.0 * u);
+        };
+        const double u_y = smoothstep(PyDiv(p[1] - f.ys2, f.yb2 - f.ys2));
+        const double u_x = 1.0 - smoothstep((std::fabs(p[0]) - 0.065) / 0.060);
+        const double w = u_y * u_x;
+        const double sx = f.xs + (1.0 - f.xs) * w;
+        const double a_eff = 1.0 + (f.a_neck - 1.0) * u_x;
+        const double y_out = p[1] <= f.yt2
+                                 ? f.ys4 + a_eff * (p[1] - f.ys2)
+                                 : f.ys4 + a_eff * (f.yt2 - f.ys2) + (p[1] - f.yt2);
+        return Vec3{p[0] * sx, y_out, p[2] + (f.zs4 - f.zs2)};
+      }
       const double t = PyDiv(p[1] - f.yh2, f.ys2 - f.yh2);
       return Vec3{p[0] * (f.xh + (f.xs - f.xh) * t), f.yh4 + f.a * (p[1] - f.yh2),
                   p[2] + (f.zh4 - f.zh2) + ((f.zs4 - f.zs2) - (f.zh4 - f.zh2)) * t};
@@ -665,7 +765,8 @@ Vec3 RetargetMap::operator()(const Vec3& p) const {
   return p;
 }
 
-Maps FitMaps(const Model& body, const Model& ref, const PyDict<int64_t, int64_t>& chan2id, bool leg_midline) {
+Maps FitMaps(const Model& body, const Model& ref, const PyDict<int64_t, int64_t>& chan2id, bool leg_midline,
+             bool neck_clamp) {
   const auto& j2 = body.joint;
   PyDict<int64_t, Vec3> j4;
   for (const auto& [code, id] : chan2id.items()) j4.Set(code, ref.joint.At(id));
@@ -692,6 +793,50 @@ Maps FitMaps(const Model& body, const Model& ref, const PyDict<int64_t, int64_t>
   f.xh = PyDiv(hR4[0] - hL4[0], hR2[0] - hL2[0]);
   f.xs = PyDiv(sR4[0] - sL4[0], sR2[0] - sL2[0]);
   f.a = PyDiv(f.ys4 - f.yh4, f.ys2 - f.yh2);
+  if (neck_clamp && body.joint.Contains(21) && chan2id.Contains(0x9101)) {
+    auto obj_y_span = [](const Model& mdl, int64_t oid, double max_cap, double& ymin, double& ymax) -> bool {
+      if (oid < 0 || static_cast<size_t>(oid) >= mdl.geo.size() || !mdl.joint.Contains(oid)) return false;
+      const Vec3 own = mdl.joint.At(oid);
+      const Reader rd(mdl.x.data);
+      bool any = false;
+      for (const tpr::Decl& dc : mdl.geo[static_cast<size_t>(oid)].decls) {
+        if (dc.head[5] == 0) continue;
+        const tpr::DeclElem* pe = nullptr;
+        for (size_t i = 0; i + 1 < dc.elems.size(); ++i) {
+          if (dc.elems[i].a == 0 && dc.elems[i].e == 0 && dc.elems[i].f == 0) {
+            pe = &dc.elems[i];
+            break;
+          }
+        }
+        if (!pe) continue;
+        const auto [base, sz] = tpr::BufSpan(Idx(mdl.vbs, dc.Vb()));
+        (void)sz;
+        double dmin = 0.0, dmax = 0.0;
+        for (uint32_t j = 0; j < dc.head[5]; ++j) {
+          const int64_t at = static_cast<int64_t>(base) + static_cast<int64_t>(j) * dc.Stride() + pe->b;
+          const double y = rd.F32(at + 4) + own[1];
+          if (j == 0 || y < dmin) dmin = y;
+          if (j == 0 || y > dmax) dmax = y;
+        }
+        if (max_cap > 0.0 && dmax > max_cap) continue;
+        if (!any || dmin < ymin) ymin = dmin;
+        if (!any || dmax > ymax) ymax = dmax;
+        any = true;
+      }
+      return any;
+    };
+    const int64_t nk4_oid = chan2id.At(0x9101);
+    double yb2 = 0.0, yt2 = 0.0, yb4 = 0.0, yt4 = 0.0;
+    const bool ok2 = obj_y_span(body, 21, 0.0, yb2, yt2);
+    const bool ok4 = obj_y_span(ref, nk4_oid, ref.joint.At(nk4_oid)[1] + 0.13, yb4, yt4);
+    (void)yb4;
+    if (ok2 && ok4 && yb2 > f.ys2 + 0.005 && yt2 > yb2 + 0.02 && yt4 > f.ys4 + 0.02) {
+      f.neck_clamp = true;
+      f.yb2 = yb2;
+      f.yt2 = yt2;
+      f.a_neck = PyDiv(yt4 - f.ys4, yt2 - f.ys2);
+    }
+  }
   auto seg = [&](const std::string& n0, const std::string& n1) {
     const auto [p0, q0] = lm(n0);
     const auto [p1, q1] = lm(n1);
@@ -1652,6 +1797,37 @@ std::vector<TexSpan> TexSpans(const Model& model) {
     out.push_back(std::move(t));
   }
   return out;
+}
+
+void PruneUnusedTextures(std::vector<tpr::ObjGeo>& geos, std::vector<TexSpan>& textures) {
+  std::vector<bool> used(textures.size(), false);
+  for (const tpr::ObjGeo& g : geos) {
+    for (const Bytes& m : g.meshes) {
+      for (const tpr::MeshTexture& st : tpr::MeshTextures(m)) {
+        if (st.texture != 0xFFFFFFFFu) {
+          Assert(st.texture < textures.size(),
+                 "('texture index out of range', " + Str(static_cast<int64_t>(st.texture)) + ")");
+          used[st.texture] = true;
+        }
+      }
+    }
+  }
+  std::vector<uint64_t> remap(textures.size(), 0);
+  std::vector<TexSpan> kept;
+  kept.reserve(textures.size());
+  for (size_t i = 0; i < textures.size(); ++i) {
+    if (!used[i]) continue;
+    remap[i] = kept.size();
+    kept.push_back(std::move(textures[i]));
+  }
+  if (kept.size() == textures.size()) return;
+  for (tpr::ObjGeo& g : geos) {
+    for (Bytes& m : g.meshes) {
+      m = tpr::MeshPatch(m, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+                         [&](uint32_t t) { return remap.at(t); });
+    }
+  }
+  textures = std::move(kept);
 }
 
 // ------------------------------------------------------------------ doa4_tex_desc (line 1018)

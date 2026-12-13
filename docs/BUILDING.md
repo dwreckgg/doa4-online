@@ -259,7 +259,9 @@ own DOAX2 disc and game files; each section whose variable is unset prints
 `<group>: SKIPPED (<VAR> unset)` and the rest still run. All are read-only:
 `DOA4_SUITCONV_DISC` (the DOAX2 ISO or an extracted folder), `DOA4_SUITCONV_GAME_DIR` (the DOA4 game
 folder), `DOA4_SUITCONV_ORACLE_DIR` (the reference converter's output: the 68 suit files and
-`manifest.txt`), `DOA4_SUITCONV_ORACLE040_DIR` (the same for the importer's current fixes level, 116 suit files, with a
+`manifest.txt`), `DOA4_SUITCONV_ORACLE040_DIR` (the 0.4.0 regression oracle, 116 suit files, with a `SHA1SUMS.txt`),
+`DOA4_SUITCONV_ORACLE041_DIR` (the 0.4.1 Stage 1 regression oracle, 116 suit files, with a `SHA1SUMS.txt`),
+`DOA4_SUITCONV_ORACLE042_DIR` (the same for the importer's current Stage 2 fixes level, 116 suit files, with a
 `SHA1SUMS.txt`), `DOA4_SUITCONV_LEVELS_DIR`, `DOA4_SUITCONV_TRACE_DIR` and `DOA4_SUITCONV_BUST_FILE`
 (the reference converter's per-level outputs, traces and bust strengths). `DOA4_SUITCONV_OUT` moves a
 runner's output folder, `DOA4_SUITCONV_ONLY` limits the all-suits sections to the designs it lists,
