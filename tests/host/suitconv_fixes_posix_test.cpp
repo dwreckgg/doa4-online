@@ -71,10 +71,10 @@ static bool IsSha1Hex(const char* s) {
   return s && std::strlen(s) == 40 && std::strspn(s, "0123456789abcdef") == 40;
 }
 
-// The table itself: 327 rows, 327 different disambiguated stems, every row with a girl and with usable pins.
+// The table itself: 346 rows, 346 different disambiguated stems, every row with a girl and with usable pins.
 static void TestTable() {
-  Check(Suits().size() == 327, "table: %zu suits, want 327", Suits().size());
-  Check(std::size(doa4::suits::picks::kRows) == 327, "table: %zu picks rows, want 327",
+  Check(Suits().size() == 346, "table: %zu suits, want 346", Suits().size());
+  Check(std::size(doa4::suits::picks::kRows) == 346, "table: %zu picks rows, want 346",
         std::size(doa4::suits::picks::kRows));
   std::set<std::string> stems;
   for (size_t i = 0; i < Suits().size(); ++i) {
@@ -87,7 +87,7 @@ static void TestTable() {
     Check(s.out_cat_size > 0 && IsSha1Hex(s.out_cat_sha1), "table %s: the .cat pin is not a size and 40 hex digits",
           stem.c_str());
   }
-  Check(stems.size() == 327, "table: %zu different file stems, want 327", stems.size());
+  Check(stems.size() == 346, "table: %zu different file stems, want 346", stems.size());
 }
 
 static bool CheckSide(const char* side, const InputCheck& c) {
@@ -162,7 +162,7 @@ static void TestAllSuits() {
     if (ConvertOne(*set, i, Suits()[i])) ++converted;
   }
   // the literal, not the table's size or the loop's bound: a loop that stops early must not end green
-  Check(converted == 327, "count: %d suits converted, want 327", converted);
+  Check(converted == 346, "count: %d suits converted, want 346", converted);
 }
 
 int main() {

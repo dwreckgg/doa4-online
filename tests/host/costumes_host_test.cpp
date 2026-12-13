@@ -645,8 +645,8 @@ static std::map<uint32_t, uint8_t> SessionTables(bool boxes, ApplyResult* out) {
   }
   std::vector<std::string> refused;
   const std::vector<Suit> fit = doa4::costumes::Fitting(g.guest, doa4::suits::PickSuits(), &refused);
-  CHECK(refused.empty());  // all 327 pass CheckSuit on the image's real tables, boxes or not
-  CHECK(fit.size() == 327);
+  CHECK(refused.empty());  // all 346 pass CheckSuit on the image's real tables, boxes or not
+  CHECK(fit.size() == 346);
   *out = Apply(g.guest, g.alloc, fit);
   CarrySuits(g, patcher, *out);
   return g.bytes;
@@ -699,7 +699,7 @@ static MatchRun RunMatchInput(uint32_t costume_limit, bool second_table = false,
   }
   std::vector<std::string> refused;
   const std::vector<Suit> fit = doa4::costumes::Fitting(g.guest, doa4::suits::PickSuits(), &refused);
-  CHECK(refused.empty() && fit.size() == 327);  // precondition: every pick goes to Apply
+  CHECK(refused.empty() && fit.size() == 346);  // precondition: every pick goes to Apply
   MatchRun m;
   m.result = Apply(g.guest, g.alloc, ColourSlotExtras(), fit, costume_limit);
   m.tables = TableBytes(g.guest, m.result.guard);
@@ -733,9 +733,9 @@ static uint64_t Fnv1a(const std::vector<uint8_t>& bytes) {
 
 static void TestMatchInputSameAt17And255() {
   CHECK(kMaxCostumesLimit == 255);
-  // Wave 2 (327 suits): both runs as the match process with the extra block on (the second table installed, uninstalled
+  // Wave 3 (346 suits): both runs as the match process with the extra block on (the second table installed, uninstalled
   // after). Kokoro reaches 55 ungrouped costumes (7 own + 2 kimonos + 46 suits), so comparing at 55 vs 255 checks that
-  // raising the limit past the highest Wave 2 character count changes nothing.
+  // raising the limit past the highest character count changes nothing.
   bool took55 = false, took255 = false;
   const MatchRun at55 = RunMatchInput(55, true, &took55);
   const MatchRun at255 = RunMatchInput(kMaxCostumesLimit, true, &took255);
@@ -756,8 +756,8 @@ static void TestMatchInputSameAt17And255() {
   }
   std::printf("  C60: maxima by charId after the largest match input: %s (highest %u, charId %u)\n", maxima.c_str(), top, top_char);
   CHECK(top == 55);
-  // The non-vacuity of the comparison: something went in (327 picks + 7 colour rows) and the tables moved.
-  CHECK(at255.result.applied.size() == 334);
+  // The non-vacuity of the comparison: something went in (346 picks + 7 colour rows) and the tables moved.
+  CHECK(at255.result.applied.size() == 353);
   CHECK(at255.tables.size() > 25 * 14);
   // EQUAL at 55 and at 255: Apply's result, the table bytes, and every guest byte after CarrySuits and the boxes.
   CHECK(SameApplied(at55.result.applied, at255.result.applied));
@@ -779,10 +779,10 @@ static void TestMatchInputSameAt17And255() {
     AllBoxesOn(g, patcher);
     std::vector<std::string> refused;
     const std::vector<Suit> fit = doa4::costumes::Fitting(g.guest, doa4::suits::PickSuits(), &refused);
-    CHECK(refused.empty() && fit.size() == 327);
+    CHECK(refused.empty() && fit.size() == 346);
     const std::vector<Extra> colour_extras = ColourSlotExtras();
     const std::vector<Extra> suit_extras = GroupSuitsAsExtras(fit);
-    CHECK(suit_extras.size() == 106);  // 327 Wave 1+2 picks collapse into 106 per-character (char, design) grouped COS slots
+    CHECK(suit_extras.size() == 112);  // 346 picks collapse into 112 per-character (char, design) grouped COS slots
     std::vector<Extra> all_extras = colour_extras;
     all_extras.insert(all_extras.end(), suit_extras.begin(), suit_extras.end());
     const ApplyResult r = Apply(g.guest, g.alloc, all_extras, {}, kMaxCostumesLimit);
@@ -842,7 +842,7 @@ static void TestPicksMakeTheSameTables() {
     CHECK(a.applied.size() == b.applied.size());
     CHECK(a.errors == b.errors);
     // non-vacuous: every suit went in (no girl is over the limit with the boxes on), and the tables moved
-    CHECK(a.applied.size() == 327);
+    CHECK(a.applied.size() == 346);
     CHECK(a.errors.empty());
     FakeGuest vanilla;
     CHECK(host != vanilla.bytes);
@@ -884,7 +884,7 @@ static void TestPicksMakeTheSameTables() {
   AllBoxesOn(g, patcher);
   const std::vector<Suit> fit = doa4::costumes::Fitting(g.guest, doa4::suits::PickSuits(), nullptr);
   const ApplyResult r = Apply(g.guest, g.alloc, fit);
-  CHECK(g.Get(kMaxTable + 5) == 46);     // Kasumi: 7 own + 39 Wave 1+2 suits
+  CHECK(g.Get(kMaxTable + 5) == 49);     // Kasumi: 7 own + 42 Wave 1-3 suits
   CHECK(GameLookup(g, 5, 7, 0) == 7);    // vks_ch_d own:7
   CHECK(GameLookup(g, 5, 8, 0) == 8);    // vks_cs_a own:8
   CHECK(GameLookup(g, 5, 9, 0) == 31);   // vks_on_o append: past her 31 records (RecordCount, pinned in TestRecordCounts)

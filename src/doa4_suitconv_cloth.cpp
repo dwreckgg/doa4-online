@@ -700,17 +700,65 @@ void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const SheetSpec& 
     be::PackIntoU32(blob, fg + 0x24, static_cast<uint64_t>(owner));
   }
   const int64_t root_bone = u(C + u(C + 0x20) + 0x30);
+  bool has_arm_pins = false;
   for (int64_t k = 0; k < fc; ++k) {
     const int64_t at = fg + fo + 0x20 * k;
-    if (u(at + 0x10) == root_bone) {
+    const int64_t pb = u(at + 0x10);
+    if (pb == root_bone) {
       const Vec3 nv = f(F3(blob, at));
       PutF3(blob, at, nv);
       if (pins_out) pins_out->push_back(Pin{at, nv});
+    } else if (pb == 8 || pb == 14) {
+      has_arm_pins = true;
+      if (chest_joint_x2 && root_bone == 0) {
+        // Lift arm-pinned off-shoulder pins +5 mm in +Y so they sit cleanly outside Kokoro's DOA4 deltoid skin
+        // (raw DOAX2 pins sit -0.9..+1.2 mm from DOA4 deltoid skin at xb=-0.02..-0.06, causing shoulder poke).
+        Vec3 pv = F3(blob, at);
+        pv[1] += 0.005;
+        PutF3(blob, at, pv);
+      }
     }
   }
   if (chest_joint_x2 && root_bone == 0) RetargetChestColliders(blob, C, *chest_joint_x2, bind4.At(owner), maps.At(0));
   MoveBustColliders(blob, C, peak);
   if (extend_back_collider && root_bone == 0) ExtendBackTorsoEllipsoid(blob, C, nodes_new);
+  if (has_arm_pins && root_bone == 0) {
+    // Off-shoulder arm-pinned sleeve ruffles (vco_cs_j): DOAX2's oversized upper-arm ellipsoid (h_x=0.085 extending
+    // 65 mm past the shoulder joint) and high bone-0 shoulder ball (h_y=0.085) pinch and launch free edge nodes
+    // straight up during DOA4's fast costume-select arm flourish, while under-sizing the deltoid lets the ruffle
+    // dip into Kokoro's 52.6..57.4 mm DOA4 deltoid skin. Center col[2] on the deltoid with 26 mm medial reach
+    // (39 mm shorter than DOAX2's 65 mm spike overhang) and 60 mm radial height, keep col[1] at 50 mm outside mid-arm
+    // skin, trim col[3]'s vertical overhang, and keep strong damping/stretch control.
+    const int64_t prop = C + u(C + 0x20);
+    PutF(blob, prop + 0x40, 0.08);   // velocity carry (0.2 -> 0.08)
+    PutF(blob, prop + 0x48, 1.05);   // max spring stretch (1.125 -> 1.05)
+    PutF(blob, prop + 0x60, 0.75);   // collider friction (0.5 -> 0.75)
+    const int64_t chain = C + u(C + 0x38);
+    int64_t at = chain;
+    for (int n_col = 0; n_col < 40; ++n_col) {
+      const int32_t t = I32(blob, at);
+      const int32_t b = I32(blob, at + 4);
+      const bool bound = Rd(blob).U32(at + 0x14) != 0;
+      if (!bound) {
+        if ((b == 8 || b == 14) && t == 1) {
+          if (Rd(blob).F32(at + 0x4C) > 0.050) PutF(blob, at + 0x4C, 0.050);
+        } else if ((b == 8 || b == 14) && t == 4) {
+          const double sgn = (b == 8) ? 1.0 : -1.0;
+          PutF3(blob, at + 0x30, Vec3{sgn * 0.026, 0.0, 0.0});
+          PutF3(blob, at + 0x40, Vec3{0.052, 0.060, 0.060});
+        } else if (b == 0 && t == 4) {
+          const Vec3 cc = F3(blob, at + 0x30);
+          const Vec3 hh = F3(blob, at + 0x40);
+          if (std::fabs(cc[0]) > 0.06) {
+            PutF3(blob, at + 0x40, Vec3{PyMin(hh[0], 0.066), PyMin(hh[1], 0.070), PyMin(hh[2], 0.070)});
+          }
+        }
+      }
+      const int64_t nxt = Rd(blob).U32(at + 8);
+      if (!nxt) break;
+      at = chain + nxt;
+    }
+  }
   // writes
   const int64_t gw = C + u(C + 0x30);
   if (!SliceIs(blob, gw, "GRID_WRITE")) Fail("AssertionError");
@@ -1193,12 +1241,205 @@ void BackMargin(Blob& blob, int64_t C, const std::vector<Vec3>& N, const core::P
     }
   }
 }
+
+// Extend bone-2 back pelvis ellipsoids in -Z (keeping front +Z face fixed: c.z -= d/2, h.z += d/2) so the union of
+// back repulsors clears converted back pelvis/bikini geometry with margin, and expand any bone-2 bounding ellipsoid
+// behind them so it never pins the cloth against the buttocks. Each back point is assigned to the repulsor with the
+// smallest in-plane normalized squared radius u^2 so side ellipsoids do not over-extend for center points (and vice
+// versa).
+void FitPelvisBackColliders(Blob& blob, int64_t C, const core::PyDict<int64_t, Vec3>& bones,
+                            const std::vector<Vec3>& hips) {
+  const Vec3* bp = bones.Find(2);
+  if (!bp) return;
+  const Vec3 b2 = *bp;
+  std::vector<Vec3> back_pts;
+  for (const Vec3& p : hips) {
+    if (p[1] >= 0.00 && p[1] <= 0.11 && p[2] < -0.02 && std::fabs(p[0]) <= 0.10) {
+      back_pts.push_back({p[0] - b2[0], p[1] - b2[1], p[2] - b2[2]});
+    }
+  }
+  if (back_pts.empty()) return;
+  constexpr double kRepMargin = 0.012;
+  constexpr double kBndExtra = 0.025;
+  struct Rep {
+    int64_t at;
+    Vec3 c;
+    Vec3 h;
+    double need_zb;
+  };
+  const int64_t chain = C + Rd(blob).U32(C + 0x38);
+  std::vector<Rep> reps;
+  int64_t at = chain;
+  for (int n = 0; n < 40; ++n) {
+    const int32_t t = I32(blob, at);
+    const int32_t b = I32(blob, at + 4);
+    const bool bound = Rd(blob).U32(at + 0x14) != 0;
+    if (t == 4 && b == 2 && !bound) {
+      const Vec3 c = F3(blob, at + 0x30);
+      const Vec3 h = F3(blob, at + 0x40);
+      if (c[2] <= 0.0 && h[0] > 1e-4 && h[1] > 1e-4 && h[2] > 1e-4) {
+        reps.push_back(Rep{at, c, h, c[2] - h[2]});
+      }
+    }
+    const int64_t nxt = Rd(blob).U32(at + 8);
+    if (!nxt) break;
+    at = chain + nxt;
+  }
+  if (reps.empty()) return;
+  for (const Vec3& p : back_pts) {
+    int best_ri = -1;
+    double best_u2 = 0.70;
+    for (size_t ri = 0; ri < reps.size(); ++ri) {
+      const Rep& r = reps[ri];
+      const double ux = (p[0] - r.c[0]) / r.h[0];
+      const double uy = (p[1] - r.c[1]) / r.h[1];
+      const double u2 = ux * ux + uy * uy;
+      if (u2 < best_u2) {
+        best_u2 = u2;
+        best_ri = static_cast<int>(ri);
+      }
+    }
+    if (best_ri < 0) continue;
+    Rep& r = reps[static_cast<size_t>(best_ri)];
+    const double sf = std::sqrt(1.0 - best_u2);
+    // For z_surface(x,y) = (c.z - d/2) - (h.z + d/2) * sf <= p.z - kRepMargin:
+    // d * (0.5 + 0.5 * sf) >= (c.z - h.z * sf) - (p.z - kRepMargin).
+    const double cur_z = r.c[2] - r.h[2] * sf;
+    const double target_z = p[2] - kRepMargin;
+    if (cur_z > target_z) {
+      const double ext = (cur_z - target_z) / (0.5 + 0.5 * sf);
+      const double cand_zb = (r.c[2] - r.h[2]) - ext;
+      if (cand_zb < r.need_zb) r.need_zb = cand_zb;
+    }
+  }
+  double min_rep_zb = 0.0;
+  bool any_rep = false;
+  for (const Rep& r : reps) {
+    const double cur_zb = r.c[2] - r.h[2];
+    if (r.need_zb < cur_zb) {
+      const double ext = cur_zb - r.need_zb;
+      PutF(blob, r.at + 0x38, r.c[2] - 0.5 * ext);
+      PutF(blob, r.at + 0x48, r.h[2] + 0.5 * ext);
+    }
+    const double final_zb = F3(blob, r.at + 0x30)[2] - F3(blob, r.at + 0x40)[2];
+    if (!any_rep || final_zb < min_rep_zb) {
+      min_rep_zb = final_zb;
+      any_rep = true;
+    }
+  }
+  if (!any_rep) return;
+  const double target_bnd_zb = min_rep_zb - kBndExtra;
+  at = chain;
+  for (int n = 0; n < 40; ++n) {
+    const int32_t t = I32(blob, at);
+    const int32_t b = I32(blob, at + 4);
+    const bool bound = Rd(blob).U32(at + 0x14) != 0;
+    if (t == 4 && b == 2 && bound) {
+      const Vec3 c = F3(blob, at + 0x30);
+      const Vec3 h = F3(blob, at + 0x40);
+      const double cur_zb = c[2] - h[2];
+      if (cur_zb > target_bnd_zb) {
+        const double ext = cur_zb - target_bnd_zb;
+        PutF(blob, at + 0x38, c[2] - 0.5 * ext);
+        PutF(blob, at + 0x48, h[2] + 0.5 * ext);
+      }
+    }
+    const int64_t nxt = Rd(blob).U32(at + 8);
+    if (!nxt) break;
+    at = chain + nxt;
+  }
+}
 }  // namespace
+
+void TuckPelvisBack(Objects& objects, int64_t pelvis_oid, const core::Model& suit,
+                    const std::vector<Spec>& cloth_specs) {
+  if (pelvis_oid < 0 || static_cast<size_t>(pelvis_oid) >= objects.size() || !objects[static_cast<size_t>(pelvis_oid)])
+    return;
+  core::Object& ob = *objects[static_cast<size_t>(pelvis_oid)];
+  // Collect all vertices written by MULTI_CLOTH so we never touch cloth-driven skirt geometry.
+  std::map<const core::Part*, std::set<size_t>> written;
+  const Blob& cat = suit.Cat();
+  const be::Reader rd = Rd(cat);
+  for (const Spec& sp : cloth_specs) {
+    for (const SheetSpec& sh : sp.sheets) {
+      const int64_t c = sh.off;
+      const int64_t gw = c + rd.U32(c + 0x30);
+      const int64_t nwrite = rd.U32(gw + 0x24);
+      int64_t p = gw + rd.U32(gw + 0x14), seen = 0;
+      while (seen < nwrite) {
+        const uint32_t w = rd.U32(p);
+        if (!(w & 0x80000000u)) {
+          const int64_t dk = (w >> 24) & 0x7F, off = w & 0xFFFFFF;
+          if (const WhereEntry* e = sh.where.Find(dk)) {
+            const int64_t ss = DeclSrc(*e->part).Stride();
+            if (ss > 0 && (off % ss) == 0) written[e->part].insert(static_cast<size_t>(off / ss));
+          }
+          ++seen;
+        }
+        p += 4;
+      }
+    }
+  }
+  auto smooth = [](double t) {
+    const double c = t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
+    return c * c * (3.0 - 2.0 * c);
+  };
+  constexpr double kDepth = 0.007;
+  for (core::Part* p : ob.ps) {
+    if (p->native || p->verts.empty()) continue;
+    std::set<size_t> eligible;
+    if (p->model != &suit) {
+      for (size_t vi = 0; vi < p->verts.size(); ++vi) eligible.insert(vi);
+    } else {
+      const auto wit = written.find(p);
+      const std::set<size_t>* wset = wit != written.end() ? &wit->second : nullptr;
+      if (p->ib.size() != static_cast<size_t>(p->icount) * 2) continue;
+      const be::Reader ird(std::span<const uint8_t>(p->ib.data(), p->ib.size()));
+      for (const tpr::Bytes& m : p->meshes) {
+        const be::Reader mrd(std::span<const uint8_t>(m.data(), m.size()));
+        const uint32_t st = mrd.U32(0x10), cnt = mrd.U32(0x14);
+        const size_t lo = std::min<size_t>(st, p->icount);
+        const size_t hi = std::min<size_t>(static_cast<uint64_t>(st) + cnt, p->icount);
+        std::vector<size_t> used;
+        used.reserve(hi - lo);
+        bool touches_cloth = false;
+        double min_y = 1e9, max_y = -1e9;
+        for (size_t k = lo; k < hi; ++k) {
+          const uint16_t vi = ird.U16(2 * k);
+          if (vi == 0xFFFFu || vi >= p->verts.size()) continue;
+          if (wset && wset->count(vi)) touches_cloth = true;
+          const double y = p->verts[vi].pos[1];
+          if (y < min_y) min_y = y;
+          if (y > max_y) max_y = y;
+          used.push_back(vi);
+        }
+        if (!touches_cloth && !used.empty() && min_y < 0.0 && max_y > 0.02) {
+          for (size_t vi : used) eligible.insert(vi);
+        }
+      }
+    }
+    for (size_t vi : eligible) {
+      if (p->border && p->border->count(static_cast<int64_t>(vi))) continue;
+      Vec3& pos = p->verts[vi].pos;
+      if (pos[2] >= -0.015 || pos[1] <= -0.070 || pos[1] >= 0.075) continue;
+      const double tz = smooth((-pos[2] - 0.015) / 0.025);
+      const double ty = smooth((pos[1] + 0.070) / 0.030) * smooth((0.075 - pos[1]) / 0.020);
+      const double k = tz * ty;
+      if (k <= 0.0) continue;
+      const double r = std::sqrt(pos[0] * pos[0] + pos[2] * pos[2]);
+      if (r <= 1e-4) continue;
+      const double d = kDepth * k;
+      pos[0] -= (pos[0] / r) * d;
+      pos[2] -= (pos[2] / r) * d;
+    }
+  }
+}
 
 // ------------------------------------------------------------------ fit_cloth_chunk (1288-1306)
 std::vector<uint8_t> FitClothChunk(const std::vector<uint8_t>& chunk, const core::PyDict<int64_t, Vec3>& bones,
                                    const Vec3& bind_own, const std::map<int64_t, std::vector<Vec3>>& legs,
-                                   const std::vector<Vec3>& hips, bool unstick, bool fit, double back) {
+                                   const std::vector<Vec3>& hips, bool unstick, bool fit, double back,
+                                   bool fit_pelvis_back) {
   Blob out = chunk;
   auto u = [&](int64_t o) { return static_cast<int64_t>(Rd(out).U32(o)); };
   const int64_t chunks = u(0x18);  // range(u(0x18)) is evaluated once
@@ -1217,6 +1458,7 @@ std::vector<uint8_t> FitClothChunk(const std::vector<uint8_t>& chunk, const core
       pinned.insert(v >= 0 ? v / 48 : -((-v + 47) / 48));  // Python's floor division
     }
     if (fit) FitLegColliders(out, C, N, pinned, bones, legs, hips);
+    if (fit_pelvis_back) FitPelvisBackColliders(out, C, bones, hips);
     if (back > 0) BackMargin(out, C, N, bones, back);
     if (unstick) UnstickNodes(out, C, gd, no, N, pinned, bones, bind_own);
   }

@@ -155,7 +155,7 @@ void RunConvert(Job& job) {
     if (!ref_codes.count(code)) ctx.twist_rigid_body.insert(obj);  // rule A2
 
   stage("maps");
-  const c::Maps maps = c::FitMaps(body, ref, chan2id, gr.leg_midline);
+  const c::Maps maps = c::FitMaps(body, ref, chan2id, gr.leg_midline, job.level >= Level::kX044);
   if (tr.on()) {
     tr.K("torso_y_scale", trace::Hx(maps.info.torso_y_scale));
     tr.K("torso_x_scale_hips", trace::Hx(maps.info.torso_x_scale_hips));
@@ -212,7 +212,57 @@ void RunConvert(Job& job) {
     }
   }
   stage("accessories");
-  const std::vector<int64_t> acc = c::AccessoryIds(suit, body, keep);
+  std::vector<int64_t> acc = c::AccessoryIds(suit, body, keep);
+  // Standalone root chain accessories shared across all body copies in a 5-copy DOAX2 suit (e.g. vht_hn_e obj 74):
+  // SelectCopy keeps only the matched body copy's 37-node tree, so include any small standalone root subtree (< 10
+  // nodes) targeted by an enabled kind-1 chain in the selected tdpack sub-pack.
+  if (job.level >= Level::kX044 && keep && FixFor(sr).port_chains != nullptr && suit.cat && suit.cat->size() >= 12 &&
+      c::U32(*suit.cat, 8) != 0) {
+    const char* only_s = FixFor(sr).port_chains;
+    std::optional<std::set<int64_t>> only_objs;
+    if (only_s[0] != '\0') {
+      only_objs.emplace();
+      std::string cur;
+      for (size_t i = 0;; ++i) {
+        if (only_s[i] == '\0' || only_s[i] == ',') {
+          if (!cur.empty()) only_objs->insert(std::stoll(cur));
+          cur.clear();
+          if (only_s[i] == '\0') break;
+        } else {
+          cur += only_s[i];
+        }
+      }
+    }
+    bool added = false;
+    for (const chains::Chain& ch : chains::ReadDoax2(*suit.cat, keep)) {
+      if (only_objs && !only_objs->count(ch.obj)) continue;
+      if (keep->count(ch.obj) || !suit.joint.Contains(ch.obj) || suit.ParentId(ch.obj) >= 0) continue;
+      std::vector<int64_t> stack{ch.obj};
+      std::set<int64_t> sub;
+      while (!stack.empty()) {
+        const int64_t nid = stack.back();
+        stack.pop_back();
+        if (!sub.insert(nid).second) continue;
+        for (const tpr::Node& nd : suit.hie) {
+          if (nd.id == nid) {
+            for (int16_t ci : nd.children) {
+              if (ci >= 0 && static_cast<size_t>(ci) < suit.hie.size()) stack.push_back(suit.hie[ci].id);
+            }
+            break;
+          }
+        }
+      }
+      if (sub.size() < 10) {
+        for (int64_t nid : sub) {
+          if (std::find(acc.begin(), acc.end(), nid) == acc.end()) {
+            acc.push_back(nid);
+            added = true;
+          }
+        }
+      }
+    }
+    if (added) std::sort(acc.begin(), acc.end());
+  }
   if (tr.on()) tr.K("acc", Join(acc));
   const std::set<int64_t> accset(acc.begin(), acc.end());
   stage("smap");
@@ -541,7 +591,8 @@ void RunConvert(Job& job) {
   const SuitFix* xfix = job.level >= Level::kX040 ? &FixFor(sr) : nullptr;
   if (xfix && xfix->port_chains != nullptr) {  // X040 Task 7b: the head_fit gate (X040-R39) is gone
     step("chains");
-    chain_plan = chains::Prep(suit, bo.objects, xfix->port_chains, maps, chan2id, body, xfix->chain_head_on_neck);
+    chain_plan =
+        chains::Prep(suit, bo.objects, xfix->port_chains, maps, chan2id, body, xfix->chain_head_on_neck, keep);
     if (tr.on()) {
       tr.K("chain_prep", chain_plan ? std::to_string(chain_plan->size()) : std::string("none"));
       tr.State(bo.objects);
@@ -549,8 +600,15 @@ void RunConvert(Job& job) {
   }
   if (xfix && xfix->port_sheets) {
     step("sheets");
-    sheet_plan = chains::PrepSheets(suit, bo.objects, chan2id, &body, &maps, &bo.bind4);
+    sheet_plan = chains::PrepSheets(suit, bo.objects, chan2id, &body, &maps, &bo.bind4, keep);
+  }
+  if (xfix && xfix->cull_sleeve_skin) {
+    step("cull_sleeve");
     chains::CullCoveredSleeveSkin(bo.objects, chan2id, body, suit);
+  }
+  if (xfix && xfix->tuck_pelvis_back && chan2id.Contains(0x9002)) {
+    step("tuck_pelvis");
+    cloth::TuckPelvisBack(bo.objects, chan2id.At(0x9002), suit, cloth_specs);
   }
   stage("encode");
   c::Encoded enc = c::EncodeObjects(ctx, bo.objects, bo.bind4);
@@ -656,19 +714,20 @@ void RunConvert(Job& job) {
   }
   // S2F runs only at kX041; at kX042 Kokoro's sarong uses the Helena-style collider + pre-slim bikini tuck instead.
   const bool sarong_s2f = job.level == Level::kX041 && FixFor(sr).sarong_s2f;
+  const bool fit_pelvis_back = job.level >= Level::kX044 && xfix && xfix->fit_pelvis_back;
   const bool fit_leg_colliders = sr.fit_leg_colliders && !sarong_s2f;
-  const bool unstick_cloth = sr.unstick_cloth || skirt_k1 || sarong_s2f;
+  const bool unstick_cloth = sr.unstick_cloth || skirt_k1 || sarong_s2f || fit_pelvis_back;
   if (sarong_s2f && cloth && !cloth->empty()) {  // X041 Task 6, S2F (convert.py:1865-1868; untraced at kM1/kX040)
     const int64_t cloth_owner = !cloth_specs.empty() ? cloth_specs.at(0).owner : gen_spec->oid;
     step("sarong_s2f");
     cloth = sarong::ApplyChunk(*cloth, bo.objects, suit, bo.bind4, chan2id, cloth_owner, unstick_cloth);
     tr.B("sarong_s2f", *cloth);
   }
-  if (m1 && (fit_leg_colliders || unstick_cloth) && cloth && !cloth->empty()) {  // lines 1522-1528
+  if (m1 && (fit_leg_colliders || unstick_cloth || fit_pelvis_back) && cloth && !cloth->empty()) {  // lines 1522-1528
     const ClothFitInputs& fi = ensure_fit_inputs();
     stage("fit");
     cloth = cloth::FitClothChunk(*cloth, fi.bones, fi.own, fi.legs, fi.hips, unstick_cloth, fit_leg_colliders,
-                                 sr.back_margin);
+                                 sr.back_margin, fit_pelvis_back);
     tr.B("fit", *cloth);
   }
   if (sarong_s2f && cloth && !cloth->empty()) {  // X041 Task 6, S2F relax free (convert.py:1887-1890)
@@ -722,11 +781,14 @@ void RunConvert(Job& job) {
       hctx.joint = [&body](int64_t did) { return body.joint.At(did); };
       hctx.o4_of = [&](int64_t bone) { return bo.bind4.At(hair::O4Channel(chan2id, bone)); };
       const std::span<const uint8_t> x2 = Need(in.hair_x2_cat, "hair shapes DOAX2 head .cat");
-      h3 = [x2, hctx = std::move(hctx), &h3_calls](std::span<const uint8_t> spare) {
+      const bool expand_front = job.level >= Level::kX044 && xfix->fit_pelvis_back;
+      h3 = [x2, hctx = std::move(hctx), expand_front, &h3_calls](std::span<const uint8_t> spare) {
         ++h3_calls;
-        return hair::RebuildSpares(spare, x2, hair::kVleAAPrefix, hctx);
+        std::vector<uint8_t> out = hair::RebuildSpares(spare, x2, hair::kVleAAPrefix, hctx);
+        if (expand_front) out = hair::ExpandFrontChestSpares(out);
+        return out;
       };
-    } else if (xfix && xfix->port_sheets) {
+    } else if (xfix && xfix->port_sheets && sheet_plan && chains::HasCollarSheet(*sheet_plan)) {
       h3 = [&h3_calls](std::span<const uint8_t> spare) {
         ++h3_calls;
         return hair::ExpandSailorBackSpares(spare);
@@ -747,6 +809,7 @@ void RunConvert(Job& job) {
   }
 
   stage("tpr");
+  if (xfix && xfix->prune_unused_textures) c::PruneUnusedTextures(enc.geos, textures);
   SuitOutput out;
   out.tpr = c::BuildTpr(nodes, enc.geos, enc.infos, enc.vbs, enc.ibs, textures);
   if (tr.on()) {

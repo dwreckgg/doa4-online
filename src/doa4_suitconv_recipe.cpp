@@ -1,6 +1,6 @@
 // Suit converter (Plan 2): the recipe tables. See doa4_suitconv_recipe.h. The rows hold the per-suit and per-girl
-// tables, the reference converter's bust strengths, and the verified cross-platform Level::kX044 (proto-4w2 / Wave 1+2)
-// output sizes and SHA-1s (327 suits). Python's file names are in comments.
+// tables, the reference converter's bust strengths, and the verified cross-platform Level::kX044 (proto-4a / all 346)
+// output sizes and SHA-1s (346 suits). Python's file names are in comments.
 
 #include "doa4_suitconv_fp.h"
 
@@ -113,7 +113,7 @@ constexpr std::array<EntryRef, N + M> Joined(const EntryRef (&a)[N], const Entry
 }
 constexpr auto kCheckedDiscEntries = Joined(kDiscEntries, kFixDiscEntries);
 constexpr auto kCheckedGameEntries = Joined(kGameEntries, kFixGameEntries);
-static_assert(kCheckedDiscEntries.size() == 661 && kCheckedGameEntries.size() == 29);
+static_assert(kCheckedDiscEntries.size() == 699 && kCheckedGameEntries.size() == 29);
 
 constexpr bool NoDuplicateDiscEntries() {
   constexpr size_t N = kCheckedDiscEntries.size();

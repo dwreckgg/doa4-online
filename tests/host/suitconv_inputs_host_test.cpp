@@ -126,8 +126,8 @@ struct ExpectGirl {
 static void TestRecipeMatchesPicks() {
   Group("recipe_matches_picks");
   const auto suits = Suits();
-  CK(suits.size() == 327);
-  CK(std::size(pk::kRows) == 327);
+  CK(suits.size() == 346);
+  CK(std::size(pk::kRows) == 346);
   CK(suits.size() == std::size(pk::kRows));
   for (size_t i = 0; i < suits.size() && i < std::size(pk::kRows); ++i) {
     const SuitRecipe& s = suits[i];
@@ -236,16 +236,16 @@ static void TestRecipeMatchesPicks() {
     CKF(s.out_tpr_size > 0 && s.out_cat_size > 0 && IsSha1(s.out_tpr_sha1) && IsSha1(s.out_cat_sha1), "%s outputs",
         s.design);
   }
-  CK(n_port == 59 && n_gen == 8 && n_unstick == 31 && n_fit == 32);  // the sets above across all 327 Wave 1+2 suits
-  CK(kConverterWord == "proto-4w2");  // Wave 2 (Level::kX044, 327 suits), so proto-4w1 and older imports are told to re-import
+  CK(n_port == 59 && n_gen == 8 && n_unstick == 31 && n_fit == 32);  // the sets above across all 346 suits
+  CK(kConverterWord == "proto-4a");  // Wave 3 (Level::kX044, all 346 suits), so proto-4w2 and older imports are told to re-import
 }
 
 static void TestEntryTablesComplete() {
   Group("entry_tables_complete");
   const auto disc = DiscEntries();
   const auto game = GameEntries();
-  CK(disc.size() == 658);
-  CK(CheckedDiscEntries().size() == 661);
+  CK(disc.size() == 696);
+  CK(CheckedDiscEntries().size() == 699);
   CK(game.size() == 21);
   std::set<std::pair<int, uint32_t>> seen;
   uint64_t bytes = 0;
@@ -255,8 +255,8 @@ static void TestEntryTablesComplete() {
     CKF(IsSha1(e.sha1), "%s sha1", EntryLabel(e).c_str());
     bytes += e.size;
   }
-  CK(seen.size() == 658);
-  CKF(bytes == 2192373260u, "disc bytes %llu", (unsigned long long)bytes);
+  CK(seen.size() == 696);
+  CKF(bytes == 2339817908u, "disc bytes %llu", (unsigned long long)bytes);
   seen.clear();
   bytes = 0;
   for (const EntryRef& e : game) {
@@ -268,13 +268,13 @@ static void TestEntryTablesComplete() {
   CK(seen.size() == 21);
   CKF(bytes == 111611696u, "game bytes %llu", (unsigned long long)bytes);
 
-  // The tables agree with each other: 18 bodies, then 320 deduplicated suit .tpr/.cat pairs (658 total; the first 58
-  // suits sit in picks order at 18 + 2*i, and every one of the 327 suits has its .tpr/.cat pair present in disc).
+  // The tables agree with each other: 18 bodies, then 339 deduplicated suit .tpr/.cat pairs (696 total; the first 58
+  // suits sit in picks order at 18 + 2*i, and every one of the 346 suits has its .tpr/.cat pair present in disc).
   const auto suits = Suits();
   const auto girls = Girls();
   std::set<std::pair<int, uint32_t>> unique_suit_tprs;
   for (const SuitRecipe& s : suits) unique_suit_tprs.insert({int(s.arc), s.tpr_index});
-  CK(unique_suit_tprs.size() == 320);
+  CK(unique_suit_tprs.size() == 339);
   CK(disc.size() == 18 + 2 * unique_suit_tprs.size());
   for (size_t i = 0; i < 58 && i < suits.size() && 18 + 2 * i + 1 < disc.size(); ++i) {
     const EntryRef& t = disc[18 + 2 * i];
@@ -944,8 +944,8 @@ static void TestRealDisc() {
   for (const std::string& m : c.mismatched) std::printf("  mismatched: %s\n", m.c_str());
   CKF(c.status == InputStatus::kOk, "status %d (%s)", int(c.status), c.detail.c_str());
   CK(c.mismatched.empty());
-  CK(n == 658);
-  CKF(c.bytes_checked == 2192373260u, "bytes %llu", (unsigned long long)c.bytes_checked);
+  CK(n == 696);
+  CKF(c.bytes_checked == 2339817908u, "bytes %llu", (unsigned long long)c.bytes_checked);
   CK(monotonic && last == c.bytes_checked);
   // Read of one entry (re-hashed) and of the donor of the generated cloth.
   const auto d = TryRead(*set, GenDonor());

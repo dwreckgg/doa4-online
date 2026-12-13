@@ -103,7 +103,9 @@ bool SameFix(const SuitFix& a, const SuitFix& b) {
          a.slim == b.slim && a.soft_hem == b.soft_hem && a.skirt_k1 == b.skirt_k1 && a.bust_cover == b.bust_cover &&
          a.sarong_s2f == b.sarong_s2f && a.sarong_helena == b.sarong_helena &&
          a.retail_sheet_lei == b.retail_sheet_lei && a.retail_sheet_ayane == b.retail_sheet_ayane &&
-         a.retarget_chest_colliders == b.retarget_chest_colliders && a.port_sheets == b.port_sheets;
+         a.retarget_chest_colliders == b.retarget_chest_colliders && a.port_sheets == b.port_sheets &&
+         a.cull_sleeve_skin == b.cull_sleeve_skin && a.tuck_pelvis_back == b.tuck_pelvis_back &&
+         a.fit_pelvis_back == b.fit_pelvis_back && a.prune_unused_textures == b.prune_unused_textures;
 }
 
 constexpr T1Layout A = T1Layout::kA, B = T1Layout::kB;
@@ -183,12 +185,13 @@ void TestFixTableShape() {
   Group("fix_table_shape");
   const auto fixes = SuitFixes();
   const auto suits = Suits();
-  CKF(fixes.size() == 327, "%zu rows", fixes.size());
-  CKF(suits.size() == 327, "%zu suits", suits.size());
+  CKF(fixes.size() == 346, "%zu rows", fixes.size());
+  CKF(suits.size() == 346, "%zu suits", suits.size());
   int b = 0, wrist = 0, holder = 0, neck = 0, chains = 0, head = 0, hair = 0, on_neck = 0, rest = 0;
   int slim = 0, soft_hem = 0, skirt_k1 = 0, bust_cover = 0, sarong_s2f = 0;
   int sarong_helena = 0, retail_sheet_lei = 0, retail_sheet_ayane = 0;
-  int retarget_chest_colliders = 0, port_sheets = 0;
+  int retarget_chest_colliders = 0, port_sheets = 0, cull_sleeve_skin = 0, tuck_pelvis_back = 0, fit_pelvis_back = 0,
+      prune_unused_textures = 0;
   for (size_t i = 0; i < fixes.size() && i < suits.size(); ++i) {
     CKF(SameStr(fixes[i].girl, suits[i].girl) && SameStr(fixes[i].design, suits[i].design) &&
             fixes[i].colour == suits[i].colour,
@@ -216,17 +219,23 @@ void TestFixTableShape() {
     retail_sheet_ayane += fixes[i].retail_sheet_ayane;
     retarget_chest_colliders += fixes[i].retarget_chest_colliders;
     port_sheets += fixes[i].port_sheets;
+    cull_sleeve_skin += fixes[i].cull_sleeve_skin;
+    tuck_pelvis_back += fixes[i].tuck_pelvis_back;
+    fit_pelvis_back += fixes[i].fit_pelvis_back;
+    prune_unused_textures += fixes[i].prune_unused_textures;
   }
   std::printf("fix_table_shape: %zu rows; layout B %d, wrist %d, holder %d, neck %d, chains %d, head_fit %d, hair %d, "
               "chain_head_on_neck %d, chain_rest_pull %d, slim %d, soft_hem %d, skirt_k1 %d, bust_cover %d, sarong_s2f %d, "
-              "sarong_helena %d, retail_sheet_lei %d, retail_sheet_ayane %d, retarget_chest_colliders %d, port_sheets %d\n",
+              "sarong_helena %d, retail_sheet_lei %d, retail_sheet_ayane %d, retarget_chest_colliders %d, port_sheets %d, "
+              "cull_sleeve_skin %d, tuck_pelvis_back %d, fit_pelvis_back %d, prune_unused_textures %d\n",
               fixes.size(), b, wrist, holder, neck, chains, head, hair, on_neck, rest, slim, soft_hem, skirt_k1,
               bust_cover, sarong_s2f, sarong_helena, retail_sheet_lei, retail_sheet_ayane, retarget_chest_colliders,
-              port_sheets);
-  CK(b == 96 && wrist == 73 && holder == 46 && neck == 80 && chains == 46 && head == 2 && hair == 27 && on_neck == 1 &&
-     rest == 1 && slim == 327 && soft_hem == 5 && skirt_k1 == 5 && bust_cover == 5 && sarong_s2f == 4 &&
-     sarong_helena == 4 && retail_sheet_lei == 3 && retail_sheet_ayane == 3 && retarget_chest_colliders == 3 &&
-     port_sheets == 10);
+              port_sheets, cull_sleeve_skin, tuck_pelvis_back, fit_pelvis_back, prune_unused_textures);
+  CK(b == 102 && wrist == 83 && holder == 46 && neck == 83 && chains == 49 && head == 2 && hair == 33 && on_neck == 1 &&
+     rest == 1 && slim == 346 && soft_hem == 5 && skirt_k1 == 5 && bust_cover == 5 && sarong_s2f == 4 &&
+     sarong_helena == 4 && retail_sheet_lei == 3 && retail_sheet_ayane == 3 && retarget_chest_colliders == 8 &&
+     port_sheets == 25 && cull_sleeve_skin == 13 && tuck_pelvis_back == 5 && fit_pelvis_back == 3 &&
+     prune_unused_textures == 2);
 }
 
 void TestFixForLookup() {
@@ -248,7 +257,8 @@ void TestFixForLookup() {
      off.port_chains == nullptr && !off.chain_head_on_neck && off.head_fit == HeadFit::kNone && !off.chain_rest_pull &&
      !off.hair_shapes && !off.slim && !off.soft_hem && !off.skirt_k1 && !off.bust_cover && !off.sarong_s2f &&
      !off.sarong_helena && !off.retail_sheet_lei && !off.retail_sheet_ayane && !off.retarget_chest_colliders &&
-     !off.port_sheets);
+     !off.port_sheets && !off.cull_sleeve_skin && !off.tuck_pelvis_back && !off.fit_pelvis_back &&
+     !off.prune_unused_textures);
   // Rows where grouping by girl and by design prefix disagree: vls_on_b is Tina's (layout A, no chains, unlike the vls
   // girl's three); vks_wi_b is Hitomi's (wrist, no neck, unlike the vks girl's four); vhe_on_c is Kokoro's (holder and
   // wrist, unlike Helena's four).
@@ -1406,7 +1416,7 @@ void TestPicksHelenaBows() {
       {"vle_sh_b", 517, 518}, {"vtn_on_y", X, X}, {"vtn_sp_e", X, X}, {"vtn_tk_b", X, X},
   };
   const auto& rows = doa4::suits::picks::kRows;
-  CKF(std::size(rows) == 327 && std::size(want) == 58, "%zu picks rows (327), %zu legacy table rows (58)",
+  CKF(std::size(rows) == 346 && std::size(want) == 58, "%zu picks rows (346), %zu legacy table rows (58)",
       std::size(rows), std::size(want));
   int n591_legacy = 0, n591_all = 0, equal = 0;
   for (size_t i = 0; i < std::size(rows); ++i) {
@@ -1429,7 +1439,7 @@ void TestPicksHelenaBows() {
   }
   CKF(n591_legacy == 4, "%d legacy picks rows carry 591/592 (4: vhe_on_d, vhe_sk_a, vhe_on_l c2, vhe_cs_d)", n591_legacy);
   CKF(n591_all == 33, "%d Wave 1+2 picks rows carry 591/592 (want 33)", n591_all);
-  std::printf("picks_helena_bows: %d/58 legacy rows' head parts equal the oracle manifest; %d/327 rows carry 591/592\n",
+  std::printf("picks_helena_bows: %d/58 legacy rows' head parts equal the oracle manifest; %d/346 rows carry 591/592\n",
               equal, n591_all);
 }
 
@@ -6257,6 +6267,461 @@ void TestBandMotionLockBorder() {
   CKF(std::fabs(front_locked - (-0.010)) < 1e-9, "locked front morph altered: %.6f", front_locked);
 }
 
+void TestPruneUnusedTextures() {
+  Group("prune_unused_textures");
+  auto make_mesh = [](std::initializer_list<uint32_t> texs) {
+    tpr::Bytes m(0x40 + 0x40 * texs.size(), 0);
+    be::PackIntoU32(m, 0x18, static_cast<uint32_t>(texs.size()));
+    size_t k = 0;
+    for (uint32_t t : texs) {
+      const size_t at = 0x40 + 0x40 * k++;
+      be::PackIntoU32(m, at + 8, t);
+    }
+    return m;
+  };
+  std::vector<core::TexSpan> texs(5);
+  for (size_t i = 0; i < texs.size(); ++i) texs[i].base = static_cast<uint32_t>((i + 1) * 0x1000);
+  tpr::ObjGeo g;
+  g.meshes.push_back(make_mesh({3, 0xFFFFFFFFu, 1}));
+  g.meshes.push_back(make_mesh({1}));
+  std::vector<tpr::ObjGeo> geos{g};
+
+  core::PruneUnusedTextures(geos, texs);
+  CKF(texs.size() == 2, "kept %zu textures, want 2", texs.size());
+  CK(texs[0].base == 0x2000 && texs[1].base == 0x4000);
+  const auto s0 = tpr::MeshTextures(geos[0].meshes[0]);
+  const auto s1 = tpr::MeshTextures(geos[0].meshes[1]);
+  CK(s0.size() == 3 && s0[0].texture == 1u && s0[1].texture == 0xFFFFFFFFu && s0[2].texture == 0u);
+  CK(s1.size() == 1 && s1[0].texture == 0u);
+
+  // Idempotent when all textures are used.
+  core::PruneUnusedTextures(geos, texs);
+  CK(texs.size() == 2 && tpr::MeshTextures(geos[0].meshes[0])[0].texture == 1u);
+
+  // Out-of-range texture index fails cleanly.
+  geos[0].meshes[0] = make_mesh({9});
+  bool threw = false;
+  try {
+    core::PruneUnusedTextures(geos, texs);
+  } catch (const ConvertError&) {
+    threw = true;
+  }
+  CK(threw);
+}
+
+void TestHasCollarSheetAndShortSleeveCull() {
+  Group("has_collar_sheet_and_short_sleeve_cull");
+  chains::SheetPlan skirt_only;
+  chains::SheetEntry s_skirt;
+  s_skirt.s.ring = 0;
+  s_skirt.s.bone = 2;
+  skirt_only.push_back(s_skirt);
+  CK(!chains::HasCollarSheet(skirt_only));
+
+  chains::SheetPlan with_collar = skirt_only;
+  chains::SheetEntry s_collar;
+  s_collar.s.ring = 1;
+  s_collar.s.bone = 0;
+  with_collar.push_back(s_collar);
+  CK(chains::HasCollarSheet(with_collar));
+
+  // Short-sleeve fallback: arm_ob (oid 1) has no suit parts; cuff_x comes from sh_ob (oid 0) suit part (max |x|=0.22).
+  core::Model suit, body;
+  std::vector<std::optional<core::Object>> objects(2);
+  objects[0].emplace();  // r_sh
+  objects[1].emplace();  // r_arm (body only)
+
+  auto make_part = [](const core::Model* m, std::initializer_list<core::Vec3> pts,
+                      std::initializer_list<uint16_t> idx_list) {
+    auto p = std::make_unique<core::Part>();
+    p->model = m;
+    for (const core::Vec3& v : pts) p->verts.push_back(core::Vert{v, {}});
+    p->icount = static_cast<uint32_t>(idx_list.size());
+    for (uint16_t i : idx_list) {
+      p->ib.push_back(static_cast<uint8_t>(i >> 8));
+      p->ib.push_back(static_cast<uint8_t>(i & 0xFF));
+    }
+    tpr::Bytes mesh(0x40, 0);
+    be::PackIntoU32(mesh, 0x10, 0);
+    be::PackIntoU32(mesh, 0x14, p->icount);
+    be::PackIntoU32(mesh, 0x30, 5);  // triangle list
+    p->meshes.push_back(std::move(mesh));
+    return p;
+  };
+  // Body skin on sh_ob: 3 separated strip tris: neck (x=0.05..0.07), armpit covered (x=0.11..0.15), cuff (x=0.205..0.24).
+  auto sh_skin = make_part(&body,
+                           {{0.05, 0.40, 0.0}, {0.06, 0.41, 0.0}, {0.07, 0.40, 0.0},
+                            {0.11, 0.37, 0.04}, {0.13, 0.37, 0.04}, {0.15, 0.37, 0.04},
+                            {0.205, 0.36, 0.0}, {0.22, 0.36, 0.0}, {0.24, 0.36, 0.0}},
+                           {0, 1, 2, 0xFFFF, 3, 4, 5, 0xFFFF, 6, 7, 8});
+  // Short-sleeve suit part on sh_ob reaching x = 0.22 (cuff_x - 0.02 = 0.20).
+  auto sh_sleeve = make_part(&suit, {{0.09, 0.38, 0.05}, {0.16, 0.38, 0.05}, {0.22, 0.37, 0.05}}, {0, 1, 2});
+  auto arm_skin = make_part(&body, {{0.24, 0.36, 0.0}, {0.28, 0.36, 0.0}, {0.32, 0.36, 0.0}}, {0, 1, 2});
+  objects[0]->ps = {sh_skin.get(), sh_sleeve.get()};
+  objects[1]->ps = {arm_skin.get()};
+
+  core::PyDict<int64_t, int64_t> chan2id;
+  chan2id.Set(0x9108, 0);
+  chan2id.Set(0x9008, 1);
+
+  chains::CullCoveredSleeveSkin(objects, chan2id, body, suit);
+  // Armpit tri (3,4,5) culled; neck (0,1,2) and cuff (6,7,8) kept as strip runs terminated by 0xFFFF -> 8 indices.
+  CKF(sh_skin->icount == 8u, "expected 8 indices after short-sleeve cull, got %u", sh_skin->icount);
+  const be::Reader ird(sh_skin->ib);
+  CK(ird.U16(0) == 0u && ird.U16(2) == 1u && ird.U16(4) == 2u && ird.U16(6) == 0xFFFFu && ird.U16(8) == 6u &&
+     ird.U16(10) == 7u && ird.U16(12) == 8u && ird.U16(14) == 0xFFFFu);
+}
+
+void TestTuckPelvisBack() {
+  Group("tuck_pelvis_back");
+  core::Model suit, body;
+  // Minimal suit.cat with 1 CLOTH_DATA marking decl 1 vertex 1 as cloth-written (stride 12 -> off 12).
+  std::vector<uint8_t> sc(0x100, 0);
+  std::memcpy(sc.data() + 0x20, "GRID_WRITE", 10);
+  be::PackIntoU32(sc, 0x30, 0x20);  // gw offset from C=0
+  be::PackIntoU32(sc, 0x20 + 0x14, 0x30);  // write list rel to gw (at 0x50)
+  be::PackIntoU32(sc, 0x20 + 0x24, 1);     // nwrite = 1
+  be::PackIntoU32(sc, 0x50, (1u << 24) | 12u);  // decl 1, off 12 -> vertex 1
+  suit.cat = std::make_shared<std::vector<uint8_t>>(std::move(sc));
+  suit.geo.resize(1);
+  tpr::Decl sdecl;
+  tpr::Bytes tail(16, 0);
+  be::PackIntoU32(tail, 4, 12);
+  sdecl.tails = {tail};
+  suit.geo[0].decls = {sdecl, sdecl};
+
+  std::vector<std::optional<core::Object>> objects(1);
+  objects[0].emplace();
+  // Body pelvis skin: v0 back-hip interior (tucked -7mm), v1 border (untouched), v2 front (untouched).
+  auto skin = std::make_unique<core::Part>();
+  skin->model = &body;
+  skin->verts = {core::Vert{{0.0, 0.02, -0.10}, {}}, core::Vert{{0.0, 0.02, -0.10}, {}},
+                 core::Vert{{0.0, 0.02, +0.08}, {}}};
+  skin->border = std::set<int64_t>{1};
+  // Suit decl 1: mesh 0 = underwear (v0, untouched by cloth -> tucked), mesh 1 = cloth skirt (v1, written -> untouched).
+  auto suit_p = std::make_unique<core::Part>();
+  suit_p->model = &suit;
+  suit_p->obj_id = 0;
+  suit_p->decl_index = 1;
+  suit_p->verts = {core::Vert{{0.0, 0.02, -0.10}, {}}, core::Vert{{0.0, 0.02, -0.105}, {}},
+                   core::Vert{{0.0, -0.02, -0.10}, {}}, core::Vert{{0.0, 0.03, -0.10}, {}}};
+  suit_p->icount = 6;
+  for (uint16_t idx : {uint16_t(0), uint16_t(2), uint16_t(3), uint16_t(1), uint16_t(1), uint16_t(1)}) {
+    suit_p->ib.push_back(static_cast<uint8_t>(idx >> 8));
+    suit_p->ib.push_back(static_cast<uint8_t>(idx & 0xFF));
+  }
+  tpr::Bytes m0(0x40, 0), m1(0x40, 0);
+  be::PackIntoU32(m0, 0x10, 0);
+  be::PackIntoU32(m0, 0x14, 3);
+  be::PackIntoU32(m1, 0x10, 3);
+  be::PackIntoU32(m1, 0x14, 3);
+  suit_p->meshes = {m0, m1};
+  objects[0]->ps = {skin.get(), suit_p.get()};
+
+  cloth::Spec sp;
+  sp.owner = 0;
+  cloth::SheetSpec sh;
+  sh.off = 0;
+  sh.obj = 0;
+  sh.where.Set(1, cloth::WhereEntry{0, 1, suit_p.get()});
+  sp.sheets.push_back(std::move(sh));
+
+  cloth::TuckPelvisBack(objects, 0, suit, {sp});
+  CKF(std::fabs(skin->verts[0].pos[2] - (-0.093)) < 1e-6, "skin back-hip not tucked: %.6f", skin->verts[0].pos[2]);
+  CKF(skin->verts[1].pos[2] == -0.10, "border vert moved: %.6f", skin->verts[1].pos[2]);
+  CKF(skin->verts[2].pos[2] == +0.08, "front vert moved: %.6f", skin->verts[2].pos[2]);
+  CKF(std::fabs(suit_p->verts[0].pos[2] - (-0.093)) < 1e-6, "underwear vert not tucked: %.6f", suit_p->verts[0].pos[2]);
+  CKF(suit_p->verts[1].pos[2] == -0.105, "cloth skirt vert moved: %.6f", suit_p->verts[1].pos[2]);
+}
+
+void TestFitPelvisBackColliders() {
+  Group("fit_pelvis_back_colliders");
+  // Build minimal 1-sheet MULTI_CLOTH chunk with 1 pinned node + 3 bone-2 ellipsoids (1 bounding, 2 repulsors: center & side).
+  auto put_f32 = [](std::vector<uint8_t>& b, size_t o, float v) {
+    uint32_t u = 0;
+    std::memcpy(&u, &v, 4);
+    be::PackIntoU32(b, o, u);
+  };
+  const size_t C = 0x30;
+  const size_t gd = C + 0x40;          // 0x70
+  const size_t fg = gd + 0x60;         // 0xD0 (1 node = 48B at gd+0x30..0x60)
+  const size_t chain = fg + 0x40;      // 0x110 (1 pin = 32B at fg+0x20..0x40)
+  const size_t total = chain + 3 * 0x50;
+  std::vector<uint8_t> chunk(total, 0);
+  be::PackIntoU32(chunk, 0x18, 1);     // 1 sheet
+  be::PackIntoU32(chunk, 0x1C, 0x20);  // table at 0x20
+  be::PackIntoU32(chunk, 0x20, static_cast<uint32_t>(C));
+  be::PackIntoU32(chunk, C + 0x24, static_cast<uint32_t>(gd - C));
+  be::PackIntoU32(chunk, C + 0x2C, static_cast<uint32_t>(fg - C));
+  be::PackIntoU32(chunk, C + 0x38, static_cast<uint32_t>(chain - C));
+  be::PackIntoU32(chunk, gd + 0x20, 0x30);
+  be::PackIntoU32(chunk, gd + 0x24, 1);
+  put_f32(chunk, gd + 0x30 + 8, -0.10f);
+  put_f32(chunk, gd + 0x30 + 12, 1.0f);
+  be::PackIntoU32(chunk, fg + 0x18, 0x20);
+  be::PackIntoU32(chunk, fg + 0x1C, 1);
+  be::PackIntoU32(chunk, fg + 0x20 + 0x14, 0x30);  // pin node 0
+
+  auto set_ell = [&](size_t idx, uint32_t bnd, uint32_t nxt, float cx, float cy, float cz, float hx, float hy, float hz) {
+    const size_t a = chain + idx * 0x50;
+    be::PackIntoU32(chunk, a + 0x00, 4);
+    be::PackIntoU32(chunk, a + 0x04, 2);
+    be::PackIntoU32(chunk, a + 0x08, nxt);
+    be::PackIntoU32(chunk, a + 0x14, bnd);
+    put_f32(chunk, a + 0x30, cx);
+    put_f32(chunk, a + 0x34, cy);
+    put_f32(chunk, a + 0x38, cz);
+    put_f32(chunk, a + 0x40, hx);
+    put_f32(chunk, a + 0x44, hy);
+    put_f32(chunk, a + 0x48, hz);
+  };
+  set_ell(0, 1, 0x50, 0.0f, 0.05f, -0.005f, 0.19f, 0.22f, 0.130f);   // bounding: back_z = -0.135
+  set_ell(1, 0, 0xA0, 0.0f, 0.05f, -0.005f, 0.14f, 0.12f, 0.110f);   // center rep: back_z = -0.115
+  set_ell(2, 0, 0x00, 0.06f, 0.01f, -0.020f, 0.09f, 0.13f, 0.100f);  // right rep: back_z = -0.120
+
+  core::PyDict<int64_t, core::Vec3> bones;
+  bones.Set(2, {0.0, 0.0, 0.0});
+  // Center back point at (0, 0.05, -0.125) and right buttock point at (0.06, 0.01, -0.126).
+  std::vector<core::Vec3> hips{{0.0, 0.05, -0.125}, {0.06, 0.01, -0.126}};
+  const std::vector<uint8_t> out = cloth::FitClothChunk(chunk, bones, {0.0, 0.0, 0.0}, {}, hips, false, false, 0.0, true);
+  const be::Reader rd(out);
+  auto back_z = [&](size_t idx) { return rd.F32(chain + idx * 0x50 + 0x38) - rd.F32(chain + idx * 0x50 + 0x48); };
+  auto front_z = [&](size_t idx) { return rd.F32(chain + idx * 0x50 + 0x38) + rd.F32(chain + idx * 0x50 + 0x48); };
+  // Center rep clears -0.125 by 12 mm -> -0.137; right rep clears -0.126 by 12 mm -> -0.138 (not over-extended by center pt!).
+  CKF(std::fabs(back_z(1) - (-0.137)) < 1e-4, "center rep back_z=%.5f want -0.137", back_z(1));
+  CKF(std::fabs(back_z(2) - (-0.138)) < 1e-4, "right rep back_z=%.5f want -0.138", back_z(2));
+  CKF(std::fabs(front_z(1) - 0.105) < 1e-4 && std::fabs(front_z(2) - 0.080) < 1e-4, "front faces must stay fixed");
+  // Bounding ellipsoid extends to min_rep_zb - 0.025 = -0.163.
+  CKF(std::fabs(back_z(0) - (-0.163)) < 1e-4, "bounding back_z=%.5f want -0.163", back_z(0));
+}
+
+void TestMultiCopyTdpackSubpack() {
+  Group("multi_copy_tdpack_subpack");
+  // Build a synthetic 2-copy DOAX2 .cat with sec2 entry 0x01000200 (copy_tab[0] -> obj 111/113, copy_tab[1] -> obj
+  // 74/76) and a 2-subpack tdpack at +8 where sub[0] has kind-2 sheet on obj 113 and sub[1] has kind-2 sheet on obj 76.
+  auto make_sub = [](uint16_t obj_id) -> std::vector<uint8_t> {
+    sheet::Kind2Sheet s;
+    s.ring = 0;
+    s.axis = 1;
+    s.bone = 2;
+    s.obj = obj_id;
+    s.cols = 3;
+    s.segs = 2;
+    s.split = 255;
+    s.coeff = {0.0, 0.01, 0.05, 0.05, 0.003, 0.01, 0.4, 0.0, 0.3, 0.015};
+    s.lateral = {0.03, 0.03};
+    s.segment = {0.04, 0.04, 0.04};
+    s.anchor = {{0.1, 0.0, 0.0}, {0.0, 0.0, 0.1}, {-0.1, 0.0, 0.0}};
+    s.map_words = {0, 32, 64, 96, 128, 160};
+    std::vector<uint8_t> sub(16, 0);
+    sub[0] = 2;
+    be::PackIntoU32(sub, 4, 16);
+    sub[8] = 0xFF;
+    const auto enc = sheet::EncodeSheet(s, 16);
+    sub.insert(sub.end(), enc.begin(), enc.end());
+    while (sub.size() % 16 != 0) sub.push_back(0);
+    return sub;
+  };
+  const auto sub0 = make_sub(113);
+  const auto sub1 = make_sub(76);
+  // Layout: 0x00..0x18 header, 0x18..0x30 copy_tab[0], 0x30..0x48 copy_tab[1], 0x48..0x50 ptrs[2],
+  // 0x50..0x60 sec2 dir, 0x60.. tdpack (0x50 hdr + sub0 + sub1).
+  std::vector<uint8_t> cat(0x60 + 0x50, 0);
+  std::memcpy(cat.data(), "CAT\0", 4);
+  be::PackIntoU32(cat, 4, 0x50);  // sec2
+  be::PackIntoU32(cat, 8, 0x60);  // tdpack
+  // copy_tab[0]: bone 0->111, bone 2->113, term
+  be::PackIntoU32(cat, 0x18, 0);
+  be::PackIntoU32(cat, 0x1C, 111);
+  be::PackIntoU32(cat, 0x20, 2);
+  be::PackIntoU32(cat, 0x24, 113);
+  be::PackIntoU32(cat, 0x28, 0xFFFFFFFFu);
+  // copy_tab[1]: bone 0->74, bone 2->76, term
+  be::PackIntoU32(cat, 0x30, 0);
+  be::PackIntoU32(cat, 0x34, 74);
+  be::PackIntoU32(cat, 0x38, 2);
+  be::PackIntoU32(cat, 0x3C, 76);
+  be::PackIntoU32(cat, 0x40, 0xFFFFFFFFu);
+  // 0x01000200 pointer table at 0x48
+  be::PackIntoU32(cat, 0x48, 0x18);
+  be::PackIntoU32(cat, 0x4C, 0x30);
+  // sec2 at 0x50
+  be::PackIntoU32(cat, 0x50, 0x01000200u);
+  be::PackIntoU32(cat, 0x54, 0x48);
+  // tdpack header at 0x60
+  std::memcpy(cat.data() + 0x60, "tdpack\0\0", 8);
+  be::PackIntoU32(cat, 0x60 + 0x18, 2);  // cnt = 2
+  be::PackIntoU32(cat, 0x60 + 0x30, 0x50);
+  be::PackIntoU32(cat, 0x60 + 0x34, static_cast<uint32_t>(0x50 + sub0.size()));
+  cat.insert(cat.end(), sub0.begin(), sub0.end());
+  cat.insert(cat.end(), sub1.begin(), sub1.end());
+
+  const auto s_def = chains::ReadDoax2Sheets(cat);
+  const auto s_c0 = chains::ReadDoax2Sheets(cat, std::set<int64_t>{111, 113});
+  const auto s_c1 = chains::ReadDoax2Sheets(cat, std::set<int64_t>{74, 76});
+  CKF(s_def.size() == 1 && s_def[0].obj == 113, "default sub[0] obj=%u", unsigned(s_def.empty() ? 0 : s_def[0].obj));
+  CKF(s_c0.size() == 1 && s_c0[0].obj == 113, "copy 0 obj=%u", unsigned(s_c0.empty() ? 0 : s_c0[0].obj));
+  CKF(s_c1.size() == 1 && s_c1[0].obj == 76, "copy 1 obj=%u", unsigned(s_c1.empty() ? 0 : s_c1[0].obj));
+}
+
+void TestWave3SheetShapesAndMiniSkirtCoeff() {
+  Group("wave3_sheet_shapes_and_miniskirt_coeff");
+  // Identity retarget map on pelvis (2), R hip/knee (14,17), L hip/knee (33,36).
+  core::Model body, suit;
+  body.joint.Set(2, {0.0, 0.0, 0.0});
+  body.joint.Set(14, {-0.08, -0.05, 0.0});
+  body.joint.Set(17, {-0.08, -0.45, 0.0});
+  body.joint.Set(33, {0.08, -0.05, 0.0});
+  body.joint.Set(36, {0.08, -0.45, 0.0});
+  core::Maps maps;
+  for (int64_t bid : {2, 14, 17, 33, 36}) {
+    core::RetargetMap rm;
+    rm.kind = core::RetargetMap::kMove;
+    rm.p0 = body.joint.At(bid);
+    rm.q0 = body.joint.At(bid);
+    maps.maps.Set(bid, rm);
+  }
+  core::PyDict<int64_t, core::Vec3> bind4;
+  core::PyDict<int64_t, int64_t> chan2id;
+  chan2id.Set(0x9002, 0);
+  bind4.Set(0, {0.0, 0.0, 0.0});
+  chan2id.Set(0x9006, 1);
+  bind4.Set(1, {-0.08, -0.05, 0.0});
+  chan2id.Set(0x9007, 2);
+  bind4.Set(2, {-0.08, -0.45, 0.0});
+  chan2id.Set(0x900C, 3);
+  bind4.Set(3, {0.08, -0.05, 0.0});
+  chan2id.Set(0x900D, 4);
+  bind4.Set(4, {0.08, -0.45, 0.0});
+
+  // Synthetic 1-decl pelvis object with 6 vertices (3 cols x 2 rows) and matching src_stride = dst_stride = 32.
+  tpr::Decl d;
+  d.head = {};
+  d.head[5] = 6;
+  d.head[8] = 1;
+  d.tails = {std::vector<uint8_t>(16, 0)};
+  be::PackIntoU32(d.tails[0], 4, 32);
+  suit.geo.resize(1);
+  suit.geo[0].decls.push_back(d);
+  std::vector<tpr::ObjGeo> geos(1);
+  geos[0].decls.push_back(d);
+
+  core::Part part;
+  part.model = &suit;
+  part.obj_id = 0;
+  part.decl_index = 0;
+  part.has_srcv = true;
+  const std::array<core::Vec3, 6> pts = {{{0.10, -0.04, 0.00},
+                                          {0.11, -0.08, 0.00},
+                                          {0.00, -0.04, 0.10},
+                                          {0.00, -0.08, 0.11},
+                                          {-0.10, -0.04, 0.00},
+                                          {-0.11, -0.08, 0.00}}};
+  for (const auto& pt : pts) {
+    part.verts.push_back({pt, {}});
+    part.srcv.push_back({pt, {}});
+  }
+  std::vector<std::optional<core::Object>> objects(1);
+  objects[0] = core::Object{{&part}, {}};
+
+  auto run_sheet = [&](double c0, double c2, double c4, double c9, std::vector<sheet::Shape> shapes) {
+    chains::SheetEntry se;
+    se.oid = 0;
+    se.frame = 0;
+    se.kmap = {{0, &part}};
+    se.s.ring = 0;
+    se.s.axis = 1;
+    se.s.bone = 2;
+    se.s.obj = 0;
+    se.s.cols = 3;
+    se.s.segs = 2;
+    se.s.split = 255;
+    se.s.coeff = {c0, 0.01, c2, 0.05, c4, 0.01, 0.4, 0.0, 0.3, c9};
+    se.s.lateral = {0.03, 0.03};
+    se.s.segment = {0.04, 0.04, 0.04};
+    se.s.anchor = {{0.10, 0.0, 0.0}, {0.0, 0.0, 0.10}, {-0.10, 0.0, 0.0}};
+    se.s.map_words = {0, 32, 64, 96, 128, 160};
+    se.s.shapes = std::move(shapes);
+    chains::SheetPlan sp{se};
+    const auto sec = chains::BuildSection(nullptr, &sp, objects, geos, bind4, chan2id, body, maps, false);
+    return sheet::DecodeSheetAt(sec, 0, 0);
+  };
+
+  // 1. Fitted mini-skirt / sheer wrap with rear glute capsule (vks_hn_d): preserves stiffness, adds +8mm to bone 6/12
+  //    k2 capsules, keeps rear glute k7 capsule untouched, and trims main thigh k7 to ly=+4mm, z0>=0.080, no +8mm bloat.
+  const auto tight = run_sheet(0.005, 0.05, 0.003, 0.015,
+                               {{6, 2, {1.0, 0.0, -0.003, 0.098, -0.22, -0.02}},
+                                {130, 7, {0.0, 0.015, 0.094, 0.120, 0.01, 0.35}},
+                                {130, 7, {0.045, -0.027, 0.045, 0.046, 0.0, 0.026}}});
+  CKF(std::fabs(tight.coeff[2] - 0.05) < 1e-5 && std::fabs(tight.coeff[4] - 0.003) < 1e-5,
+      "tight mini-skirt coeffs preserved: c2=%.4f c4=%.4f", tight.coeff[2], tight.coeff[4]);
+  CKF(tight.shapes.size() == 3, "3 shapes");
+  CKF(std::fabs(tight.shapes[0].params[3] - 0.106) < 1e-4, "bone 6 k2 r=%.4f want 0.106 (+8mm)",
+      tight.shapes[0].params[3]);
+  CKF(std::fabs(tight.shapes[1].params[1] - 0.004) < 1e-4 && std::fabs(tight.shapes[1].params[2] - 0.094) < 1e-4 &&
+          std::fabs(tight.shapes[1].params[4] - 0.080) < 1e-4,
+      "wrap-skirt main thigh k7 trimmed: ly=%.4f r0=%.4f z0=%.4f", tight.shapes[1].params[1],
+      tight.shapes[1].params[2], tight.shapes[1].params[4]);
+  CKF(std::fabs(tight.shapes[2].params[1] - (-0.027)) < 1e-4 && std::fabs(tight.shapes[2].params[2] - 0.045) < 1e-4,
+      "rear glute k7 preserved: ly=%.4f r0=%.4f", tight.shapes[2].params[1], tight.shapes[2].params[2]);
+
+  // 2. Standard flowy skirt (c0=0.02, c2=0.60, no rear glute): gets +8mm centered thigh k7 and retail fluidity boost.
+  const auto flowy = run_sheet(0.02, 0.60, 0.015, 0.008, {{130, 7, {0.0, 0.015, 0.094, 0.120, 0.01, 0.35}}});
+  CKF(std::fabs(flowy.coeff[4] - 0.020) < 1e-5 && std::fabs(flowy.coeff[9] - 0.012) < 1e-5,
+      "flowy skirt boosted: c4=%.4f c9=%.4f", flowy.coeff[4], flowy.coeff[9]);
+  CKF(std::fabs(flowy.shapes[0].params[1] - 0.0) < 1e-4 && std::fabs(flowy.shapes[0].params[2] - 0.102) < 1e-4,
+      "standard main thigh k7 centered & +8mm: ly=%.4f r0=%.4f", flowy.shapes[0].params[1],
+      flowy.shapes[0].params[2]);
+
+  // 3. Sheer chiffon wrap skirt (c0=0.005, c2=0.50, no offsets): preserves authentic DOAX2 chiffon coeffs.
+  const auto sheer = run_sheet(0.005, 0.50, 0.015, 0.008, {});
+  CKF(std::fabs(sheer.coeff[4] - 0.015) < 1e-5 && std::fabs(sheer.coeff[9] - 0.008) < 1e-5,
+      "sheer chiffon coeffs preserved: c4=%.4f c9=%.4f", sheer.coeff[4], sheer.coeff[9]);
+}
+
+void TestTorsoFitNeckClamp() {
+  Group("torso_fit_neck_clamp");
+  core::TorsoFit tf{};
+  tf.yh2 = 0.0;
+  tf.yh4 = 0.0;
+  tf.ys2 = 0.45;
+  tf.ys4 = 0.46;
+  tf.zh2 = 0.0;
+  tf.zh4 = -0.015;
+  tf.zs2 = 0.0;
+  tf.zs4 = -0.001;
+  tf.xh = 1.025;
+  tf.xs = 1.115;
+  tf.a = (tf.ys4 - tf.yh4) / (tf.ys2 - tf.yh2);
+  tf.neck_clamp = true;
+  tf.yb2 = 0.482;
+  tf.yt2 = 0.595;
+  tf.a_neck = (0.595 - tf.ys4) / (tf.yt2 - tf.ys2);
+
+  core::RetargetMap m{};
+  m.kind = core::RetargetMap::kTorso;
+  m.torso = &tf;
+
+  // Below shoulder height: exact legacy TorsoFit.
+  const core::Vec3 lo = m(core::Vec3{0.10, 0.30, 0.02});
+  const double t_lo = 0.30 / 0.45;
+  CKF(std::fabs(lo[0] - 0.10 * (tf.xh + (tf.xs - tf.xh) * t_lo)) < 1e-9, "below-shoulder x unchanged");
+  CKF(std::fabs(lo[1] - tf.a * 0.30) < 1e-9, "below-shoulder y unchanged");
+  CKF(std::fabs(lo[2] - (0.02 + tf.zh4 + (tf.zs4 - tf.zh4) * t_lo)) < 1e-9, "below-shoulder z unchanged");
+
+  // Neck top ring (|x| <= 0.065, y == yt2): 1.0x width, exact yt4 height, shoulder-clamped Z (no forward tilt).
+  const core::Vec3 nk = m(core::Vec3{0.045, tf.yt2, -0.040});
+  CKF(std::fabs(nk[0] - 0.045) < 1e-9, "neck x stays 1.0x: %.6f", nk[0]);
+  CKF(std::fabs(nk[1] - 0.595) < 1e-9, "neck top y hits yt4: %.6f", nk[1]);
+  CKF(std::fabs(nk[2] - (-0.040 + tf.zs4)) < 1e-9, "neck z clamped to shoulder shift: %.6f", nk[2]);
+
+  // Shoulder-cap/arm seam (|x| >= 0.125, y > ys2): keeps shoulder scale xs, 1:1 Y, and shoulder-clamped Z.
+  const core::Vec3 arm = m(core::Vec3{0.25, tf.ys2 + 0.025, 0.010});
+  CKF(std::fabs(arm[0] - 0.25 * tf.xs) < 1e-9, "arm seam x stays xs: %.6f", arm[0]);
+  CKF(std::fabs(arm[1] - (tf.ys4 + 0.025)) < 1e-9, "arm seam y stays 1:1: %.6f", arm[1]);
+  CKF(std::fabs(arm[2] - (0.010 + tf.zs4)) < 1e-9, "arm seam z clamped to shoulder shift: %.6f", arm[2]);
+}
+
 }  // namespace
 
 // Runs this file's groups; adds their counts to *checks and *failures.
@@ -6296,6 +6761,13 @@ void RunFixesGroups(int* checks, int* failures) {
   TestExpandSailorBackSpares();
   TestWeldChestClothAllObjects();
   TestBandMotionLockBorder();
+  TestPruneUnusedTextures();
+  TestHasCollarSheetAndShortSleeveCull();
+  TestTuckPelvisBack();
+  TestFitPelvisBackColliders();
+  TestMultiCopyTdpackSubpack();
+  TestWave3SheetShapesAndMiniSkirtCoeff();
+  TestTorsoFitNeckClamp();
   TestH2Box();
   TestH2Translation();
   TestH2Apply();

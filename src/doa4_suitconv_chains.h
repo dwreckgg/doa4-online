@@ -109,18 +109,21 @@ struct SheetEntry {
 };
 using SheetPlan = std::vector<SheetEntry>;
 
-// read_doax2(cat): the kind-1 chains of a DOAX2 suit .cat (tdpack table at .cat +8).
-std::vector<Chain> ReadDoax2(std::span<const uint8_t> cat);
+// read_doax2(cat): the kind-1 chains of a DOAX2 suit .cat (tdpack table at .cat +8). When keep is supplied on a
+// multi-copy suit whose tdpack holds one sub-pack per body copy, selects the sub-pack matching keep via sec2 0x01000200.
+std::vector<Chain> ReadDoax2(std::span<const uint8_t> cat,
+                             const std::optional<std::set<int64_t>>& keep = std::nullopt);
 
 // All kind-2 cloth sheets of a DOAX2 suit .cat (tdpack table at .cat +8).
-std::vector<sheet::Kind2Sheet> ReadDoax2Sheets(std::span<const uint8_t> cat);
+std::vector<sheet::Kind2Sheet> ReadDoax2Sheets(std::span<const uint8_t> cat,
+                                               const std::optional<std::set<int64_t>>& keep = std::nullopt);
 
 // prep(suit, objects, report, only, maps, chan2id, body, head_on_neck). `only` is the fix table's port_chains: "" = the
 // bare flag (every chain), else a comma list of DOAX2 object ids (empty items skipped). nullopt = Python's None (no .cat,
 // no tdpack offset, or no kind-1 chain).
 std::optional<Plan> Prep(const core::Model& suit, std::vector<std::optional<core::Object>>& objects, const char* only,
                          const core::Maps& maps, const core::PyDict<int64_t, int64_t>& chan2id, const core::Model& body,
-                         bool head_on_neck);
+                         bool head_on_neck, const std::optional<std::set<int64_t>>& keep = std::nullopt);
 
 // Prep DOAX2 kind-2 cloth sheets: locate each sheet's converted parts, move skinned accessory sheet parts onto the rigid
 // object of the sheet's bone (re-mapping misplaced accessories through the sheet bone's retarget map when body/maps
@@ -128,10 +131,14 @@ std::optional<Plan> Prep(const core::Model& suit, std::vector<std::optional<core
 std::optional<SheetPlan> PrepSheets(const core::Model& suit, std::vector<std::optional<core::Object>>& objects,
                                     const core::PyDict<int64_t, int64_t>& chan2id,
                                     const core::Model* body = nullptr, const core::Maps* maps = nullptr,
-                                    const core::PyDict<int64_t, core::Vec3>* bind4 = nullptr);
+                                    const core::PyDict<int64_t, core::Vec3>* bind4 = nullptr,
+                                    const std::optional<std::set<int64_t>>& keep = std::nullopt);
 
-// Cull strictly interior shoulder-skin triangles hidden under sailor uniform short sleeves (channels 0x9108/0x910E),
-// keeping the exposed V-neck/collarbone (|x| < 0.085) and the outer arm cuff overlap + arm-skin seam untouched so the
+// True when the prepared sheet plan includes an open bone-0 collar flap (e.g., sailor uniform back collar).
+bool HasCollarSheet(const SheetPlan& plan);
+
+// Cull strictly interior shoulder-skin triangles hidden under short sleeves (channels 0x9108/0x910E),
+// keeping the exposed neck/collarbone (|x| < 0.085) and the outer arm cuff overlap + arm-skin seam untouched so the
 // underlying body shoulder mesh can never poke through the sleeve/armpit under fighting arm poses.
 void CullCoveredSleeveSkin(std::vector<std::optional<core::Object>>& objects,
                            const core::PyDict<int64_t, int64_t>& chan2id, const core::Model& body,

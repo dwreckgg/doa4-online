@@ -2363,7 +2363,7 @@ static std::string DifferenceFromPicks(const std::vector<Suit>& suits) {
 
 static void TestPicksTable() {
   const std::vector<Suit> picks = PickSuits();
-  CHECK(picks.size() == 327);
+  CHECK(picks.size() == 346);
   // A real manifest's rules hold for the table: ParseManifest refuses a repeated file, placeholder or label.
   Manifest m;
   m.converter = "picks";
@@ -2384,17 +2384,17 @@ static void TestPicksTable() {
   for (const Pick& p : kPicks) ++slots[{p.tpr, p.cat}];
   size_t found = 0;
   for (const Suit& s : picks) found += slots.count({s.body_tpr, s.body_cat});
-  CHECK(found == 34);  // the first 34; the other 293 are in the extra block (24 X040 + 228 Wave 1 + 41 Wave 2)
+  CHECK(found == 34);  // the first 34; the other 312 are in the extra block (24 X040 + 228 Wave 1 + 41 Wave 2 + 19 Wave 3)
   size_t in_block = 0;
   for (const Suit& s : picks) in_block += extra::IsExtraPair(s.body_tpr, s.body_cat);
-  CHECK(in_block == 293);
-  // Per girl, as the Wave 1+2 catalogue has them.
+  CHECK(in_block == 312);
+  // Per girl, as the full 346-suit catalogue has them.
   std::map<int, int> per;
   for (const Suit& s : picks) ++per[s.character];
-  CHECK(per[5] == 39 && per[13] == 41 && per[21] == 27 && per[10] == 46 && per[7] == 39 && per[15] == 28 &&
-        per[20] == 38 && per[12] == 27 && per[1] == 42);
+  CHECK(per[5] == 42 && per[13] == 41 && per[21] == 37 && per[10] == 46 && per[7] == 39 && per[15] == 28 &&
+        per[20] == 38 && per[12] == 33 && per[1] == 42);
   // Pinned for a run with no real manifest: the SHA-1 of the table's own lines (first 58 legacy rows keep their
-  // 9d58585c... pin; all 327 Wave 1+2 rows pin to e330756b...).
+  // 9d58585c... pin; all 346 rows pin to a8ac250b...).
   std::string lines58, lines;
   for (size_t i = 0; i < picks.size(); ++i) {
     const std::string line = FormatSuitLine(picks[i]);
@@ -2402,7 +2402,7 @@ static void TestPicksTable() {
     lines += line;
   }
   CHECK(doa4::gamefiles::Sha1Hex(lines58.data(), lines58.size()) == "9d58585c6bf8889050aa776d3f0d8175f86c973b");
-  CHECK(doa4::gamefiles::Sha1Hex(lines.data(), lines.size()) == "e330756b7005643475fada5c3583b7b46d36c5e2");
+  CHECK(doa4::gamefiles::Sha1Hex(lines.data(), lines.size()) == "a8ac250beb585bc33a491712840590b5f89bfb90");
   // The instrument can see each field: one change each, every one named.
   const std::vector<Suit> base = picks;
   CHECK(DifferenceFromPicks(base).empty());
@@ -2496,7 +2496,7 @@ static const struct {
 static void TestPicksExtraRows() {
   static_assert(std::size(kOldRows) == 34 && std::size(kExtraRows) == 24);
   const size_t rows = std::size(picks::kRows);
-  CHECK(rows == 327);  // picks_extra_rows (34 retail + 24 X040 + 228 Wave 1 + 41 Wave 2)
+  CHECK(rows == 346);  // picks_extra_rows (34 retail + 24 X040 + 228 Wave 1 + 41 Wave 2 + 19 Wave 3)
   size_t old_same = 0, extra_same = 0, wave12_ok = 0;
   for (size_t i = 0; i < 34 && i < rows; ++i) {
     const picks::Row &r = picks::kRows[i], &o = kOldRows[i];
@@ -2522,10 +2522,10 @@ static void TestPicksExtraRows() {
                     extra::IsExtraPair(r.body_tpr, r.body_cat);
     wave12_ok += ok;
   }
-  std::printf("picks_extra_rows: %zu/34 old rows, %zu/24 extra rows, %zu/269 Wave 1+2 rows\n", old_same, extra_same, wave12_ok);
+  std::printf("picks_extra_rows: %zu/34 old rows, %zu/24 extra rows, %zu/288 Wave 1-3 rows\n", old_same, extra_same, wave12_ok);
   CHECK(old_same == 34);     // picks_extra_rows
   CHECK(extra_same == 24);   // picks_extra_rows
-  CHECK(wave12_ok == 269);   // Wave 1+2 rows (files 1688..2225)
+  CHECK(wave12_ok == 288);   // Wave 1-3 rows (files 1688..2263)
 }
 
 // Env-gated, as the disc's checks are: DOA4_SUITS_MANIFEST_REAL=<a real import's manifest.txt>.
@@ -2671,7 +2671,7 @@ static void TestSessionFilesAndGuard() {
   };
   const doa4::costumes::ApplyResult ra = build(with_files), rb = build(no_files);
   CHECK(with_files.bytes == no_files.bytes);  // the tables, byte for byte, whatever each PC holds
-  CHECK(ra.applied.size() == 327 && rb.applied.size() == 327);
+  CHECK(ra.applied.size() == 346 && rb.applied.size() == 346);
 
   doa4::costumes::GuardState ga = ra.guard, gb = rb.guard;
   CHECK(MarkEmptySlots(&ga, with_files.guest, w.game, overlays).empty());

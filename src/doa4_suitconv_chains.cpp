@@ -285,6 +285,13 @@ Vec3 VThighWorldToLocal(const VThighFrame& f, const Vec3& p) {
 std::vector<sheet::Shape> PortSheetShapes(const std::vector<sheet::Shape>& in_shapes, const c::Model& body,
                                           const c::Maps& maps, const c::PyDict<int64_t, Vec3>& bind4,
                                           const c::PyDict<int64_t, int64_t>& chan2id) {
+  bool has_rear_glute = false;
+  for (const sheet::Shape& s : in_shapes) {
+    if ((s.bone == 130 || s.bone == 134) && s.kind == 7 && s.params[1] < 0.0) {
+      has_rear_glute = true;
+      break;
+    }
+  }
   std::vector<sheet::Shape> out;
   out.reserve(in_shapes.size());
   for (const sheet::Shape& sh : in_shapes) {
@@ -339,15 +346,34 @@ std::vector<sheet::Shape> PortSheetShapes(const std::vector<sheet::Shape>& in_sh
         const double ny = std::sqrt(num::NpDotFused(jy.data(), jy.data(), 3));
         return (nx + ny) * 0.5;
       };
-      // Center the thigh capsule on the bone axis (ly = 0, matching retail DOA4 kas01 +0.001) instead of DOAX2's
-      // +13..+17 mm forward-shifted center, and add 8 mm radial margin so both front and back thighs have 13..23 mm
-      // clearance while tapering inward (r1 <= r0 * 0.94) to keep the lower skirt hem swinging freely.
-      const double r0 = sh.params[2] * radius_scale(g0) + 0.008;
-      const double r1 = std::min(sh.params[3] * radius_scale(g1), r0 * 0.94);
+      // Center DOAX2's forward-shifted main thigh capsules (ly > 0, r0 >= 0.08) on the bone axis (ly = 0, matching
+      // retail DOA4 kas01 +0.001) and add 8 mm radial margin so both front and back thighs have 13..23 mm clearance
+      // while tapering inward (r1 <= r0 * 0.94) to keep the lower skirt hem swinging freely. Preserve rear glute
+      // capsules (ly <= 0 or small radius, e.g. vks_hn_d) at their retargeted center and radii.
+      const bool main_thigh = sh.params[1] > 0.0 && sh.params[2] >= 0.08;
       sheet::Shape ns;
       ns.bone = sh.bone;
       ns.kind = 7;
-      ns.params = {(l0[0] + l1[0]) * 0.5, 0.0, r0, r1, l0[2], l1[2]};
+      if (main_thigh) {
+        if (has_rear_glute) {
+          // Sheer low-rise wrap skirt with rear glute capsules (vks_hn_d): avoid +8 mm upper-hip bloat and start the
+          // main thigh capsule below the hip shelf (z0 >= 0.080, ly = +0.004, r1 <= r0 * 0.92) so the upper hip
+          // drapes naturally (~5 mm off skin instead of a 38 mm boxy shelf) while keeping full front/back thigh
+          // clearance (skin_max = -3.3 mm).
+          const double r0 = sh.params[2] * radius_scale(g0);
+          const double r1 = std::min(sh.params[3] * radius_scale(g1), r0 * 0.92);
+          const double z0 = std::max(l0[2], 0.080);
+          ns.params = {(l0[0] + l1[0]) * 0.5, 0.004, r0, r1, z0, l1[2]};
+        } else {
+          const double r0 = sh.params[2] * radius_scale(g0) + 0.008;
+          const double r1 = std::min(sh.params[3] * radius_scale(g1), r0 * 0.94);
+          ns.params = {(l0[0] + l1[0]) * 0.5, 0.0, r0, r1, l0[2], l1[2]};
+        }
+      } else {
+        const double r0 = sh.params[2] * radius_scale(g0);
+        const double r1 = sh.params[3] * radius_scale(g1);
+        ns.params = {(l0[0] + l1[0]) * 0.5, (l0[1] + l1[1]) * 0.5, r0, r1, l0[2], l1[2]};
+      }
       out.push_back(ns);
       continue;
     }
@@ -355,6 +381,11 @@ std::vector<sheet::Shape> PortSheetShapes(const std::vector<sheet::Shape>& in_sh
     ns.bone = sh.bone;
     ns.kind = sh.kind;
     ns.params = PortStandardShape(sh.bone, sh.kind, sh.params, body, maps, bind4, chan2id);
+    // Add the same +8 mm radial margin to standard bone-6/12 vertical thigh capsules (e.g. vht_sk_b, vle_on_f)
+    // as kind-7 virtual thigh capsules above so DOA4's front thigh skin stays 4..6 mm inside the skirt collider.
+    if ((ns.bone == 6 || ns.bone == 12) && ns.kind == 2 && ns.params[0] == 1.0) {
+      ns.params[3] += 0.008;
+    }
     out.push_back(ns);
   }
   return out;
@@ -527,8 +558,10 @@ sheet::Kind2Sheet BuildOneSheet(const SheetEntry& e, const std::vector<std::opti
       out.lateral[r] = v;
     }
   }
-  if (out.ring == 0 && out.bone == 2) {
-    // Match retail DOA4 pleated skirt fluidity (kas01 radial flare 0.020, slightly livelier inertia & per-frame step).
+  if (out.ring == 0 && out.bone == 2 && (!out.offsets.empty() || (out.coeff[2] >= 0.4 && out.coeff[0] >= 0.01))) {
+    // Match retail DOA4 pleated/flowy skirt fluidity (kas01 radial flare 0.020, slightly livelier inertia & per-frame
+    // step), while preserving fitted tight mini-skirts (coeff[2] < 0.4, e.g. vht_sk_b) and sheer chiffon wrap skirts
+    // (offsets empty and coeff[0] < 0.01, e.g. vks_hn_d).
     if (out.coeff[2] < 0.55) out.coeff[2] = 0.55;
     if (out.coeff[4] < 0.020) out.coeff[4] = 0.020;
     if (out.coeff[9] < 0.012) out.coeff[9] = 0.012;
@@ -686,14 +719,60 @@ sheet::Kind2Sheet BuildOneSheet(const SheetEntry& e, const std::vector<std::opti
   return out;
 }
 
-}  // namespace
-
-// ---------------------------------------------------------------- read_doax2 (:37-80)
-std::vector<Chain> ReadDoax2(std::span<const uint8_t> cat) {
+// Resolve the tdpack sub-pack base offset at .cat +8. Single-copy suits (cnt <= 1) or callers without keep read at
+// t + 0x50. Multi-copy suits (cnt > 1, e.g. 5-copy universal DOAX2 suits) store one sub-pack per body size at
+// t + U32(t + 0x30 + 4*ci) in the exact same slot order as sec2 entry 0x01000200's per-copy (bone, obj_id) tables.
+int64_t TdpackBase(std::span<const uint8_t> cat, const std::optional<std::set<int64_t>>& keep) {
   const int64_t t = U32(cat, 8);
   c::Assert(t != 0 && static_cast<uint64_t>(t) + 6 <= cat.size() && std::memcmp(cat.data() + t, "tdpack", 6) == 0,
             "no tdpack at .cat +8");
-  const int64_t base = t + 0x50;
+  if (!keep || keep->empty() || static_cast<uint64_t>(t) + 0x34 > cat.size()) return t + 0x50;
+  const uint32_t cnt = U32(cat, t + 0x18);
+  if (cnt <= 1 || static_cast<uint64_t>(t) + 0x30 + 4ull * cnt > cat.size()) return t + 0x50;
+  const int64_t sec2 = U32(cat, 4);
+  if (sec2 == 0 || static_cast<uint64_t>(sec2) + 8 > cat.size()) return t + 0x50;
+  int64_t tab_off = -1;
+  for (int64_t o = sec2; static_cast<uint64_t>(o) + 8 <= cat.size(); o += 8) {
+    const uint32_t ty = U32(cat, o);
+    if (ty == 0) break;
+    if (ty == 0x01000200u) {
+      tab_off = U32(cat, o + 4);
+      break;
+    }
+  }
+  if (tab_off < 0 || static_cast<uint64_t>(tab_off) + 4ull * cnt > cat.size()) return t + 0x50;
+  int64_t best_ci = -1;
+  size_t best_hits = 0;
+  bool tied = false;
+  for (uint32_t ci = 0; ci < cnt; ++ci) {
+    const int64_t ptr = U32(cat, tab_off + 4ll * ci);
+    size_t hits = 0;
+    for (int64_t q = ptr; static_cast<uint64_t>(q) + 8 <= cat.size(); q += 8) {
+      const uint32_t bone = U32(cat, q);
+      if (bone == 0xFFFFFFFFu) break;
+      const uint32_t oid = U32(cat, q + 4);
+      if (oid == 0xFFFFFFFFu) break;
+      if (keep->count(static_cast<int64_t>(oid))) ++hits;
+    }
+    if (hits > best_hits) {
+      best_hits = hits;
+      best_ci = static_cast<int64_t>(ci);
+      tied = false;
+    } else if (hits > 0 && hits == best_hits) {
+      tied = true;
+    }
+  }
+  c::Assert(best_ci >= 0 && !tied, "rule T1: multi-copy tdpack slot did not uniquely match keep");
+  const uint32_t sub = U32(cat, t + 0x30 + 4ll * best_ci);
+  c::Assert(sub >= 0x50 && static_cast<uint64_t>(t) + sub < cat.size(), "rule T1: multi-copy tdpack sub-pack OOB");
+  return t + static_cast<int64_t>(sub);
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- read_doax2 (:37-80)
+std::vector<Chain> ReadDoax2(std::span<const uint8_t> cat, const std::optional<std::set<int64_t>>& keep) {
+  const int64_t base = TdpackBase(cat, keep);
   std::vector<Chain> out;
   int64_t o = base;
   while (At(cat, o) != 0xFF) {
@@ -753,11 +832,9 @@ std::vector<Chain> ReadDoax2(std::span<const uint8_t> cat) {
   return out;
 }
 
-std::vector<sheet::Kind2Sheet> ReadDoax2Sheets(std::span<const uint8_t> cat) {
-  const int64_t t = U32(cat, 8);
-  c::Assert(t != 0 && static_cast<uint64_t>(t) + 6 <= cat.size() && std::memcmp(cat.data() + t, "tdpack", 6) == 0,
-            "no tdpack at .cat +8");
-  const uint32_t base = be::CheckU32(static_cast<uint64_t>(t) + 0x50u);
+std::vector<sheet::Kind2Sheet> ReadDoax2Sheets(std::span<const uint8_t> cat,
+                                               const std::optional<std::set<int64_t>>& keep) {
+  const uint32_t base = be::CheckU32(static_cast<uint64_t>(TdpackBase(cat, keep)));
   size_t count = 0;
   for (int64_t o = base; At(cat, o) != 0xFF; o += 8) {
     if (At(cat, o) == 2) ++count;
@@ -900,9 +977,9 @@ std::vector<ChainRecord> ReadDoa4Chains(std::span<const uint8_t> sec) {
 // ---------------------------------------------------------------- prep (:83-206)
 std::optional<Plan> Prep(const c::Model& suit, std::vector<std::optional<c::Object>>& objects, const char* only,
                          const c::Maps& maps, const c::PyDict<int64_t, int64_t>& chan2id, const c::Model& body,
-                         bool head_on_neck) {
+                         bool head_on_neck, const std::optional<std::set<int64_t>>& keep) {
   if (!suit.cat || U32(*suit.cat, 8) == 0) return std::nullopt;
-  std::vector<Chain> chains = ReadDoax2(*suit.cat);
+  std::vector<Chain> chains = ReadDoax2(*suit.cat, keep);
   if (chains.empty()) return std::nullopt;
   const std::optional<std::set<int64_t>> sel = ParseOnly(only);
   if (sel) std::erase_if(chains, [&](const Chain& ch) { return !sel->count(ch.obj); });
@@ -1063,9 +1140,10 @@ std::optional<Plan> Prep(const c::Model& suit, std::vector<std::optional<c::Obje
 
 std::optional<SheetPlan> PrepSheets(const c::Model& suit, std::vector<std::optional<c::Object>>& objects,
                                     const c::PyDict<int64_t, int64_t>& chan2id, const c::Model* body,
-                                    const c::Maps* maps, const c::PyDict<int64_t, Vec3>* bind4) {
+                                    const c::Maps* maps, const c::PyDict<int64_t, Vec3>* bind4,
+                                    const std::optional<std::set<int64_t>>& keep) {
   if (!suit.cat || U32(*suit.cat, 8) == 0) return std::nullopt;
-  std::vector<sheet::Kind2Sheet> sheets = ReadDoax2Sheets(*suit.cat);
+  std::vector<sheet::Kind2Sheet> sheets = ReadDoax2Sheets(*suit.cat, keep);
   if (sheets.empty()) return std::nullopt;
   auto obj = [&](int64_t oid) -> c::Object& {
     if (oid < 0 || static_cast<size_t>(oid) >= objects.size() || !objects[oid])
@@ -1608,6 +1686,13 @@ std::vector<uint8_t> MergeHead(std::span<const uint8_t> head, std::span<const ui
   return h;
 }
 
+bool HasCollarSheet(const SheetPlan& plan) {
+  for (const SheetEntry& se : plan) {
+    if (se.s.ring != 0 && se.s.bone == 0) return true;
+  }
+  return false;
+}
+
 void CullCoveredSleeveSkin(std::vector<std::optional<c::Object>>& objects,
                            const c::PyDict<int64_t, int64_t>& chan2id, const c::Model& body, const c::Model& suit) {
   constexpr double kNeckKeepX = 0.085;
@@ -1626,8 +1711,13 @@ void CullCoveredSleeveSkin(std::vector<std::optional<c::Object>>& objects,
 
     // Verify the shoulder has suit sleeve geometry and find the sleeve cuff / upper-arm skin boundary.
     bool has_sh_suit = false;
-    for (const c::Part* p : sh_ob.ps)
-      if (p->model == &suit && !p->verts.empty()) has_sh_suit = true;
+    double sh_cuff_x = 0.0;
+    for (const c::Part* p : sh_ob.ps) {
+      if (p->model == &suit && !p->verts.empty()) {
+        has_sh_suit = true;
+        for (const c::Vert& v : p->verts) sh_cuff_x = std::max(sh_cuff_x, std::fabs(v.pos[0]));
+      }
+    }
     if (!has_sh_suit) continue;
 
     double arm_seam_x = 1e9, cuff_x = 0.0;
@@ -1638,6 +1728,7 @@ void CullCoveredSleeveSkin(std::vector<std::optional<c::Object>>& objects,
         for (const c::Vert& v : p->verts) cuff_x = std::max(cuff_x, std::fabs(v.pos[0]));
       }
     }
+    if (cuff_x <= 0.0) cuff_x = sh_cuff_x;
     if (arm_seam_x > 1e8 || cuff_x <= 0.0) continue;
     const double arm_keep_x = std::min(arm_seam_x, cuff_x) - kCuffOverlap;
     if (arm_keep_x <= kNeckKeepX) continue;

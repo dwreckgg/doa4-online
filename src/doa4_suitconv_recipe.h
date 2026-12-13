@@ -1,4 +1,4 @@
-// Suit converter (Plan 2): the recipe tables. What to convert (the 327 Wave 1+2 swimsuits, in picks order), from which archive
+// Suit converter (Plan 2): the recipe tables. What to convert (all 346 DOAX2 swimsuits, in picks order), from which archive
 // entries (DOAX2 disc, DOA4 game files), with which checksums, budgets and options. Data only: every number here is
 // copied from the per-suit and per-girl tables and the options, and from the cross-platform verified Level::kX044 outputs
 // (sizes and SHA-1s, plus bust strengths written as the shortest decimal that round-trips, Python's repr). No game bytes. Pure C++.
@@ -16,17 +16,17 @@
 
 namespace doa4::suitconv {
 
-// The importer's version word, written into the manifest ("converter proto-4w2"). A build marker, not converter output: an
+// The importer's version word, written into the manifest ("converter proto-4a"). A build marker, not converter output: an
 // installed manifest with another word gets the re-import line (suits_import::ReimportNote). proto-1e (Task 6c) marked the
 // Helena type-2 map fix of Task 6b; proto-2a (X040 Task 2) marks the 0.4.0 fixes level (Level::kX040); proto-2b (X040 Task
 // 10c) the 24 extra suits; proto-3a (X041 Task 2) the Stage 1 fixes level (Level::kX041); proto-3b (X042 Task 6) the Stage 2
 // fixes level (Level::kX042); proto-3c (X043) the seamless reflection/shadow copy pass (CopyMode::kSlimV2); proto-4w1
 // (Wave 1, Level::kX044) expands to 286 swimsuits with core-joint SelectCopy fallback; proto-4w2 (Wave 2, Level::kX044)
-// expands to 327 swimsuits with authored-cloth and chain-box extensions, so proto-4w1 and older imports get the re-import
-// prompt too.
+// expands to 327 swimsuits with authored-cloth and chain-box extensions; proto-4a (Wave 3, Level::kX044) completes all
+// 346 swimsuits with multi-copy tdpack sub-pack selection and standalone root chain accessories.
 // The oracles' manifests carry their own word (oracle_042's says "converter x042-oracle"), so the gated oracle comparisons
 // treat the converter line as their one exception. The online checksum (suits::ImportChecksum) never reads it.
-inline constexpr std::string_view kConverterWord = "proto-4w2";
+inline constexpr std::string_view kConverterWord = "proto-4a";
 
 // A cooperative cancel flag, shared by the caller and the converter's worker threads.
 class CancelToken {
@@ -108,14 +108,14 @@ struct SuitRecipe {
 };
 
 std::span<const GirlRecipe> Girls();         // 9, in the per-girl table's order
-std::span<const SuitRecipe> Suits();         // 327, picks order (58 existing + 228 Wave 1 + 41 Wave 2)
-std::span<const EntryRef> DiscEntries();     // 658: 18 bodies, then 320 deduplicated suit .tpr/.cat pairs
+std::span<const SuitRecipe> Suits();         // 346, picks order (58 existing + 228 Wave 1 + 41 Wave 2 + 19 Wave 3)
+std::span<const EntryRef> DiscEntries();     // 696: 18 bodies, then 339 deduplicated suit .tpr/.cat pairs
 std::span<const EntryRef> GameEntries();     // 21
 
 // The 0.4.0 / 0.4.2 fixes' extra entries, in tables of their own so DiscEntries()/GameEntries() keep their layout:
 std::span<const EntryRef> FixGameEntries();  // 8: 3 DOA4 heads (chrthree 104, 138, 152) + 5 Stage 2 sheet refs (chrtwo 94, 95, 125, 122, 123)
 std::span<const EntryRef> FixDiscEntries();  // 3: chr 22 vksAA.tpr, 72 vcrAA.tpr, 53 vleAA.cat (DOAX2 heads, Lei's hair)
-// What the import checks: DiscEntries() then FixDiscEntries() (661), GameEntries() then FixGameEntries() (29).
+// What the import checks: DiscEntries() then FixDiscEntries() (699), GameEntries() then FixGameEntries() (29).
 std::span<const EntryRef> CheckedDiscEntries();
 std::span<const EntryRef> CheckedGameEntries();
 
@@ -144,7 +144,7 @@ struct SuitFix {
   HeadFit head_fit;         // --head-fit (vks_cs_a kVks, vcr_cs_g kVcr)
   bool chain_rest_pull;     // --chain-rest-pull 0 0.10 -0.02 (vco_cs_i)
   bool hair_shapes;         // --port-hair-shapes vleAA.cat (Lei's 24)
-  bool slim;                // kX041: slim::AddCopies after T1 (all 327 suits)
+  bool slim;                // kX041: slim::AddCopies after T1 (all 346 suits)
   bool soft_hem;            // kX041: cloth_gen --soft-hem 0.05 (vks_on_o c0)
   bool skirt_k1;            // kX041: skirt::FitChunk + unstick_cloth (vks_on_o c0)
   bool bust_cover;          // kX041: bustcover::FollowTop (vks_on_o c0)
@@ -152,10 +152,14 @@ struct SuitFix {
   bool sarong_helena;       // kX042: Helena-style smooth sarong + pre-slim bikini tuck (vco_sk_c c0)
   bool retail_sheet_lei;         // kX042: Lei Fang rs5 retail kind-2 sheet + post-slim trim (vle_sk_h c0)
   bool retail_sheet_ayane;       // kX042: Ayane as1_v2 G1+K1+soft_hem+unstick + retail kind-2 sheet (vay_sk_d c0)
-  bool retarget_chest_colliders; // kX044: retarget original bone-0 MULTI_CLOTH colliders through maps.At(0) (vht_sp_g)
+  bool retarget_chest_colliders; // kX044: retarget original bone-0 MULTI_CLOTH colliders through maps.At(0) (vht_sp_g, vco_cs_j, vle_tk_d)
   bool port_sheets;              // kX044: port DOAX2 authored kind-2 cloth sheets from .cat +8 (sailor uniforms, vco_cs_j)
+  bool cull_sleeve_skin = false; // kX044: cull interior shoulder skin covered by sleeves (sailor uniforms, vhe_sh_a)
+  bool tuck_pelvis_back = false; // kX044: tuck covered back-hip pelvis skin/underwear radially inward behind cloth skirt (vhe_on_r)
+  bool fit_pelvis_back = false;  // kX044: fit bone-2 back pelvis colliders to converted back body/bikini + unstick (vle_tk_d)
+  bool prune_unused_textures = false; // kX044: drop unreferenced TX2D textures and remap mesh texture indices (vco_cs_j)
 };
-std::span<const SuitFix> SuitFixes();  // 327, Suits() order
+std::span<const SuitFix> SuitFixes();  // 346, Suits() order
 // The row whose (girl, design, colour) matches the suit; a triple not in the table (a synthetic suit or a design not
 // yet present for that girl) gets an all-off row (t1 = kA).
 const SuitFix& FixFor(const SuitRecipe& suit);

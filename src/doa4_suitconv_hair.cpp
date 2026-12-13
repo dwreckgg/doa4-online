@@ -356,4 +356,33 @@ std::vector<uint8_t> ExpandSailorBackSpares(std::span<const uint8_t> spare) {
   return out;
 }
 
+std::vector<uint8_t> ExpandFrontChestSpares(std::span<const uint8_t> spare) {
+  const be::Reader sp(spare);
+  const auto magic = sp.Slice(0, 11);
+  if (magic.size() != 11 || std::memcmp(magic.data(), "SPARE_CHUNK", 11) != 0) throw ConvertError("AssertionError");
+  std::vector<uint8_t> out = Bytes(spare);
+  const int64_t count = sp.U32(0x1C), table = sp.U32(0x20);
+  for (int64_t i = 0; i < count; ++i) {
+    const int64_t b = sp.U32(table + 4 * i);
+    const int64_t base = b + 0x90;
+    int64_t at = base;
+    for (int k = 0; k < 200; ++k) {
+      const int32_t t = I32(out, at), bone = I32(out, at + 4);
+      const uint32_t bound = U32(out, at + 0x14);
+      if (t == 4 && bone == 0 && !bound) {
+        const Vec3 cc = F3(out, at + 0x30);
+        const Vec3 hh = F3(out, at + 0x40);
+        if (std::fabs(cc[0]) < 1e-4 && cc[1] >= 0.20 && cc[1] <= 0.26 && cc[2] < -0.01 && hh[0] >= 0.13) {
+          Put3F(out, at + 0x30, {cc[0], cc[1], -0.008});
+          Put3F(out, at + 0x40, {hh[0], std::max(hh[1], 0.072), std::max(hh[2], 0.106)});
+        }
+      }
+      const int64_t nxt = U32(out, at + 8);
+      if (!nxt) break;
+      at = base + nxt;
+    }
+  }
+  return out;
+}
+
 }  // namespace doa4::suitconv::hair

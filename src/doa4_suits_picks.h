@@ -399,6 +399,29 @@ inline constexpr Row kRows[] = {
     {1, kAppend, 2220, 2221, kNoPart, kNoPart, "vtn_on_s", 4},
     {1, kAppend, 2222, 2223, kNoPart, kNoPart, "vtn_sk_j", 0},
     {1, kAppend, 2224, 2225, kNoPart, kNoPart, "vtn_sk_j", 1},
+    // Wave 3 suits (rows 327-345, files 2226-2263): final 19 variants across 6 designs (346 swimsuits total).
+    // Kasumi
+    {5, kAppend, 2226, 2227, 509, 510, "vks_hn_d", 0},
+    {5, kAppend, 2228, 2229, 509, 510, "vks_hn_d", 1},
+    {5, kAppend, 2230, 2231, 509, 510, "vks_hn_d", 2},
+    // Hitomi
+    {21, kAppend, 2232, 2233, 559, 560, "vht_hn_e", 0},
+    {21, kAppend, 2234, 2235, 559, 560, "vht_hn_e", 1},
+    {21, kAppend, 2236, 2237, 559, 560, "vht_hn_e", 2},
+    {21, kAppend, 2238, 2239, 559, 560, "vht_sk_b", 0},
+    {21, kAppend, 2240, 2241, 559, 560, "vht_sk_b", 1},
+    {21, kAppend, 2242, 2243, 559, 560, "vht_sk_b", 2},
+    {21, kAppend, 2244, 2245, 559, 560, "vht_sk_g", 0},
+    {21, kAppend, 2246, 2247, 559, 560, "vht_sk_g", 1},
+    {21, kAppend, 2248, 2249, 559, 560, "vht_sk_g", 2},
+    {21, kAppend, 2250, 2251, 559, 560, "vht_sk_g", 3},
+    // Leifang
+    {12, kAppend, 2252, 2253, 517, 518, "vle_hn_f", 0},
+    {12, kAppend, 2254, 2255, 517, 518, "vle_hn_f", 1},
+    {12, kAppend, 2256, 2257, 517, 518, "vle_hn_f", 2},
+    {12, kAppend, 2258, 2259, 517, 518, "vle_on_f", 0},
+    {12, kAppend, 2260, 2261, 517, 518, "vle_on_f", 1},
+    {12, kAppend, 2262, 2263, 517, 518, "vle_on_f", 2},
 };
 
 inline bool MatchesFileName(std::string_view name, std::string_view design, int colour, const char* file_tag,

@@ -67,4 +67,8 @@ std::vector<uint8_t> RebuildSpares(std::span<const uint8_t> spare, std::span<con
 // kas01's 5th lower-back bone-0 ellipsoid + enlarged upper-back collar ellipsoid and culling sphere).
 std::vector<uint8_t> ExpandSailorBackSpares(std::span<const uint8_t> spare);
 
+// Expand the centered upper-chest bone-0 ellipsoid in rebuilt Lei Fang SPARE_CHUNK forward in +Z so front hair strands
+// clear a high tank-top neckline trim (vle_tk_d) without clipping or flickering in character select.
+std::vector<uint8_t> ExpandFrontChestSpares(std::span<const uint8_t> spare);
+
 }  // namespace doa4::suitconv::hair

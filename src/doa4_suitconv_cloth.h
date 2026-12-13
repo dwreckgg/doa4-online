@@ -82,6 +82,11 @@ void BandMotion(const Spec& spec, std::vector<std::optional<core::Object>>& obje
 // sink_hamstrings(objects, suit, report, amount)
 void SinkHamstrings(std::vector<std::optional<core::Object>>& objects, const core::Model& suit, double amount);
 
+// Tuck covered back-hip pelvis skin and non-cloth underlayer meshes (e.g., underwear under a qipao skirt) radially
+// inward behind the side slit so they cannot peek through the outer cloth skirt under motion.
+void TuckPelvisBack(std::vector<std::optional<core::Object>>& objects, int64_t pelvis_oid, const core::Model& suit,
+                    const std::vector<Spec>& cloth_specs);
+
 // One entry of build_cloth's pins_out: (offset of the FIX_GRID rest point in the chunk, the retargeted point).
 struct Pin {
   int64_t at = 0;
@@ -100,9 +105,12 @@ std::vector<uint8_t> BuildCloth(const core::Model& suit, const Spec& spec, const
 
 // fit_cloth_chunk(chunk, bones, bind_own, legs, hips, report, unstick, fit, back). bones: bone n (0..14) -> its bind
 // position, in ascending n; legs: bone 6 and 12 -> the limb's vertices; hips: the pelvis object's vertices.
+// When fit_pelvis_back is true, extends bone-2 back pelvis repulsor and bounding ellipsoids in -Z to clear the
+// converted back hip/bikini geometry before UnstickNodes runs.
 std::vector<uint8_t> FitClothChunk(const std::vector<uint8_t>& chunk, const core::PyDict<int64_t, core::Vec3>& bones,
                                    const core::Vec3& bind_own, const std::map<int64_t, std::vector<core::Vec3>>& legs,
-                                   const std::vector<core::Vec3>& hips, bool unstick, bool fit, double back);
+                                   const std::vector<core::Vec3>& hips, bool unstick, bool fit, double back,
+                                   bool fit_pelvis_back = false);
 
 // pin_rows(pins, objects, chest, bind4, report, suit): one row per pin (rel = the pin's offset in the chunk).
 std::vector<bust::PinRow> PinRows(const std::vector<Pin>& pins, const std::vector<std::optional<core::Object>>& objects,

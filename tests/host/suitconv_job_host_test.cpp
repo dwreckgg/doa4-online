@@ -176,7 +176,7 @@ static void WriteText(const fs::path& p, const std::string& text) {
 // The fake world
 // ---------------------------------------------------------------------------------------------------------------
 
-constexpr int kSuits = 327;
+constexpr int kSuits = 346;
 constexpr int kTotalWrites = 2 * kSuits + 2;  // marker (1) + 2 files per suit + manifest (1)
 static const char* kMarker = ".doa4-suitconv";
 
@@ -565,10 +565,9 @@ static void TestBytesNeeded() {
   uint64_t refs = 0;
   for (const SuitRecipe& s : Suits()) refs += s.out_tpr_size + s.out_cat_size;
   const std::string manifest = ReferenceManifestText(Suits());
-  // Wave 2 (327 suits, proto-4w2): the reference manifest is 55,844 bytes and the space an import needs is
-  // 3,444,742,452 bytes (the 654 reference sizes = 3,377,577,744, that manifest once, and 64 MiB).
-  CKF(manifest.size() == 55844, "manifest %zu", manifest.size());
-  CKF(BytesNeeded() == 3449630964ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
+  // Wave 3 (all 346 suits, proto-4a): check BytesNeeded equals refs + manifest + 64 MiB and matches pinned manifest size.
+  CKF(manifest.size() == 59092, "manifest %zu", manifest.size());
+  CKF(BytesNeeded() == 3632063636ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
   CK(BytesNeeded() == refs + manifest.size() + (uint64_t(64) << 20));
   CK(BytesNeeded() != refs + 2 * manifest.size() + (uint64_t(64) << 20));
   // The table overload follows the table it is given (a fake table has other sizes, hence another manifest length).
@@ -585,20 +584,20 @@ static void TestBytesNeeded() {
 static void TestDefaultsAreProduction() {
   Group("defaults_are_production");
   {
-    // X044 / Wave 2: the import checks the 658 deduplicated recipe disc entries plus the 3 fix disc entries (661)
-    // and 21 game entries plus 8 fix game entries (29), and converts at kX044 (proto-4w2, 327 suits).
+    // X044 / Wave 3: the import checks the 696 deduplicated recipe disc entries plus the 3 fix disc entries (699)
+    // and 21 game entries plus 8 fix game entries (29), and converts at kX044 (proto-4a, 346 suits).
     const Hooks d;
-    CKF(d.disc.size() == 661 && d.game.size() == 29, "default tables %zu / %zu", d.disc.size(), d.game.size());
+    CKF(d.disc.size() == 699 && d.game.size() == 29, "default tables %zu / %zu", d.disc.size(), d.game.size());
     CK(d.disc.data() == CheckedDiscEntries().data() && d.game.data() == CheckedGameEntries().data());
     auto same = [](const EntryRef& a, const EntryRef& b) {
       return a.arc == b.arc && a.index == b.index && a.size == b.size && std::string(a.sha1) == b.sha1;
     };
-    bool fix_tail = d.disc.size() == 661 && d.game.size() == 29 && FixDiscEntries().size() == 3 && FixGameEntries().size() == 8;
-    for (size_t i = 0; fix_tail && i < 3; ++i) fix_tail = same(d.disc[658 + i], FixDiscEntries()[i]);
+    bool fix_tail = d.disc.size() == 699 && d.game.size() == 29 && FixDiscEntries().size() == 3 && FixGameEntries().size() == 8;
+    for (size_t i = 0; fix_tail && i < 3; ++i) fix_tail = same(d.disc[696 + i], FixDiscEntries()[i]);
     for (size_t i = 0; fix_tail && i < 8; ++i) fix_tail = same(d.game[21 + i], FixGameEntries()[i]);
     CK(fix_tail);
-    bool head = d.disc.size() >= 658 && d.game.size() >= 21;
-    for (size_t i = 0; head && i < 658; ++i) head = same(d.disc[i], DiscEntries()[i]);
+    bool head = d.disc.size() >= 696 && d.game.size() >= 21;
+    for (size_t i = 0; head && i < 696; ++i) head = same(d.disc[i], DiscEntries()[i]);
     for (size_t i = 0; head && i < 21; ++i) head = same(d.game[i], GameEntries()[i]);
     CK(head);
     CK(kImportLevel == Level::kX044);
@@ -611,7 +610,7 @@ static void TestDefaultsAreProduction() {
   const ImportResult r = job->result();
   CKF(Is(r, Outcome::kWrongDisc), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
   CK(!r.detail.empty());
-  CKF(r.bytes_needed == 3449630964ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
+  CKF(r.bytes_needed == 3632063636ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
   CK(r.bytes_free > 0);  // the production free_bytes ran
   CK_SAME(before, SnapTree(w.root), "the root after a refused default import");
   // 2. The fake tables with the production read and convert hooks: the real ReadSuitInputs cannot read the real entries out of
@@ -923,7 +922,7 @@ static void TestOverBudgetSkipped() {
       expect_skip.insert(i);
     }
   }
-  CKF(expect_skip_vec.size() == 75, "expected %zu over-budget suits", expect_skip_vec.size());
+  CKF(expect_skip_vec.size() == 78, "expected %zu over-budget suits", expect_skip_vec.size());
   for (GirlRecipe& g : w.girls) {
     if (std::string(g.girl) == "vks") g.budget_tpr = 2074;
     if (std::string(g.girl) == "vay") g.budget_cat = 555;
