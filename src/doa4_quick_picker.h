@@ -86,14 +86,14 @@ rpo::gate::FixedPick RollRandomPick(const rpo::gate::RetailSelect& s, const rpo:
 doa2u_select::SelectStep HandleCostumeInput(State& s, int character, int costume, const doa2u_select::Dims* dims,
                                             uint32_t pressed, const std::function<bool()>& direction_step,
                                             const std::function<void()>& original,
-                                            const std::function<void()>& opened);
+                                            const std::function<void()>& opened, uint32_t taken_rows = 0);
 
 // Open DOA2U second-list input decision (delegates to doa2u_select::OnOpenList). Marks `s.from_open_list` on commit
 // and clears it on close/drop.
 doa2u_select::ListStep HandleOpenListInput(State& s, int step, uint32_t pressed, const doa2u_select::Dims* dims,
                                            const std::function<void(uint32_t)>& sound,
                                            const std::function<void()>& preview,
-                                           const std::function<void(int)>& commit);
+                                           const std::function<void(int)>& commit, uint32_t taken_rows = 0);
 
 // Commit variant resolution for sub_82539DF0: always clears `s.doa2u.open` and `s.from_open_list`.
 // - If `from_open_list`: returns `game_variant` unchanged (already folded r * U + u).

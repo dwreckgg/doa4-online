@@ -3539,7 +3539,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
           REXLOG_INFO("[doa4][SUITS] {}: charId {:#x} costume #{} = model {} ({} colour{})", a.label, a.character,
                       a.costume, a.model, a.variants, a.variants == 1 ? "" : "s");
           if (suit_keys.count(a.key) && a.variants > 1) {
-            dims_by_char[int(a.character)].push_back({int(a.model), doa4::doa2u_select::Dims{1, int(a.variants)}});
+            dims_by_char[int(a.character)].push_back({int(a.model), doa4::doa2u_select::Dims{1, int(a.variants), true}});
             policies_by_char[int(a.character)].push_back(
                 {int(a.model), doa4::random_costume_slot::PartsPolicy{doa4::random_costume_slot::PartsKind::kHairstyle,
                                                                      uint8_t(a.variants), 1, 0}});

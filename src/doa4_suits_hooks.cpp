@@ -760,7 +760,18 @@ void doa4::suits::InstallRpoRemoteDimsProvider(const doa4::GuestBytes& guest) {
           if (peer_cat) {
             const cat::CatalogEntry* entry = cat::FindByCostume(*peer_cat, uint8_t(character), uint8_t(costume));
             if (entry && (entry->underwear > 1 || entry->rows > 1)) {
-              return {true, sel::Dims{int(entry->underwear), int(entry->rows)}};
+              bool mirror = false;
+              if (entry->rows > 1) {
+                if (const auto local_idx = doa4::rpo::live::LocalCatalogIndex()) {
+                  const auto& m = local_idx->by_identity[size_t(character)];
+                  if (const auto it = m.find(entry->identity); it != m.end()) {
+                    if (const sel::Dims* ld = sel::DimsOf(character, int(it->second.first_model))) {
+                      mirror = ld->mirror_variants;
+                    }
+                  }
+                }
+              }
+              return {true, sel::Dims{int(entry->underwear), int(entry->rows), mirror}};
             }
           }
         }
@@ -1225,12 +1236,66 @@ REX_HOOK_RAW(sub_82539538) {
   }
 }
 
+// Returns a bitmask of variant rows of (character, costume) currently committed by any player/slot across both teams
+// for a mirror-variant DOAX2 swimsuit (bit r = row r taken, 0 <= r < rows). Uncommitted slots hold 0xFF and RANDOM
+// holds 0xFE, so matching costume (< 254) matches only actively locked-in fighters across VS, Sparring, Tag, Team
+// Battle, and Online shared select; backing out with B clears kCommittedCostumes to 0xFF immediately.
+extern "C" uint32_t doa4_taken_mirror_rows(const uint8_t* base, uint32_t select_struct, int character, int costume,
+                                           int underwear, int rows) {
+  namespace sel = doa4::doa2u_select;
+  if (sel::PlayerIndex(select_struct) < 0 || character < 0 || character >= int(doa4::costumes::kCharCount) ||
+      costume < 0 || costume >= 254 || rows <= 1) {
+    return 0u;
+  }
+  const int u = underwear > 1 ? underwear : 1;
+  uint32_t mask = 0u;
+  for (uint32_t off = 0u; off < 30u; ++off) {
+    if (base[kCommittedCharacters + off] == uint8_t(character) &&
+        base[kCommittedCostumes + off] == uint8_t(costume)) {
+      const int var = int(base[kCommittedVariants + off]);
+      const int row = var / u;
+      if (row >= 0 && row < rows && row < 32) mask |= (1u << uint32_t(row));
+    }
+  }
+  return mask;
+}
+
+uint32_t QuickPickerTakenMirrorRows(const uint8_t* base, uint32_t character, uint32_t costume,
+                                    const doa4::doa2u_select::Dims* dims) {
+  if (!dims || !dims->mirror_variants || dims->rows <= 1 || character >= doa4::costumes::kCharCount ||
+      costume >= 254u) {
+    return 0u;
+  }
+  const uint32_t opp_slot = base[kRoomBase + kRoomSwapOffset] != 0u ? 1u : 0u;
+  const uint8_t opp_char = base[kRoomBase + kRoomActiveFightersOffset + 2u * opp_slot];
+  const uint8_t opp_model = base[kRoomBase + kRoomActiveFightersOffset + 2u * opp_slot + 1u];
+  if (opp_char != uint8_t(character) || opp_model == 0xFFu) return 0u;
+  const doa4::GuestBytes guest{[base](uint32_t a) { return base[a]; }, {}};
+  const doa4::costume_lists::Tables t = doa4::costume_lists::Read(guest, character);
+  if (costume >= t.maximum || t.list == 0u || t.variants == 0u) return 0u;
+  uint32_t idx = 0u;
+  for (uint32_t c = 0u; c < costume; ++c) idx += guest.Read(t.variants + c);
+  const uint32_t vcount = guest.Read(t.variants + costume);
+  const int u = dims->underwear > 1 ? dims->underwear : 1;
+  uint32_t mask = 0u;
+  for (uint32_t v = 0u; v < vcount && idx + v < t.length; ++v) {
+    if (guest.Read(t.list + idx + v) == opp_model) {
+      const int row = int(v) / u;
+      if (row >= 0 && row < dims->rows && row < 32) mask |= (1u << uint32_t(row));
+    }
+  }
+  return mask;
+}
+
 // In-room quick picker duplicate check (sub_8253A6C0, recomp.20.cpp:9556): while browsing costumes in state 3,
-// never treat the appended RANDOM cursor as a duplicate of the opponent's active costume (even if the opponent's
-// resolved costume index numerically equals list_count - 1).
+// 1) never treat the appended RANDOM cursor as a duplicate of the opponent's active costume (even if the opponent's
+//    resolved costume index numerically equals list_count - 1);
+// 2) for DOAX2 swimsuits with multiple colour variants (mirror_variants), allow selecting the same costume slot as
+//    long as at least one colour variant remains untaken by the opponent.
 REX_HOOK_RAW(sub_8253A6C0) {
   namespace qp = doa4::quick_picker;
   namespace rcs = doa4::random_costume_slot;
+  namespace sel = doa4::doa2u_select;
   if (FixedIf(gate::InRoom())) {
     const uint32_t picker = ctx.r3.u32;
     const uint32_t cos_ptr = ctx.r5.u32;
@@ -1240,6 +1305,16 @@ REX_HOOK_RAW(sub_8253A6C0) {
       if (rcs::IsRandomCursor(cand, list_count)) {
         ctx.r3.u64 = 0;
         return;
+      }
+      const uint32_t ch = Be32Bytes(base, picker + qp::kCharOffset);
+      if (ch < doa4::costumes::kCharCount) {
+        const doa4::GuestBytes guest{[base](uint32_t a) { return base[a]; }, {}};
+        const sel::Dims* dims = sel::DimsAt(guest, int(ch), int(cand));
+        if (dims && dims->mirror_variants && dims->rows > 1) {
+          const uint32_t taken = QuickPickerTakenMirrorRows(base, ch, cand, dims);
+          ctx.r3.u64 = sel::AllRowsTaken(dims->rows, taken) ? 1u : 0u;
+          return;
+        }
       }
     }
   }
@@ -1289,11 +1364,12 @@ REX_HOOK_RAW(sub_825399A8) {
     rex::memory::store_and_swap<uint32_t>(base + pad_rec + qp::kPadDirRepeatOffset, dir_repeat);
   };
 
+  const uint32_t cursor_taken = QuickPickerTakenMirrorRows(base, character, costume, cursor_dims);
   const sel::SelectStep step = qp::HandleCostumeInput(
       g_qp_state, int(character), int(costume), cursor_dims, pressed,
       [&] { return qp::CostumeDirectionStep(held, dir_repeat) != 0; },
       [&] { __imp__sub_825399A8(ctx, base); },
-      [&] { PlayQuickPickerSound(ctx, base, sel::kConfirmSound); });
+      [&] { PlayQuickPickerSound(ctx, base, sel::kConfirmSound); }, cursor_taken);
 
   if (step == sel::SelectStep::kOpened) {
     run_draw_only();
@@ -1303,6 +1379,8 @@ REX_HOOK_RAW(sub_825399A8) {
     const sel::Dims* open_dims =
         character < doa4::rpo::catalog::kCharCount ? sel::DimsAt(guest, int(character), g_qp_state.doa2u.costume)
                                                    : nullptr;
+    const uint32_t open_taken =
+        QuickPickerTakenMirrorRows(base, character, uint32_t(g_qp_state.doa2u.costume), open_dims);
     const int list_step = qp::ListDirectionStep(held, dir_repeat);
     qp::HandleOpenListInput(
         g_qp_state, list_step, pressed, open_dims,
@@ -1312,7 +1390,8 @@ REX_HOOK_RAW(sub_825399A8) {
           rex::memory::store_and_swap<uint32_t>(base + picker + qp::kVariantOffset, uint32_t(folded_variant));
           rex::memory::store_and_swap<uint32_t>(base + picker + qp::kPrevCostumeOffset, costume);
           rex::memory::store_and_swap<uint32_t>(base + picker + qp::kStateOffset, 4u);
-        });
+        },
+        open_taken);
     run_draw_only();
     return;
   }
@@ -1766,23 +1845,44 @@ REX_HOOK_RAW(sub_82522F88) {
 }
 
 // Costume duplicate check during character select (sub_825267D0, recomp.19.cpp:38864, called by sub_825265E0):
-// 1) A candidate on the RANDOM row is never a duplicate (allows mirror-match RANDOM vs RANDOM, and prevents infinite
+// 1) For DOAX2 swimsuits with multiple colour variants (dims->mirror_variants && rows > 1), allow opposing teams to
+//    select the same COS. slot as long as at least one colour variant remains untaken; return 1 only when all R
+//    colour variants are already committed by the opposing team. Retail costumes and DOA2U outfits stay unchanged.
+// 2) A candidate on the RANDOM row is never a duplicate (allows mirror-match RANDOM vs RANDOM, and prevents infinite
 //    skipping on a 1-costume character when the opponent already picked COS. 1).
-// 2) An opposing player hovering or confirmed on RANDOM holds (other_list_count - 1) in other_s[112 + other_ch], which
+// 3) An opposing player hovering or confirmed on RANDOM holds (other_list_count - 1) in other_s[112 + other_ch], which
 //    in mixed-catalog DOA ONLINE shared select can numerically equal a peer's real costume index: mask opposing RANDOM
 //    cursors to 0xFF across __imp__sub_825267D0 and restore unconditionally afterward.
 REX_HOOK_RAW(sub_825267D0) {
   namespace rcs = doa4::random_costume_slot;
   namespace sel = doa4::doa2u_select;
-  if (!RandomCostumeSlotEnabled()) {
-    __imp__sub_825267D0(ctx, base);
-    return;
-  }
   const uint32_t s = ctx.r3.u32;
   const uint32_t cand = ctx.r4.u32 & 0xFFu;
-  const uint8_t ch = base[s + sel::kCharacterOffset];
-  if (ch < doa4::costumes::kCharCount && rcs::IsRandomCursor(cand, SelectStructListCount(base, s, ch))) {
+  const int player = sel::PlayerIndex(s);
+  uint8_t ch = base[s + sel::kCharacterOffset];
+  const uint32_t grid = Be32Bytes(base, s + 68u);
+  const uint8_t cell = base[s + 28u];
+  if (grid != 0u && cell < 24u && Be32Bytes(base, grid + uint32_t(cell) * 40u + 36u) == 3u) {
+    ch = base[grid + uint32_t(cell) * 40u];
+  }
+  const bool random_on = RandomCostumeSlotEnabled();
+  const bool cand_is_random =
+      random_on && ch < doa4::costumes::kCharCount && rcs::IsRandomCursor(cand, SelectStructListCount(base, s, ch));
+  if (cand_is_random) {
     ctx.r3.u64 = 0;
+    return;
+  }
+  if (player >= 0 && ch < doa4::costumes::kCharCount && sel::AnyOutfitsOrRemote()) {
+    const doa4::GuestBytes guest{[base](uint32_t a) { return base[a]; }, {}};
+    const std::optional<sel::Dims> dims = sel::DimsForPlayer(guest, player, int(ch), int(cand));
+    if (dims && dims->mirror_variants && dims->rows > 1) {
+      const uint32_t taken = doa4_taken_mirror_rows(base, s, int(ch), int(cand), dims->underwear, dims->rows);
+      ctx.r3.u64 = sel::AllRowsTaken(dims->rows, taken) ? 1u : 0u;
+      return;
+    }
+  }
+  if (!random_on) {
+    __imp__sub_825267D0(ctx, base);
     return;
   }
   struct SavedCursor {

@@ -60,6 +60,9 @@
 #include "doa4_suits_labels.h"
 #include "generated/default/dead_or_alive_4_funcs.h"
 
+extern "C" uint32_t doa4_taken_mirror_rows(const uint8_t* base, uint32_t select_struct, int character, int costume,
+                                           int underwear, int rows);
+
 namespace {
 namespace sw = doa4::select_window;
 namespace sel = doa4::doa2u_select;
@@ -79,10 +82,12 @@ struct Window {
   bool random_slot = false;
   bool list = false;       // the rows are the DOA2U second list's
   uint32_t highlight = 0;  // with `list`: the row drawn at alpha 255 / scale 1.0
+  uint32_t taken_rows = 0; // with `list`: bit r set when row r is taken by opposing team (mirror_variants)
 };
 
 // The rows of the open DOA2U list of select struct `select` (R > 1), or 0 when none is open.
-uint32_t OpenListRows(uint8_t* base, uint32_t select, uint32_t& cursor) {
+uint32_t OpenListRows(uint8_t* base, uint32_t select, uint32_t& cursor, uint32_t& taken_rows) {
+  taken_rows = 0;
   const int index = sel::PlayerIndex(select);
   if (index < 0) return 0;
   const sel::Player& p = sel::LivePlayers()[size_t(index)];
@@ -91,6 +96,9 @@ uint32_t OpenListRows(uint8_t* base, uint32_t select, uint32_t& cursor) {
   const doa4::GuestBytes guest{[base](uint32_t address) { return base[address]; }, {}};
   const std::optional<sel::Dims> dims = sel::DimsForPlayer(guest, index, int(character), p.costume);
   if (!dims || dims->rows <= 1) return 0;
+  if (dims->mirror_variants) {
+    taken_rows = doa4_taken_mirror_rows(base, select, int(character), p.costume, dims->underwear, dims->rows);
+  }
   cursor = uint32_t(p.cursor);
   return uint32_t(dims->rows);
 }
@@ -116,7 +124,8 @@ uint32_t Begin(PPCContext& __restrict ctx, uint8_t* base, Window& window) {
   const uint32_t count = ctx.r25.u32;
   const bool known = player < g_previous.size();
   uint32_t list_cursor = 0;
-  const uint32_t rows = OpenListRows(base, select, list_cursor);
+  uint32_t taken_rows = 0;
+  const uint32_t rows = OpenListRows(base, select, list_cursor, taken_rows);
   const bool open = rows > 0;
   // Only the previous_first of the rows drawn is read and stored (ListWindow keeps the other one as it was).
   const uint32_t previous = (known && !open) ? g_previous[player].load(std::memory_order_relaxed) : 0;
@@ -128,6 +137,7 @@ uint32_t Begin(PPCContext& __restrict ctx, uint8_t* base, Window& window) {
   window.random_slot = doa4::suits::SelectWindowRandomSlot();
   window.list = view.row_is_list;
   window.highlight = view.highlight;
+  window.taken_rows = open ? taken_rows : 0u;
   if (known && open) g_list_previous[player].store(view.list_previous, std::memory_order_relaxed);
   if (known && !open) g_previous[player].store(view.costume_previous, std::memory_order_relaxed);
   return window.first;
@@ -259,11 +269,12 @@ void DrawRow(PPCContext& __restrict ctx, uint8_t* base, const Window& window) {
   const uint32_t costume = ctx.r31.u32;
   const uint32_t draw = ctx.r3.u32;
   if (window.list) {  // the list's highlight in place of the copy's (struct +44) one
-    const bool on = costume == window.highlight;
+    const bool taken = costume < 32u && (window.taken_rows & (1u << costume)) != 0u;
+    const bool on = !taken && costume == window.highlight;
     const float scale = LoadFloat(base, on ? kScaleOn : kScaleOff);
     StoreFloat(base, draw + 24, scale);
     StoreFloat(base, draw + 28, scale);
-    rex::memory::store<uint8_t>(base + draw + 32, on ? 255 : 127);
+    rex::memory::store<uint8_t>(base + draw + 32, on ? 255 : (taken ? 48 : 127));
   }
   if (sw::IsRandomRow(window.random_slot, window.list, costume, window.count)) {
     const float x = LoadFloat(base, kPosition + 0), y = LoadFloat(base, kPosition + 4);

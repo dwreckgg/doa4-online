@@ -56,6 +56,8 @@ extern "C" bool doa4_random_costume_prepare_commit(PPCContext& ctx, uint8_t* bas
                                                    bool* out_is_mode3);
 extern "C" void doa4_random_costume_finish_commit(uint8_t* base, uint32_t select_struct, int character, uint8_t team,
                                                   uint8_t idx, uint8_t button, uint8_t list_count, bool is_mode3);
+extern "C" uint32_t doa4_taken_mirror_rows(const uint8_t* base, uint32_t select_struct, int character, int costume,
+                                           int underwear, int rows);
 
 namespace swap_lock = doa4::doa2u_swap_lock;
 
@@ -309,6 +311,10 @@ REX_HOOK_RAW(sub_82525200) {
     if (frame.dims != nullptr && frame.dims->rows > 1) {
       const uint32_t pad = base[SelectBe32(base, s + sel::kPadPointerOffset)];
       frame.pressed = SelectBe32(base, sel::kPadRecords + sel::kPadStride * pad + sel::kPressedOffset);
+      if (frame.dims->mirror_variants) {
+        frame.taken_rows = doa4_taken_mirror_rows(base, s, cursor.character, frame.costume, frame.dims->underwear,
+                                                  frame.dims->rows);
+      }
     }
   }
   const uint64_t r3 = ctx.r3.u64, r4 = ctx.r4.u64, r5 = ctx.r5.u64;
@@ -359,6 +365,10 @@ REX_HOOK_RAW(sub_82525200) {
   ctx.r4.u64 = r4;
   ctx.r5.u64 = r5;
   ctx.lr = saved_lr;
+  const uint32_t opened_taken =
+      (opened_dims && opened_dims->mirror_variants && opened_dims->rows > 1 && character < doa4::costumes::kCharCount)
+          ? doa4_taken_mirror_rows(base, s, int(character), opened_costume, opened_dims->underwear, opened_dims->rows)
+          : 0u;
   sel::OnOpenList(
       sel::LivePlayers()[size_t(frame.player)], step, pressed, opened_dims ? &*opened_dims : nullptr,
       [&](uint32_t id) {  // sub_82543010(id, gain 1.0), as the original's sounds
@@ -382,7 +392,8 @@ REX_HOOK_RAW(sub_82525200) {
         ctx.r5.u64 = uint64_t(int64_t(variant));
         sub_82525848(ctx, base);
         ctx.lr = saved_lr;
-      });
+      },
+      opened_taken);
 }
 
 // sub_825249A0(r4 = select struct): the select screen's start (Task 8, ruling Q8.3): that player's list state is reset.
@@ -460,11 +471,16 @@ REX_HOOK_RAW(sub_82525848) {
 // C linkage: doa4_suits_hooks.cpp declares it inside its extern "C" block.
 extern "C" void doa4_doa2u_preview_lookup_args(PPCContext& ctx, uint8_t* base) {
   if (!sel::AnyOutfitsOrRemote() || uint32_t(ctx.lr) != sel::kPreviewLookup) return;
-  const int player = sel::PlayerIndex(ctx.r30.u32);
+  const uint32_t s = ctx.r30.u32;
+  const int player = sel::PlayerIndex(s);
   if (player < 0) return;
   const int character = int(ctx.r3.u32 & 0xFF), costume = int(ctx.r4.u32 & 0xFF);
   const std::optional<sel::Dims> dims = sel::DimsForPlayer(SelectGuest(base), player, character, costume);
+  const uint32_t taken =
+      (dims && dims->mirror_variants && dims->rows > 1)
+          ? doa4_taken_mirror_rows(base, s, character, costume, dims->underwear, dims->rows)
+          : 0u;
   const std::optional<int> variant = sel::PreviewSubstitute(uint32_t(ctx.lr), &sel::LivePlayers()[size_t(player)],
-                                                            character, costume, dims ? &*dims : nullptr);
+                                                            character, costume, dims ? &*dims : nullptr, taken);
   if (variant) ctx.r5.u64 = uint64_t(*variant);
 }
