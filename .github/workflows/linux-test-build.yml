@@ -1,0 +1,144 @@
+name: Linux Vulkan perf test build
+# Builds a runnable Linux x86-64 tarball (DOA4-test-v0.4.33-Linux-x64.tar.gz) from the
+# linux-vulkan-perf branch using the same Ubuntu 22.04 + Clang 23 + libc++ recipe as
+# netplay-release.yml, verifies the runtime ABI floor (GLIBC <= 2.35), runs GPU host/unit
+# tests, and uploads the tarball as a workflow artifact for issue #62 testing.
+on:
+  push:
+    branches: [linux-vulkan-perf]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: linux-test-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build-linux-test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: doa4-recomp, persist-credentials: false }
+      - name: SDK at the pinned commit
+        run: |
+          repo=$(sed -n 's/^repo=//p' doa4-recomp/netplay_sdk.txt | tr -d '[:space:]')
+          commit=$(sed -n 's/^commit=//p' doa4-recomp/netplay_sdk.txt | tr -d '[:space:]')
+          if [ -z "$repo" ] || [ -z "$commit" ]; then echo "netplay_sdk.txt: repo or commit is empty"; exit 1; fi
+          echo "SDK $repo at $commit"
+          git clone --filter=blob:none "$repo" rexglue-sdk
+          git -C rexglue-sdk checkout "$commit"
+          git -C rexglue-sdk submodule update --init --recursive
+      - name: Clang 23, CMake, Ninja and Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget gnupg lsb-release ca-certificates software-properties-common
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh 23
+          sudo apt-get install -y clang-23 lld-23 libc++-23-dev libc++abi-23-dev
+          wget -qO - https://apt.kitware.com/keys/kitware-archive-latest.asc 2>/dev/null | gpg --dearmor - | sudo tee /usr/share/keyrings/kitware-archive-keyring.gpg >/dev/null
+          echo 'deb [signed-by=/usr/share/keyrings/kitware-archive-keyring.gpg] https://apt.kitware.com/ubuntu/ jammy main' | sudo tee /etc/apt/sources.list.d/kitware.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build build-essential git curl unzip autoconf
+          sudo apt-get install -y pkg-config libx11-xcb-dev libwayland-dev libgtk-3-dev
+          sudo apt-get install -y libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libdecor-0-dev libdbus-1-dev libibus-1.0-dev libudev-dev \
+            libdrm-dev libgbm-dev libegl1-mesa-dev
+          sudo apt-get install -y libasound2-dev libpulse-dev libpipewire-0.3-dev
+          sudo apt-get install -y libvulkan-dev glslang-tools
+          clang-23 --version
+          cmake --version
+          ninja --version
+      - name: Configure and build (Linux)
+        working-directory: doa4-recomp
+        run: |
+          commit=$(sed -n 's/^commit=//p' netplay_sdk.txt | tr -d '[:space:]')
+          if [ -z "$commit" ]; then echo "netplay_sdk.txt: commit is empty"; exit 1; fi
+          cmake --preset linux-amd64-release \
+            -DCMAKE_C_COMPILER=clang-23 -DCMAKE_CXX_COMPILER=clang++-23 \
+            "-DCMAKE_C_FLAGS=-march=x86-64-v2" \
+            "-DCMAKE_CXX_FLAGS=-march=x86-64-v2 -stdlib=libc++" \
+            "-DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++ -lc++abi" \
+            "-DCMAKE_SHARED_LINKER_FLAGS=-stdlib=libc++ -lc++abi" \
+            -DREXSDK_DIR="$GITHUB_WORKSPACE/rexglue-sdk" -DREXGLUE_SKIP_CODEGEN=ON \
+            -DREXGLUE_ENABLE_TRACY=OFF \
+            -DDOA4_RELEASE_TAG=test-v0.4.33 \
+            -DDOA4_RELEASE_REPO=${{ github.repository }} \
+            -DDOA4_RELEASE_CHANNEL=test \
+            -DDOA4_RPO_RELEASE=ON \
+            -DDOA4_RELEASE_PORT_COMMIT="$GITHUB_SHA" \
+            -DDOA4_RELEASE_SDK_COMMIT="$commit"
+          cmake --build --preset linux-amd64-release --target \
+            rexbase rexppc rexkernel rexapp rexfilesystem rexapu rexhid rexui rexgpu rexxam rexxbdm \
+            rexgpu-xenos-null rexgpu-xenos-vulkan rexapu-sdl3 rexhid-sdl3 rexui-sdl3 -- -j 4
+          cmake --build --preset linux-amd64-release --target dead_or_alive_4 -- -j 2
+          build="out/build/linux-amd64-release"
+          for lib in libc++.so.1 libc++abi.so.1; do
+            src=$(clang++-23 -stdlib=libc++ -print-file-name="$lib")
+            if [ ! -f "$src" ]; then echo "missing $lib ($src)"; exit 1; fi
+            cp -L "$src" "$build/$lib"
+            chmod 755 "$build/$lib"
+          done
+      - name: Verify runtime libraries and ABI floor
+        working-directory: doa4-recomp
+        run: |
+          set -euo pipefail
+          build="out/build/linux-amd64-release"
+          bin="$build/dead_or_alive_4"
+          if [ ! -x "$bin" ]; then echo "missing $bin"; exit 1; fi
+          if [ ! -e "$build/librexapp.so" ]; then echo "missing $build/librexapp.so"; exit 1; fi
+          python3 - <<'PY'
+          import glob, os, re, subprocess, sys
+          build = "out/build/linux-amd64-release"
+          targets = [os.path.join(build, "dead_or_alive_4")]
+          for pat in ("librex*.so*", "libSDL3.so*", "libTracyClient.so*", "libc++.so*", "libc++abi.so*"):
+              for p in sorted(glob.glob(os.path.join(build, pat))):
+                  if os.path.isfile(p) and not os.path.islink(p):
+                      targets.append(p)
+          max_glibc = (2, 35)
+          max_glibcxx = (3, 4, 30)
+          bad = []
+          for t in targets:
+              ldd_out = subprocess.check_output(["ldd", t], text=True, errors="replace")
+              for line in ldd_out.splitlines():
+                  if "not found" in line:
+                      bad.append(f"{os.path.basename(t)}: ldd {line.strip()}")
+              out = subprocess.check_output(["readelf", "--version-info", t], text=True, errors="replace")
+              for m in re.finditer(r"\bGLIBC_(\d+)\.(\d+)(?:\.(\d+))?", out):
+                  v = (int(m.group(1)), int(m.group(2)))
+                  if v > max_glibc:
+                      bad.append(f"{os.path.basename(t)}: GLIBC_{m.group(1)}.{m.group(2)} > 2.35")
+              for m in re.finditer(r"\bGLIBCXX_(\d+)\.(\d+)\.(\d+)", out):
+                  v = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+                  if v > max_glibcxx:
+                      bad.append(f"{os.path.basename(t)}: GLIBCXX_{m.group(1)}.{m.group(2)}.{m.group(3)} > 3.4.30")
+          if bad:
+              print("Runtime library / ABI floor check failed:\n" + "\n".join(sorted(set(bad))))
+              sys.exit(1)
+          print(f"Runtime libraries & ABI floor OK ({len(targets)} binaries/libraries checked)")
+          PY
+      - name: Run SDK GPU host test (upload_segment)
+        working-directory: rexglue-sdk
+        run: |
+          clang++-23 -std=c++23 -O2 -stdlib=libc++ -I include -I src \
+            tests/host/upload_segment_host_test.cpp -o "$RUNNER_TEMP/upload_segment_host_test"
+          "$RUNNER_TEMP/upload_segment_host_test"
+      - name: Stage (Linux test tarball)
+        run: |
+          commit=$(sed -n 's/^commit=//p' doa4-recomp/netplay_sdk.txt | tr -d '[:space:]')
+          python3 -I doa4-recomp/tools/release_stage_linux.py \
+            --build doa4-recomp/out/build/linux-amd64-release \
+            --out staging-linux \
+            --tag test-v0.4.33 \
+            --port-commit "$GITHUB_SHA" \
+            --sdk-commit "$commit"
+          ls -la staging-linux
+      - name: Upload Linux test build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DOA4-linux-vulkan-perf-test-Linux-x64
+          path: staging-linux
+          retention-days: 30

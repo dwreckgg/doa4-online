@@ -1,2 +1,2 @@
 repo=https://github.com/Dwreckgg/rexglue-sdk
-commit=36e822db041fbd27b595ad355d1bdb9646cc519f
+commit=518afc81834ac77710b6e0e4980d647a5561438e
