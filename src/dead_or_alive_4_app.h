@@ -5030,8 +5030,8 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
           });
         }
         if (doa4::acc::RuntimeActive()) {
-          doa4::acc_overlay::SetOverlayVisibilityCallback([this](bool want) {
-            PostToUI([this, want] { SetAccOverlay(want); });
+          doa4::acc_overlay::SetOverlayVisibilityCallback([this](bool) {
+            PostToUI([this] { SetAccOverlay(doa4::acc_overlay::AnyPanelVisible()); });
           });
         }
       }

@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
+#include <vector>
 
 static int g_checks = 0;
 static int g_failures = 0;
@@ -250,6 +252,88 @@ void TestPlateRectAndUltrawideMapping() {
   CHECK(!acc_ov::ComputeRowPlateRect(p16, 0, 0.0f, 0.0f, 0.0f, 1080.0f).valid);
 }
 
+void TestVisibilityAuthoritativeAcrossStaleExpireAndRepublish() {
+  Group("VisibilityAuthoritativeAcrossStaleExpireAndRepublish");
+  acc_ov::ClearAllPanels();
+  std::vector<std::function<void()>> ui_queue;
+  bool overlay_attached = false;
+  bool inject_republish_on_false = false;
+  bool inject_clear_on_true = false;
+
+  auto drain_ui = [&]() {
+    for (size_t i = 0; i < ui_queue.size(); ++i) {
+      ui_queue[i]();
+    }
+    ui_queue.clear();
+  };
+
+  acc_ov::SetOverlayVisibilityCallback([&](bool want) {
+    if (!want && inject_republish_on_false) {
+      inject_republish_on_false = false;
+      acc_ov::PlayerPanel p_fresh{};
+      p_fresh.visible = true;
+      p_fresh.timestamp_ms = 1155;
+      acc_ov::PublishPanel(0, p_fresh);
+    } else if (want && inject_clear_on_true) {
+      inject_clear_on_true = false;
+      acc_ov::ClearPanel(0);
+    }
+    ui_queue.push_back([&]() { overlay_attached = acc_ov::AnyPanelVisible(); });
+  });
+
+  // 1. Initial publish attaches the overlay.
+  acc_ov::PlayerPanel p0{};
+  p0.visible = true;
+  p0.timestamp_ms = 1000;
+  acc_ov::PublishPanel(0, p0);
+  CHECK(ui_queue.size() == 1);
+  drain_ui();
+  CHECK(overlay_attached);
+  CHECK(acc_ov::AnyPanelVisible());
+
+  // 2. Simulate >150 ms frame hitch: SnapshotPanels expires slot 0, then guest re-publishes
+  // before SnapshotPanels' PostToUI is queued (re-publish queues first, stale expire queues second).
+  inject_republish_on_false = true;
+  const auto snap = acc_ov::SnapshotPanels(1151);
+  CHECK(!snap[0].visible);
+  CHECK(acc_ov::AnyPanelVisible());
+  CHECK(ui_queue.size() == 2);
+  drain_ui();
+  CHECK(overlay_attached);
+  CHECK(acc_ov::AnyPanelVisible());
+
+  // 3. Subsequent frames continue updating while overlay stays attached, until explicit clear.
+  p0.timestamp_ms = 1170;
+  acc_ov::PublishPanel(0, p0);
+  CHECK(ui_queue.empty());
+  CHECK(acc_ov::AnyPanelVisible());
+  acc_ov::ClearPanel(0);
+  CHECK(ui_queue.size() == 1);
+  drain_ui();
+  CHECK(!overlay_attached);
+  CHECK(!acc_ov::AnyPanelVisible());
+
+  // 4. Inverse race: PublishPanel interrupted before PostToUI by ClearPanel must end detached,
+  // and subsequent PublishPanel must re-attach cleanly.
+  inject_clear_on_true = true;
+  p0.timestamp_ms = 2000;
+  acc_ov::PublishPanel(0, p0);
+  CHECK(!acc_ov::AnyPanelVisible());
+  CHECK(ui_queue.size() == 2);
+  drain_ui();
+  CHECK(!overlay_attached);
+
+  p0.timestamp_ms = 2020;
+  acc_ov::PublishPanel(0, p0);
+  CHECK(ui_queue.size() == 1);
+  drain_ui();
+  CHECK(overlay_attached);
+  CHECK(acc_ov::AnyPanelVisible());
+
+  acc_ov::SetOverlayVisibilityCallback(nullptr);
+  acc_ov::ClearAllPanels();
+}
+
 }  // namespace
 
 int main() {
@@ -257,6 +341,7 @@ int main() {
   TestBlinkAlphaCadence();
   TestRowAnchorsAndLabels();
   TestPlateRectAndUltrawideMapping();
+  TestVisibilityAuthoritativeAcrossStaleExpireAndRepublish();
 
   if (g_failures == 0) {
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);
