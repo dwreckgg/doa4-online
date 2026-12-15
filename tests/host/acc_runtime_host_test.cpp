@@ -21,6 +21,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +29,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -802,15 +804,182 @@ void TestChosenLoadSlotAndFighterBindings() {
   acc::SetMatchSelection(1, 15, 1642, 1643, selB);
   acc::SetMatchSelection(3, 10, 1640, 1641, acc::AccessorySelection{0, 0, 0});
 
-  // D) Generic free-slot loader (sub_823FEF10, kAnyFreeSlot):
-  // Fighter 1 placed in free load_slot 2 (across parity boundary) matches by (char, base_tpr, base_cat).
+  // D) Unmapped free-slot callers (sub_823FEF10 / kAnyFreeSlot / kNone with fighter_hint = -1) must NEVER
+  // borrow another fighter/team's AccessorySelection onto CPU/unowned slots:
+  // fighter 0 (Team 0) still wears (10, 1640, 1641, selA), fighter 1 (Team 1) wears (15, 1642, 1643, selB),
+  // and fighters 2 & 3 have no accessories.
   acc::BindMatchLoadSlot(2, -1, 15, acc::MatchFallbackMode::kAnyFreeSlot);
-  const auto p_free2 = acc::ResolveDynamicPair(2, false, 1642, 1643);
-  CK(p_free2.has_value());
-  if (p_free2) {
-    CK(p_free2 == acc::DynamicPairForSlot(2, false));
-    CK(read_dyn(p_free2->first) == bytes_suitB_selB);
+  CK(!acc::ResolveDynamicPair(2, false, 1642, 1643).has_value());
+  acc::BindMatchLoadSlot(2, -1, 10, acc::MatchFallbackMode::kAnyFreeSlot);
+  CK(!acc::ResolveDynamicPair(2, false, 1640, 1641).has_value());
+  acc::BindMatchLoadSlot(1, -1, 10, acc::MatchFallbackMode::kAnyFreeSlot);
+  CK(!acc::ResolveDynamicPair(1, false, 1640, 1641).has_value());
+  acc::BindMatchLoadSlot(1, -1, 10, acc::MatchFallbackMode::kNone);
+  CK(!acc::ResolveDynamicPair(1, false, 1640, 1641).has_value());
+  // Only own-slot (fighter 2 itself) resolves when kAnyFreeSlot is used on load_slot 2:
+  acc::SetMatchSelection(2, 10, 1640, 1641, selB);
+  acc::BindMatchLoadSlot(2, -1, 10, acc::MatchFallbackMode::kAnyFreeSlot);
+  const auto p_own2 = acc::ResolveDynamicPair(2, false, 1640, 1641);
+  CK(p_own2.has_value());
+  if (p_own2) {
+    CK(p_own2 == acc::DynamicPairForSlot(2, false));
+    CK(read_dyn(p_own2->first) == bytes_suitA_selB);
   }
+
+  // E) ClearAllSelections clears both preview & match slots and advances SlotGeneration while keeping runtime active:
+  const uint64_t pre_clear_gen = acc::SlotGeneration(2, false);
+  acc::SetPreviewSelection(0, 10, 1640, 1641, selA);
+  CK(acc::ResolveDynamicPair(0, true, 1640, 1641).has_value());
+  const uint64_t pre_clear_preview_gen = acc::SlotGeneration(0, true);
+  acc::ClearAllSelections();
+  CK(acc::RuntimeActive());
+  CK(acc::SlotGeneration(2, false) != pre_clear_gen);
+  CK(acc::SlotGeneration(0, true) != pre_clear_preview_gen);
+  CK(!acc::ResolveDynamicPair(0, true, 1640, 1641).has_value());
+  CK(!acc::ResolveDynamicPair(2, false, 1640, 1641).has_value());
+
+  acc::ClearRuntime();
+}
+
+void TestPostUnlockRaceInResolveDynamicPair() {
+  std::printf("TestPostUnlockRaceInResolveDynamicPair...\n");
+  namespace afs = doa4::afs;
+  acc::ClearRuntime();
+  TempDir td("race");
+  WriteVerifiedAccFolder(td.path);
+
+  std::string note;
+  CK(acc::InitializeRuntime(td.path, &note));
+  CK(acc::RuntimeActive());
+
+  const SynthSuit suitA = MakeSynthBaseSuit(0x31u);
+  const acc::AccessorySelection selA{1, 0, 0};
+  const acc::AccessorySelection selB{2, 0, 0};
+
+  const auto read_dyn = [&](uint16_t file_id) -> std::vector<uint8_t> {
+    const auto base_pair = acc::DynamicPairForSlot(0, true);
+    if (!base_pair || file_id < base_pair->first) return {};
+    const size_t idx = file_id - base_pair->first;
+    const auto ov = acc::DynamicSources();
+    if (idx >= ov.size() || !ov[idx]) return {};
+    const uint64_t sz = ov[idx]->size();
+    std::vector<uint8_t> out(static_cast<size_t>(sz));
+    if (sz > 0 && !ov[idx]->Read(0, out.data(), out.size())) return {};
+    return out;
+  };
+
+  // Subcase 1: concurrent B back / reset clears preview selection while s.mu is unlocked inside BaseFileResolver.
+  std::atomic<int> resolver_calls{0};
+  std::mutex gate_mu;
+  std::condition_variable gate_cv;
+  bool block_first = true;
+  bool entered_resolver = false;
+  bool release_resolver = false;
+
+  acc::SetBaseFileResolver([&](uint16_t tf, uint16_t cf, std::vector<uint8_t>* ot, std::vector<uint8_t>* oc) -> bool {
+    resolver_calls.fetch_add(1, std::memory_order_relaxed);
+    if (tf != 1640 || cf != 1641) return false;
+    {
+      std::unique_lock<std::mutex> lk(gate_mu);
+      if (block_first) {
+        block_first = false;
+        entered_resolver = true;
+        gate_cv.notify_all();
+        gate_cv.wait(lk, [&] { return release_resolver; });
+      }
+    }
+    *ot = suitA.tpr;
+    *oc = suitA.cat;
+    return true;
+  });
+
+  // Prime slot 0 dynamic output with selB first so we can verify concurrent reset reverts slot 0 cleanly.
+  {
+    std::lock_guard<std::mutex> lk(gate_mu);
+    block_first = false;
+    release_resolver = true;
+  }
+  acc::SetPreviewSelection(0, 10, 1640, 1641, selB);
+  const auto p_initial = acc::ResolveDynamicPair(0, true, 1640, 1641);
+  CK(p_initial.has_value());
+  const std::vector<uint8_t> bytes_selB = p_initial ? read_dyn(p_initial->first) : std::vector<uint8_t>{};
+  CK(!bytes_selB.empty());
+
+  // Now start resolving selA; pause inside unlocked BaseFileResolver while another thread clears slot 0 (B back).
+  {
+    std::lock_guard<std::mutex> lk(gate_mu);
+    block_first = true;
+    entered_resolver = false;
+    release_resolver = false;
+  }
+  acc::SetPreviewSelection(0, 10, 1640, 1641, selA);
+  std::optional<std::pair<uint16_t, uint16_t>> race1_res;
+  std::thread worker1([&] { race1_res = acc::ResolveDynamicPair(0, true, 1640, 1641); });
+  {
+    std::unique_lock<std::mutex> lk(gate_mu);
+    gate_cv.wait(lk, [&] { return entered_resolver; });
+  }
+  acc::SetPreviewSelection(0, 0, 0, 0, acc::AccessorySelection{0, 0, 0});
+  {
+    std::lock_guard<std::mutex> lk(gate_mu);
+    release_resolver = true;
+  }
+  gate_cv.notify_all();
+  worker1.join();
+
+  CK(!race1_res.has_value());
+  // dyn_sources[0] must NOT have been overwritten with selA's stale bytes.
+  CK(p_initial && read_dyn(p_initial->first) == bytes_selB);
+
+  // Subcase 2: prime selB so last_active_was_dynamic == true, then concurrent SetPreviewSelection switches selC -> selB mid-splice!
+  {
+    std::lock_guard<std::mutex> lk(gate_mu);
+    block_first = false;
+    release_resolver = true;
+  }
+  acc::SetPreviewSelection(0, 10, 1640, 1641, selB);
+  CK(acc::ResolveDynamicPair(0, true, 1640, 1641).has_value());
+  const uint64_t gen_before_race2 = acc::SlotGeneration(0, true);
+  const acc::AccessorySelection selC{3, 0, 0};
+  {
+    std::lock_guard<std::mutex> lk(gate_mu);
+    block_first = true;
+    entered_resolver = false;
+    release_resolver = false;
+  }
+  acc::SetPreviewSelection(0, 10, 1640, 1641, selC);
+  std::optional<std::pair<uint16_t, uint16_t>> race2_res;
+  std::thread worker2([&] { race2_res = acc::ResolveDynamicPair(0, true, 1640, 1641); });
+  {
+    std::unique_lock<std::mutex> lk(gate_mu);
+    gate_cv.wait(lk, [&] { return entered_resolver; });
+  }
+  // Concurrent UI navigation changes slot 0 to selB before worker2 finishes splicing selC.
+  acc::SetPreviewSelection(0, 10, 1640, 1641, selB);
+  {
+    std::lock_guard<std::mutex> lk(gate_mu);
+    release_resolver = true;
+  }
+  gate_cv.notify_all();
+  worker2.join();
+
+  CK(!race2_res.has_value());
+  CK(acc::SlotGeneration(0, true) != gen_before_race2);
+  CK(p_initial && read_dyn(p_initial->first) == bytes_selB);
+
+  // Resolving the current live selection (selB) now succeeds and binds selB.
+  const auto p_live_after = acc::ResolveDynamicPair(0, true, 1640, 1641);
+  CK(p_live_after.has_value());
+  CK(p_live_after && read_dyn(p_live_after->first) == bytes_selB);
+
+  // Also verify selC's valid splice WAS preserved in LRU cache cleanly (switching to selC is an instant cache hit).
+  const uint64_t hits_before = acc::GetRuntimeStats().cache_hits;
+  const int calls_before = resolver_calls.load(std::memory_order_relaxed);
+  acc::SetPreviewSelection(0, 10, 1640, 1641, selC);
+  const auto p_selC = acc::ResolveDynamicPair(0, true, 1640, 1641);
+  CK(p_selC.has_value());
+  CK(acc::GetRuntimeStats().cache_hits == hits_before + 1);
+  CK(resolver_calls.load(std::memory_order_relaxed) == calls_before);
 
   acc::ClearRuntime();
 }
@@ -822,6 +991,11 @@ int main() {
   TestMissingAndInvalidFolder();
   TestRuntimeSlotsAndLru();
   TestChosenLoadSlotAndFighterBindings();
-  std::printf("PASSED: %d checks, %d failures\n", g_checks, g_failures);
-  return g_failures ? 1 : 0;
+  TestPostUnlockRaceInResolveDynamicPair();
+  if (g_failures == 0) {
+    std::printf("PASSED: %d checks, 0 failures\n", g_checks);
+    return 0;
+  }
+  std::printf("FAILED: %d checks, %d failures\n", g_checks, g_failures);
+  return 1;
 }

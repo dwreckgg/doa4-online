@@ -293,6 +293,8 @@ void Flow::OnResult(ImportResult result, const Progress& p) {
       case acc::AccJobStatus::kOk: st = "kOk"; break;
       case acc::AccJobStatus::kSkippedNoItm: st = "kSkippedNoItm"; break;
       case acc::AccJobStatus::kCancelled: st = "kCancelled"; break;
+      case acc::AccJobStatus::kWrongDisc: st = "kWrongDisc"; break;
+      case acc::AccJobStatus::kReadError: st = "kReadError"; break;
       case acc::AccJobStatus::kFailed: st = "kFailed"; break;
     }
     Log("import: accessories " + std::string(st) + " converted=" + Count(int(result.accessories->converted)) +
@@ -328,7 +330,9 @@ bool Flow::folder_may_have_changed() const {
 
 bool Flow::auto_start() const {
   const bool acc_failed = result_ && result_->accessories &&
-                          result_->accessories->status == acc::AccJobStatus::kFailed;
+                          (result_->accessories->status == acc::AccJobStatus::kFailed ||
+                           result_->accessories->status == acc::AccJobStatus::kWrongDisc ||
+                           result_->accessories->status == acc::AccJobStatus::kReadError);
   return mode_ != Mode::kMenu && stage_ == Stage::kResult && result_ && result_->outcome == Outcome::kImported &&
          result_->differs_from_reference.empty() && !acc_failed;
 }
@@ -370,6 +374,8 @@ std::vector<std::string> Flow::ResultLines() const {
       case acc::AccJobStatus::kSkippedNoItm:
         lines.push_back("Accessories skipped (itm.afs not found on the DOAX2 source).");
         break;
+      case acc::AccJobStatus::kWrongDisc:
+      case acc::AccJobStatus::kReadError:
       case acc::AccJobStatus::kFailed:
         lines.push_back(acc.detail.empty() ? "Accessories could not be imported."
                                            : "Accessories could not be imported (" + acc.detail + ").");

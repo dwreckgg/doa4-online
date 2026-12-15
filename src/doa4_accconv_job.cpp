@@ -563,13 +563,13 @@ AccJobResult RunAccImportJobForTest(suitconv::InputSet& inputs,
                                     const std::function<void(size_t done, size_t total)>& progress,
                                     const AccJobOptions& options) {
   if (cancel.cancelled()) {
-    return {AccJobStatus::kCancelled, 0, "cancelled"};
+    return {AccJobStatus::kCancelled, 0, "cancelled", {}};
   }
   if (!inputs.HasArchive(suitconv::ArcId::kItm)) {
-    return {AccJobStatus::kSkippedNoItm, 0, "itm.afs not found on DOAX2 source; accessories skipped"};
+    return {AccJobStatus::kSkippedNoItm, 0, "itm.afs not found on DOAX2 source; accessories skipped", {}};
   }
   if (options.recipes.empty()) {
-    return {AccJobStatus::kFailed, 0, "accessory recipe table is empty"};
+    return {AccJobStatus::kFailed, 0, "accessory recipe table is empty", {}};
   }
 
   // Deduplicate and verify all required itm.afs entries before staging anything on disk.
@@ -581,41 +581,50 @@ AccJobResult RunAccImportJobForTest(suitconv::InputSet& inputs,
     if (seen_indices.insert(rec.cat.index).second) refs.push_back(rec.cat);
   }
 
-  const suitconv::InputCheck chk = inputs.CheckOptionalArchive(suitconv::ArcId::kItm, refs, cancel, {});
+  const suitconv::InputCheck chk =
+      inputs.CheckOptionalArchive(suitconv::ArcId::kItm, refs, cancel, options.on_check_bytes);
   if (cancel.cancelled() || chk.status == suitconv::InputStatus::kCancelled) {
-    return {AccJobStatus::kCancelled, 0, "cancelled"};
+    return {AccJobStatus::kCancelled, 0, "cancelled", {}};
   }
   if (chk.status == suitconv::InputStatus::kNoArchives) {
     return {AccJobStatus::kSkippedNoItm, 0,
-            chk.detail.empty() ? "itm.afs not found on DOAX2 source; accessories skipped" : chk.detail};
+            chk.detail.empty() ? "itm.afs not found on DOAX2 source; accessories skipped" : chk.detail, {}};
+  }
+  if (chk.status == suitconv::InputStatus::kMismatch) {
+    return {AccJobStatus::kWrongDisc, 0, chk.detail.empty() ? "itm.afs verification failed" : chk.detail,
+            chk.mismatched};
+  }
+  if (chk.status == suitconv::InputStatus::kReadError) {
+    return {AccJobStatus::kReadError, 0, chk.detail.empty() ? "itm.afs read error" : chk.detail, chk.mismatched};
   }
   if (chk.status != suitconv::InputStatus::kOk) {
-    return {AccJobStatus::kFailed, 0, chk.detail.empty() ? "itm.afs verification failed" : chk.detail};
+    return {AccJobStatus::kFailed, 0, chk.detail.empty() ? "itm.afs verification failed" : chk.detail,
+            chk.mismatched};
   }
 
   std::error_code ec;
   fs::create_directories(user_data_root, ec);
   if (ec || !fs::is_directory(user_data_root, ec)) {
-    return {AccJobStatus::kFailed, 0, "cannot create user data folder " + Utf8(user_data_root)};
+    return {AccJobStatus::kFailed, 0, "cannot create user data folder " + Utf8(user_data_root), {}};
   }
 
   const fs::path stg = StagingDir(user_data_root);
   if (Exists(stg)) {
     std::string del_why;
     if (!RemoveOurs(stg, &del_why)) {
-      return {AccJobStatus::kFailed, 0, del_why};
+      return {AccJobStatus::kFailed, 0, del_why, {}};
     }
   }
 
   fs::create_directories(stg, ec);
   if (ec || !fs::is_directory(stg, ec)) {
-    return {AccJobStatus::kFailed, 0, "cannot create staging folder " + Utf8(stg)};
+    return {AccJobStatus::kFailed, 0, "cannot create staging folder " + Utf8(stg), {}};
   }
 
   std::string why;
   if (!WriteChecked(stg / kMarkerName, reinterpret_cast<const uint8_t*>(kMarkerText), sizeof(kMarkerText) - 1, &why)) {
     RemoveCreated(stg);
-    return {AccJobStatus::kFailed, 0, why};
+    return {AccJobStatus::kFailed, 0, why, {}};
   }
 
   const size_t total = options.recipes.size();
@@ -733,51 +742,55 @@ AccJobResult RunAccImportJobForTest(suitconv::InputSet& inputs,
 
   if (cancel.cancelled()) {
     RemoveCreated(stg);
-    return {AccJobStatus::kCancelled, 0, "cancelled"};
+    return {AccJobStatus::kCancelled, 0, "cancelled", {}};
   }
   if (fail_status != AccJobStatus::kOk) {
     RemoveCreated(stg);
-    return {fail_status, 0, fail_detail};
+    return {fail_status, 0, fail_detail, {}};
   }
 
   AccManifest manifest;
   manifest.converter = std::string(options.converter_word);
   manifest.items = std::move(entries);
 
+  if (options.on_writing) options.on_writing();
+
   const std::string manifest_text = FormatAccManifest(manifest);
   const AccParseResult round_trip = ParseAccManifest(manifest_text);
   if (!round_trip.manifest || !(*round_trip.manifest == manifest)) {
     RemoveCreated(stg);
-    return {AccJobStatus::kFailed, 0, "accessory manifest round-trip failed: " + round_trip.error};
+    return {AccJobStatus::kFailed, 0, "accessory manifest round-trip failed: " + round_trip.error, {}};
   }
 
   if (!WriteChecked(stg / L"manifest.txt", reinterpret_cast<const uint8_t*>(manifest_text.data()),
                     manifest_text.size(), &why)) {
     RemoveCreated(stg);
-    return {AccJobStatus::kFailed, 0, why};
+    return {AccJobStatus::kFailed, 0, why, {}};
   }
 
   const std::string verdict = VerifyImpl(stg, options.converter_word, options.recipes, &cancel);
   if (cancel.cancelled()) {
     RemoveCreated(stg);
-    return {AccJobStatus::kCancelled, 0, "cancelled"};
+    return {AccJobStatus::kCancelled, 0, "cancelled", {}};
   }
   if (!verdict.empty()) {
     RemoveCreated(stg);
-    return {AccJobStatus::kFailed, 0, "staged accessory folder failed verification: " + verdict};
+    return {AccJobStatus::kFailed, 0, "staged accessory folder failed verification: " + verdict, {}};
   }
+
+  if (options.on_swapping) options.on_swapping();
 
   const SwapStatus sw = SwapStagingIn(user_data_root, &why, &cancel);
   if (sw == SwapStatus::kCancelled) {
     RemoveCreated(stg);
-    return {AccJobStatus::kCancelled, 0, "cancelled"};
+    return {AccJobStatus::kCancelled, 0, "cancelled", {}};
   }
   if (sw != SwapStatus::kDone) {
     RemoveCreated(stg);
-    return {AccJobStatus::kFailed, 0, why};
+    return {AccJobStatus::kFailed, 0, why, {}};
   }
 
-  return {AccJobStatus::kOk, total, {}};
+  return {AccJobStatus::kOk, total, {}, {}};
 }
 
 }  // namespace doa4::acc

@@ -63,7 +63,7 @@ struct LoadSlotSnap {
 enum class MatchFallbackMode : uint8_t {
   kNone = 0,          // Strict: exact fighter_hint (or load_slot when unbound).
   kTeamParity = 1,    // Tag/Survival preload (sub_823EEA34, r5 ^ 2): try load_slot, then load_slot ^ 2.
-  kAnyFreeSlot = 2,   // Generic free-slot loader (sub_823FEF10): try load_slot, load_slot ^ 2, then 0..3.
+  kAnyFreeSlot = 2,   // Legacy free-slot fallback: restricted to exact load_slot (never borrows other fighters/teams).
 };
 
 // Identifies which kLoadSlots index [0..3] sub_823FE870 selected across pre -> post snapshots.
@@ -91,6 +91,7 @@ bool TryGetDynamicEntryInfo(uint8_t ptid, uint32_t entry_id, uint64_t* out_offse
 uint64_t SlotGeneration(int slot, bool is_preview);
 std::optional<std::pair<uint16_t, uint16_t>> DynamicPairForSlot(int slot, bool is_preview);
 RuntimeStats GetRuntimeStats();
+void ClearAllSelections();
 void ClearRuntime();
 
 }  // namespace doa4::acc

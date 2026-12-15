@@ -26,6 +26,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -598,8 +599,9 @@ void TestOptionalItmPresentAndMismatch() {
     opts.recipes = acc_world.recipes;
     opts.workers = 2;
     const acc::AccJobResult jr = acc::RunAccImportJobForTest(*inputs, root / "ud_bad", cancel, {}, opts);
-    CK(jr.status == acc::AccJobStatus::kFailed);
+    CK(jr.status == acc::AccJobStatus::kWrongDisc);
     CK(!jr.detail.empty());
+    CK(!jr.mismatched.empty());
     CK(!fs::exists(root / "ud_bad" / "doax2_accessories"));
     CK(!fs::exists(root / "ud_bad" / "doax2_accessories.staging"));
   }
@@ -1021,6 +1023,217 @@ void TestAccessoriesOnlyFastPath() {
       CK(r.suits_reconverted == true);
       CK(suit_converts.load() == int(suits_world.suits.size()));
       CK(r.accessories.has_value() && r.accessories->status == acc::AccJobStatus::kOk);
+    }
+  }
+
+  // Case E: Finding 7 & 8 regressions
+  {
+    const SynthArchive chr = MakeArchive(sc::ArcId::kChr, {128}, 31);
+    const SynthArchive werone = MakeArchive(sc::ArcId::kWerone, {128}, 32);
+    const SynthArchive wertwo = MakeArchive(sc::ArcId::kWertwo, {128}, 33);
+    const SynthArchive chrone = MakeArchive(sc::ArcId::kChrone, {128}, 34);
+    SynthTable disc_tab, game_tab;
+    disc_tab.Add(chr, 0);
+    disc_tab.Add(werone, 0);
+    disc_tab.Add(wertwo, 0);
+    game_tab.Add(chrone, 0);
+
+    const FakeSuitsWorld suits_world;
+    const SynthAccWorld acc_world(6);
+    const fs::path stripped_disc = root / "e_stripped_disc";
+    const fs::path full_disc = root / "e_full_disc";
+    const fs::path bad_itm_disc = root / "e_bad_itm_disc";
+    const fs::path game_dir = root / "e_game";
+    for (const fs::path& d : {stripped_disc, full_disc, bad_itm_disc}) {
+      WriteBytes(d / "chr.afs", chr.file);
+      WriteBytes(d / "werone.afs", werone.file);
+      WriteBytes(d / "wertwo.afs", wertwo.file);
+    }
+    WriteBytes(full_disc / "itm.afs", acc_world.itm_afs);
+    std::vector<uint8_t> corrupted_itm = acc_world.itm_afs;
+    corrupted_itm[0x800 + 25] ^= 0x55u;
+    WriteBytes(bad_itm_disc / "itm.afs", corrupted_itm);
+    WriteBytes(game_dir / "chrone.afs", chrone.file);
+
+    // E1: Stripped 3-archive disc + low free space reports suit BytesNeeded (not AccBytesNeeded).
+    {
+      const fs::path ud_low = root / "ud_e1_low";
+      suits_world.WriteVerifiedSuits(ud_low / "doax2_suits");
+      sc::ImportRequest req;
+      req.doax2 = stripped_disc;
+      req.game_root = game_dir;
+      req.user_data = ud_low;
+      req.workers = 2;
+      sc::Hooks h;
+      h.suits = suits_world.suits;
+      h.girls = suits_world.girls;
+      h.disc = disc_tab.refs;
+      h.game = game_tab.refs;
+      h.free_bytes = [](const fs::path&) { return uint64_t(1024 * 1024); };  // < AccBytesNeeded and < BytesNeeded
+      acc::AccJobOptions acc_opts;
+      acc_opts.recipes = acc_world.recipes;
+      h.acc_options = acc_opts;
+      const sc::ImportResult r = WaitAndGetResult(sc::ImportJob::StartForTest(req, std::move(h)));
+      CK(r.outcome == sc::Outcome::kNoSpace);
+      CK(r.bytes_needed == sc::BytesNeeded(suits_world.suits));
+      CK(!r.accessories.has_value());
+    }
+
+    // E2: Fast-path wrong-disc itm.afs mismatch maps to Outcome::kWrongDisc + mismatched_inputs.
+    {
+      const fs::path ud_wrong = root / "ud_e2_wrong";
+      suits_world.WriteVerifiedSuits(ud_wrong / "doax2_suits");
+      sc::ImportRequest req;
+      req.doax2 = bad_itm_disc;
+      req.game_root = game_dir;
+      req.user_data = ud_wrong;
+      req.workers = 2;
+      sc::Hooks h;
+      h.suits = suits_world.suits;
+      h.girls = suits_world.girls;
+      h.free_bytes = [](const fs::path&) { return 1ull << 40; };
+      acc::AccJobOptions acc_opts;
+      acc_opts.recipes = acc_world.recipes;
+      h.acc_options = acc_opts;
+      const sc::ImportResult r = WaitAndGetResult(sc::ImportJob::StartForTest(req, std::move(h)));
+      CK(r.outcome == sc::Outcome::kWrongDisc);
+      CK(!r.mismatched_inputs.empty());
+      CK(r.accessories.has_value() && r.accessories->status == acc::AccJobStatus::kWrongDisc);
+      CK(!r.accessories->mismatched.empty());
+    }
+
+    // E3: Fast-path streams bytes_done during CheckDisc and emits kWriting / kSwapping accurately before completion.
+    {
+      const fs::path ud_fast = root / "ud_e3_fast";
+      suits_world.WriteVerifiedSuits(ud_fast / "doax2_suits");
+      sc::ImportRequest req;
+      req.doax2 = full_disc;
+      req.game_root = game_dir;
+      req.user_data = ud_fast;
+      req.workers = 2;
+      sc::Hooks h;
+      h.suits = suits_world.suits;
+      h.girls = suits_world.girls;
+      h.free_bytes = [](const fs::path&) { return 1ull << 40; };
+      std::vector<sc::Phase> phases;
+      std::atomic<bool> saw_check_bytes_cb{false};
+      bool writing_before_cur = false;
+      bool swapping_while_staging_exists = false;
+      bool saw_progress_bytes_done = false;
+      std::mutex ph_mu;
+      std::mutex holder_mu;
+      std::condition_variable holder_cv;
+      bool holder_ready = false;
+      std::unique_ptr<sc::ImportJob> holder;
+      acc::AccJobOptions acc_opts;
+      acc_opts.recipes = acc_world.recipes;
+      acc_opts.on_check_bytes = [&](uint64_t done) {
+        if (done > 0) saw_check_bytes_cb.store(true, std::memory_order_release);
+      };
+      h.acc_options = acc_opts;
+      h.on_phase = [&](sc::Phase p) {
+        std::lock_guard<std::mutex> lk(ph_mu);
+        phases.push_back(p);
+        if (p == sc::Phase::kConverting) {
+          std::unique_lock<std::mutex> hlk(holder_mu);
+          holder_cv.wait(hlk, [&] { return holder_ready; });
+          if (holder && holder->progress().bytes_done > 0) {
+            saw_progress_bytes_done = true;
+          }
+        } else if (p == sc::Phase::kWriting) {
+          writing_before_cur = !fs::exists(ud_fast / "doax2_accessories");
+        } else if (p == sc::Phase::kSwapping) {
+          swapping_while_staging_exists = fs::exists(ud_fast / "doax2_accessories.staging") &&
+                                          !fs::exists(ud_fast / "doax2_accessories");
+        }
+      };
+      {
+        std::lock_guard<std::mutex> hlk(holder_mu);
+        holder = sc::ImportJob::StartForTest(req, std::move(h));
+        holder_ready = true;
+      }
+      holder_cv.notify_all();
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+      while (!holder->done() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      CK(holder->done());
+      const sc::ImportResult r = holder->result();
+      CK(r.outcome == sc::Outcome::kImported);
+      CK(!r.suits_reconverted);
+      CK(saw_check_bytes_cb.load(std::memory_order_acquire));
+      CK(saw_progress_bytes_done);
+      CK(writing_before_cur);
+      CK(swapping_while_staging_exists);
+      CK(phases == std::vector<sc::Phase>({sc::Phase::kCheckingSpace, sc::Phase::kCheckingDisc,
+                                           sc::Phase::kConverting, sc::Phase::kWriting, sc::Phase::kSwapping}));
+    }
+
+    // E4: Normal import enters Phase::kConverting with "Building accessory ..." text during step 5b, then kWriting -> kSwapping.
+    {
+      const fs::path ud_norm = root / "ud_e4_norm";
+      suits_world.WriteVerifiedSuits(ud_norm / "doax2_suits", "proto-3c");
+      sc::ImportRequest req;
+      req.doax2 = full_disc;
+      req.game_root = game_dir;
+      req.user_data = ud_norm;
+      req.workers = 2;
+      sc::Hooks h;
+      h.suits = suits_world.suits;
+      h.girls = suits_world.girls;
+      h.disc = disc_tab.refs;
+      h.game = game_tab.refs;
+      h.free_bytes = [](const fs::path&) { return 1ull << 40; };
+      h.read_inputs = [&](sc::InputSet& s, const sc::SuitRecipe&, const sc::GirlRecipe&) {
+        sc::SuitInputs in;
+        in.body_tpr = s.Read(disc_tab.refs[0]);
+        return in;
+      };
+      h.convert = [&](const sc::SuitRecipe& s, const sc::GirlRecipe&, const sc::SuitInputs&,
+                      const sc::CancelToken&, sc::ConvertFailure*) -> std::optional<sc::SuitOutput> {
+        const size_t idx = static_cast<size_t>(&s - suits_world.suits.data());
+        return suits_world.outs[idx];
+      };
+      std::vector<sc::Phase> phases;
+      std::mutex ph_mu;
+      h.on_phase = [&](sc::Phase p) {
+        std::lock_guard<std::mutex> lk(ph_mu);
+        phases.push_back(p);
+      };
+      acc::AccJobOptions acc_opts;
+      acc_opts.recipes = acc_world.recipes;
+      std::mutex holder_mu;
+      std::condition_variable holder_cv;
+      bool holder_ready = false;
+      std::unique_ptr<sc::ImportJob> holder;
+      std::string step5b_phase_text;
+      acc_opts.on_staged_item = [&](size_t, size_t) {
+        std::unique_lock<std::mutex> hlk(holder_mu);
+        holder_cv.wait(hlk, [&] { return holder_ready; });
+        std::lock_guard<std::mutex> lk(ph_mu);
+        if (step5b_phase_text.empty() && holder) {
+          step5b_phase_text = simp::PhaseText(holder->progress());
+        }
+      };
+      h.acc_options = acc_opts;
+      {
+        std::lock_guard<std::mutex> hlk(holder_mu);
+        holder = sc::ImportJob::StartForTest(req, std::move(h));
+        holder_ready = true;
+      }
+      holder_cv.notify_all();
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+      while (!holder->done() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      CK(holder->done());
+      const sc::ImportResult r = holder->result();
+      CK(r.outcome == sc::Outcome::kImported);
+      CK(r.suits_reconverted);
+      CK(phases == std::vector<sc::Phase>({sc::Phase::kCheckingSpace, sc::Phase::kCheckingDisc,
+                                           sc::Phase::kCheckingGame, sc::Phase::kConverting, sc::Phase::kWriting,
+                                           sc::Phase::kConverting, sc::Phase::kWriting, sc::Phase::kSwapping}));
+      CK(step5b_phase_text.rfind("Building accessory ", 0) == 0);
     }
   }
 

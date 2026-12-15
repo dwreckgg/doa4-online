@@ -74,6 +74,8 @@ void DrawSuitImport(Flow& flow, const DrawHooks& hooks) {
       const auto* acc = (flow.result() && flow.result()->accessories) ? &*flow.result()->accessories : nullptr;
       const bool acc_warn = good && acc &&
                             (acc->status == acc::AccJobStatus::kSkippedNoItm ||
+                             acc->status == acc::AccJobStatus::kWrongDisc ||
+                             acc->status == acc::AccJobStatus::kReadError ||
                              acc->status == acc::AccJobStatus::kFailed);
       for (const std::string& line : flow.ResultLines()) {
         const ImVec4* col = good ? &green : &red;

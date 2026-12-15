@@ -1248,6 +1248,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     hitbox_overlay_.Reset();
     doa4::costume_filter::SetOverlayVisibilityCallback(nullptr);
     costume_filter_overlay_.Reset();
+    doa4::rpo::gate::SetRoomEnterCallback(nullptr);
     doa4::acc_overlay::SetOverlayVisibilityCallback(nullptr);
     doa4::acc_overlay::ClearAllPanels();
     acc_overlay_.Reset();
@@ -4110,9 +4111,9 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       suits_status_ = doa4::suits::LoadImport(UserData() / "doax2_suits", game_root, guest_,
                                               /*suit_split_override=*/true);
     }
-    const bool lobby_costume_route = doa4::colour_costumes::LobbyCostumeRoute(
-        kind_, session, np_mode_, kDoa2uTestNp, doa4::rp::Get().mode == doa4::rp::Mode::kOnline);
-    if (lobby_costume_route && !session && !doa4::vanilla::Running()) {
+    // Phase 1 has no online accessory sync; only initialize runtime accessories in interactive lobby launches
+    // so DOA4_RP=online record/replay runs never diverge from un-synced accessory folders/overlay sizing.
+    if (kind_ == doa4::colour_costumes::ProcessKind::kLobby && !session && !doa4::vanilla::Running()) {
       std::string acc_note;
       if (doa4::acc::InitializeRuntime(UserData(), &acc_note)) {
         if (doa4::acc::RuntimeActive()) {
@@ -5032,6 +5033,11 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
         if (doa4::acc::RuntimeActive()) {
           doa4::acc_overlay::SetOverlayVisibilityCallback([this](bool) {
             PostToUI([this] { SetAccOverlay(doa4::acc_overlay::AnyPanelVisible()); });
+          });
+          doa4::rpo::gate::SetRoomEnterCallback([] {
+            doa4::acc_select::ClearAllPlayers(doa4::acc_select::LivePlayers());
+            doa4::acc_overlay::ClearAllPanels();
+            doa4::acc::ClearAllSelections();
           });
         }
       }

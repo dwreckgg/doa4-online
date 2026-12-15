@@ -57,6 +57,7 @@ extern "C" bool doa4_rpo_remote_commit_slot(PPCContext& ctx, uint8_t* base, uint
                                             uint8_t* out_team, uint8_t* out_idx);
 extern "C" void doa4_rpo_preserve_remote_variant(uint8_t* base, int player, int character, int costume, uint8_t team,
                                                  uint8_t idx, int variant);
+extern "C" bool doa4_rpo_acc_blocked();
 extern "C" bool doa4_random_costume_is_cursor(const uint8_t* base, uint32_t select_struct, int character, int costume);
 extern "C" bool doa4_random_costume_prepare_commit(PPCContext& ctx, uint8_t* base, uint32_t select_struct, int player,
                                                    int character, int costume, uint32_t lr, int r5, uint8_t* out_team,
@@ -470,10 +471,24 @@ bool ResolveBaseTprCat(uint8_t* base, int character, int costume, int variant, u
   return true;
 }
 
+void ResetAllOnlineRoomAccessoryState() {
+  for (int p = 0; p < sel::kPlayers; ++p) {
+    g_pending_l3[size_t(p)] = {};
+  }
+  acc_sel::ClearAllPlayers(acc_sel::LivePlayers());
+  acc_ov::ClearAllPanels();
+  acc::ClearAllSelections();
+}
+
 bool TryEnterLevel3(PPCContext& ctx, uint8_t* base, uint32_t s, int player, uint32_t context_r3, int character,
                     int costume, int variant, const sel::Dims* dims, bool from_color_list) {
   if (player < 0 || player >= sel::kPlayers) return false;
-  if (!acc_sel::ShouldOpenAccessories(IsLocalDoax2Suit(character, costume, dims), acc::RuntimeActive())) {
+  const bool room_blocked = doa4_rpo_acc_blocked();
+  if (room_blocked) {
+    ResetAllOnlineRoomAccessoryState();
+  }
+  if (!acc_sel::ShouldOpenAccessories(IsLocalDoax2Suit(character, costume, dims), acc::RuntimeActive(),
+                                      room_blocked)) {
     return false;
   }
   uint16_t base_tpr = 0;
@@ -512,7 +527,7 @@ void ApplyPreviewSelection(PendingLevel3& pending, PPCContext& ctx, uint8_t* bas
 
 void StepOpenLevel3(PPCContext& ctx, uint8_t* base, uint32_t s, int player) {
   if (player < 0 || player >= sel::kPlayers) return;
-  if (!acc::RuntimeActive()) {
+  if (!acc::RuntimeActive() || doa4_rpo_acc_blocked()) {
     acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
     acc_ov::ClearPanel(player);
     g_pending_l3[size_t(player)] = {};
@@ -621,7 +636,11 @@ REX_HOOK_RAW(sub_8252BC40) {
 REX_HOOK_RAW(sub_82525200) {
   const bool doa2u_active = sel::AnyOutfitsOrRemote();
   const bool filter_active = cf::AnyFilteredCharacters();
-  const bool acc_active = acc::RuntimeActive();
+  const bool room_blocked = doa4_rpo_acc_blocked();
+  if (room_blocked) {
+    ResetAllOnlineRoomAccessoryState();
+  }
+  const bool acc_active = !room_blocked && acc::RuntimeActive();
   if (!doa2u_active && !filter_active && !acc_active) return __imp__sub_82525200(ctx, base);
   const uint32_t s = ctx.r5.u32;
   const int player = sel::PlayerIndex(s);
@@ -854,7 +873,8 @@ REX_HOOK_RAW(sub_82525200) {
         ctx.lr = saved_lr;
       },
       [&](int variant) {  // sub_82525848(context at entry, struct, variant); lr left as the hook's entry lr (no site)
-        if (character < doa4::costumes::kCharCount && doa4_costume_filter_slot_allowed(base, frame.player) &&
+        if (!doa4_rpo_acc_blocked() && character < doa4::costumes::kCharCount &&
+            doa4_costume_filter_slot_allowed(base, frame.player) &&
             TryEnterLevel3(ctx, base, s, frame.player, uint32_t(r4), int(character), opened_costume, variant,
                            opened_dims ? &*opened_dims : nullptr, /*from_color_list=*/true)) {
           return;
@@ -872,7 +892,11 @@ REX_HOOK_RAW(sub_82525200) {
 // A second, partial reset only: sub_82521478 skips this loop on offline re-entries of other kinds (r15 = 0,
 // .19:~27040-27060). The guarantee is sub_82524D78's reset below (state 1 is the only way into state 2).
 REX_HOOK_RAW(sub_825249A0) {
-  const bool acc_active = acc::RuntimeActive();
+  const bool room_blocked = doa4_rpo_acc_blocked();
+  if (room_blocked) {
+    ResetAllOnlineRoomAccessoryState();
+  }
+  const bool acc_active = !room_blocked && acc::RuntimeActive();
   if (!sel::AnyOutfitsOrRemote() && !cf::AnyFilteredCharacters() && !acc_active) return __imp__sub_825249A0(ctx, base);
   const uint32_t s = ctx.r4.u32;
   const int player = sel::PlayerIndex(s);
@@ -893,7 +917,11 @@ REX_HOOK_RAW(sub_825249A0) {
 // Keep cf::LivePlayers() across state 1 so pressing B -> A on the same character restores the last costume set & cursor;
 // sub_825249A0 resets on fresh select screen entry and SyncCharacter resets when picking a different character.
 REX_HOOK_RAW(sub_82524D78) {
-  const bool acc_active = acc::RuntimeActive();
+  const bool room_blocked = doa4_rpo_acc_blocked();
+  if (room_blocked) {
+    ResetAllOnlineRoomAccessoryState();
+  }
+  const bool acc_active = !room_blocked && acc::RuntimeActive();
   if (!sel::AnyOutfitsOrRemote() && !cf::AnyFilteredCharacters() && !acc_active) return __imp__sub_82524D78(ctx, base);
   const uint32_t s = ctx.r5.u32;
   const int player = sel::PlayerIndex(s);
@@ -919,7 +947,11 @@ REX_HOOK_RAW(sub_82525848) {
   const uint32_t lr = uint32_t(ctx.lr);
   const int orig_r5 = int(ctx.r5.s32);
   const uint32_t context_r3 = ctx.r3.u32;
-  const bool acc_active = acc::RuntimeActive();
+  const bool room_blocked = doa4_rpo_acc_blocked();
+  if (room_blocked) {
+    ResetAllOnlineRoomAccessoryState();
+  }
+  const bool acc_active = !room_blocked && acc::RuntimeActive();
   if (!tls_committing_acc_confirm && acc_active && player >= 0 && sel::IsConfirmSite(lr) &&
       !sel::LivePlayers()[size_t(player)].open && !acc_sel::LivePlayers()[size_t(player)].open &&
       doa4_costume_filter_slot_allowed(base, player)) {
@@ -1010,5 +1042,14 @@ extern "C" void doa4_doa2u_preview_lookup_args(PPCContext& ctx, uint8_t* base) {
           : 0u;
   const std::optional<int> variant = sel::PreviewSubstitute(uint32_t(ctx.lr), &sel::LivePlayers()[size_t(player)],
                                                             character, costume, dims ? &*dims : nullptr, taken);
-  if (variant) ctx.r5.u64 = uint64_t(*variant);
+  if (variant) {
+    ctx.r5.u64 = uint64_t(*variant);
+  } else if (player >= 0 && player < sel::kPlayers) {
+    const PendingLevel3& pending = g_pending_l3[size_t(player)];
+    if (const std::optional<int> l3_var = acc_sel::PendingLevel3PreviewVariant(
+            doa4_rpo_acc_blocked(), pending.active, pending.from_color_list, pending.character, pending.costume,
+            pending.variant, character, costume)) {
+      ctx.r5.u64 = uint64_t(*l3_var);
+    }
+  }
 }

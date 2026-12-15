@@ -1605,6 +1605,10 @@ REX_HOOK_RAW(sub_8253A160) {
 
 // The commit's line (doa4_doa2u_hooks.cpp, the hook on sub_82525848, first thing on every path): what every slot holds
 // when a pick is committed. `player`: the select struct's index, -1 when it has none.
+extern "C" bool doa4_rpo_acc_blocked() {
+  return doa4::rpo::gate::InRoom() || doa4::rpo::gate::RetailOnly();
+}
+
 extern "C" void doa4_rpo_commit_line(uint8_t* base, int player) {
   if (!FixedIf(gate::InRoom())) return;
   static std::atomic<int> lines{0};
@@ -2695,8 +2699,9 @@ REX_HOOK_RAW(sub_829BB5D0) {
   __imp__sub_829BB5D0(ctx, base);
   uint64_t dyn_off = 0;
   uint64_t dyn_sz = 0;
-  if (ctx.r3.s32 >= 0 && doa4::acc::TryGetDynamicEntryInfo(static_cast<uint8_t>(ptid), entry, &dyn_off, &dyn_sz)) {
-    const uint32_t ptinfo_ea = Be32(base, 0x835C74A0u + 4u * ptid);
+  if (ctx.r3.s32 >= 0 && ptid <= 0xFFu && !doa4_rpo_acc_blocked() &&
+      doa4::acc::TryGetDynamicEntryInfo(static_cast<uint8_t>(ptid), entry, &dyn_off, &dyn_sz)) {
+    const uint32_t ptinfo_ea = Be32(base, 0x835974A0u + 4u * ptid);
     const uint32_t base_sector = ptinfo_ea != 0u ? Be32(base, ptinfo_ea + 276u) : 0u;
     const uint32_t sz32 = static_cast<uint32_t>(dyn_sz);
     const uint32_t sectors = (sz32 + 2047u) / 2048u;
@@ -2719,7 +2724,7 @@ REX_HOOK_RAW(sub_823FE870) {
       if (ctx.r31.u32 < doa4::costumes::kLoadSlotCount) {
         fighter_hint = static_cast<int>(ctx.r31.u32);
       } else {
-        fallback_mode = doa4::acc::MatchFallbackMode::kAnyFreeSlot;
+        fallback_mode = doa4::acc::MatchFallbackMode::kNone;
       }
     } else if (lr == 0x823E485Cu) {
       constexpr uint32_t kFightPlanRowBase = 0x830AD08Cu + 3u;
@@ -2735,14 +2740,15 @@ REX_HOOK_RAW(sub_823FE870) {
         if (rem >= 1u && rem <= doa4::costumes::kLoadSlotCount) {
           fighter_hint = static_cast<int>(doa4::costumes::kLoadSlotCount - rem);
         } else {
-          fallback_mode = doa4::acc::MatchFallbackMode::kAnyFreeSlot;
+          fallback_mode = doa4::acc::MatchFallbackMode::kNone;
         }
       }
     } else if (lr == 0x823EEAD0u) {
       fallback_mode = doa4::acc::MatchFallbackMode::kTeamParity;
     } else {
-      // Covers 0x823FEFD0 (sub_823FEF10 generic free-slot loader) and any other caller.
-      fallback_mode = doa4::acc::MatchFallbackMode::kAnyFreeSlot;
+      // Covers 0x823FEFD0 (sub_823FEF10 generic free-slot loader) and any other unmapped caller.
+      // Never borrow another fighter/team's AccessorySelection for unowned or CPU slots.
+      fallback_mode = doa4::acc::MatchFallbackMode::kNone;
     }
   }
   const auto read_slot_snaps = [&]() {
@@ -2811,9 +2817,13 @@ REX_HOOK_RAW(sub_823FE870) {
       (req_slot < doa4::costumes::kLoadSlotCount)
           ? static_cast<uint8_t>(req_slot)
           : doa4::acc::DetectChosenLoadSlot(req_slot, pre_snaps, read_slot_snaps());
+  const bool room_blocked = doa4_rpo_acc_blocked();
+  if (room_blocked && doa4::acc::RuntimeActive()) {
+    doa4::acc::ClearAllSelections();
+  }
   if (chosen_slot < doa4::costumes::kLoadSlotCount) {
     g_slot_is_preview[chosen_slot].store(is_preview, std::memory_order_release);
-    if (!is_preview && doa4::acc::RuntimeActive()) {
+    if (!is_preview && !room_blocked && doa4::acc::RuntimeActive()) {
       doa4::acc::BindMatchLoadSlot(static_cast<int>(chosen_slot), fighter_hint, req_char,
                                    fallback_mode);
     }
@@ -2868,9 +2878,19 @@ REX_HOOK_RAW(sub_823FE150) {
     const uint32_t ptr = Be32(base, doa4::costumes::kModelTable + 8u * c + 4u);
     return ptr ? ptr + 8u * m : 0u;
   };
+  const bool room_blocked = doa4_rpo_acc_blocked();
   if (status_before == 0u) {
     g_slot_active_dyn[slot].reset();
-    if (doa4::acc::RuntimeActive()) {
+    if (room_blocked) {
+      if (doa4::acc::RuntimeActive()) {
+        doa4::acc::ClearAllSelections();
+      }
+      if (g_slot_was_dyn[slot]) {
+        PutBe32(base, row + doa4::costumes::kLoadSlotPrevious, 0u);
+      }
+      g_slot_loaded_acc_gen[slot] = 0u;
+      g_slot_was_dyn[slot] = false;
+    } else if (doa4::acc::RuntimeActive()) {
       const uint32_t rec_addr = record_addr_for(ch, mdl);
       const bool is_preview = g_slot_is_preview[slot].load(std::memory_order_acquire);
       if (rec_addr != 0u) {
@@ -2886,10 +2906,10 @@ REX_HOOK_RAW(sub_823FE150) {
       g_slot_loaded_acc_gen[slot] = new_gen;
       g_slot_was_dyn[slot] = is_dyn;
     }
-  } else if (status_before > 10u) {
+  } else if (status_before > 10u || room_blocked) {
     g_slot_active_dyn[slot].reset();
   }
-  if (status_before <= 10u && g_slot_active_dyn[slot].has_value()) {
+  if (!room_blocked && status_before <= 10u && g_slot_active_dyn[slot].has_value()) {
     patch_record_addr = record_addr_for(ch, mdl);
     if (patch_record_addr != 0u) {
       saved_tpr = Be16(base, patch_record_addr);
@@ -2903,7 +2923,8 @@ REX_HOOK_RAW(sub_823FE150) {
     PutBe16(base, patch_record_addr, saved_tpr);
     PutBe16(base, patch_record_addr + 2u, saved_cat);
   }
-  if (status_before == 0u && base[row] == 1u && doa4::acc::RuntimeActive() && (base[row + 28u] & 2u) == 0u) {
+  if (!room_blocked && status_before == 0u && base[row] == 1u && doa4::acc::RuntimeActive() &&
+      (base[row + 28u] & 2u) == 0u) {
     PutBe32(base, row + 8u, static_cast<uint32_t>(doa4::acc::kDynamicSlotMaxTpr));
   }
   if (base[row] > 10u) {

@@ -207,16 +207,11 @@ const SlotState* SelectSlotLocked(const RuntimeState& s, int slot, bool is_previ
   if (bind.fighter_hint >= 0) {
     return full_matches(static_cast<size_t>(bind.fighter_hint));
   }
-  if (bind.fallback == MatchFallbackMode::kTeamParity ||
-      bind.fallback == MatchFallbackMode::kAnyFreeSlot) {
+  if (bind.fallback == MatchFallbackMode::kTeamParity) {
     if (const SlotState* exact = full_matches(ls)) return exact;
     if (const SlotState* twin = full_matches(ls ^ 2u)) return twin;
-    if (bind.fallback == MatchFallbackMode::kAnyFreeSlot) {
-      for (size_t f = 0; f < kMatchSlotCount; ++f) {
-        if (f == ls || f == (ls ^ 2u)) continue;
-        if (const SlotState* any = full_matches(f)) return any;
-      }
-    }
+  } else if (bind.fallback == MatchFallbackMode::kAnyFreeSlot) {
+    if (const SlotState* exact = full_matches(ls)) return exact;
   }
   return nullptr;
 }
@@ -507,6 +502,18 @@ std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool i
     }
   }
 
+  const SlotState* live = SelectSlotLocked(s, slot, is_preview, base_tpr, base_cat);
+  if (!live) {
+    return passthrough(false);
+  }
+  if (live->sel.Empty()) {
+    return passthrough(true);
+  }
+  const CacheKey live_key{live->character, base_tpr, base_cat, live->sel.head, live->sel.eyes, live->sel.feet};
+  if (!(live_key == key)) {
+    return passthrough(false);
+  }
+
   const std::pair<uint16_t, uint16_t> live_pair{
       static_cast<uint16_t>(s.dyn_first_file + 2u * out_idx),
       static_cast<uint16_t>(s.dyn_first_file + 2u * out_idx + 1u),
@@ -582,6 +589,19 @@ RuntimeStats GetRuntimeStats() {
   RuntimeState& s = State();
   std::lock_guard<std::mutex> lock(s.mu);
   return s.stats;
+}
+
+void ClearAllSelections() {
+  RuntimeState& s = State();
+  std::lock_guard<std::mutex> lock(s.mu);
+  s.slots = {};
+  for (OutputSlotState& out : s.out_slots) {
+    if (out.last_active_was_dynamic) {
+      out.last_active_was_dynamic = false;
+      ++out.generation;
+    }
+  }
+  s.match_bindings = {};
 }
 
 void ClearRuntime() {

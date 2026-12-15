@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "doa4_acc_recipe.h"
@@ -53,13 +54,22 @@ struct StepResult {
 };
 
 /// Returns true iff Level 3 accessory picker should open after costume/color confirm.
-bool ShouldOpenAccessories(bool is_doax2_suit, bool runtime_active);
+bool ShouldOpenAccessories(bool is_doax2_suit, bool runtime_active, bool online_room = false);
 
 /// Opens Level 3 for one player slot with all 3 rows reset to None (design = 0).
 void OpenLevel3(AccPlayerState& st, bool from_color_list);
 
 /// Resets one player slot's Level 3 state cleanly (open = false, rows/committed cleared).
 void ResetPlayer(std::array<AccPlayerState, 4>& players, int player);
+
+/// Resets all 4 player slots' Level 3 state cleanly.
+void ClearAllPlayers(std::array<AccPlayerState, 4>& players);
+
+/// Returns the underwear variant to substitute during Level 3 preview lookup when DOA2U Level 2 preview
+/// substitution returned std::nullopt (covers 1 x U outfits entered directly from Level 1).
+std::optional<int> PendingLevel3PreviewVariant(bool online_room, bool pending_active, bool from_color_list,
+                                               int pending_character, int pending_costume, int pending_variant,
+                                               int lookup_character, int lookup_costume);
 
 /// Advances Level 3 state for one frame of controller input (pressed bits + repeat directions).
 StepResult StepLevel3(AccPlayerState& st, int vert_step, int horiz_step, uint32_t pressed, int64_t now_ms);

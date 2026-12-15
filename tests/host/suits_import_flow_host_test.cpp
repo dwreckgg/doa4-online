@@ -1010,7 +1010,7 @@ int main() {
       sc::ImportResult r;
       r.outcome = sc::Outcome::kImported;
       r.suits_reconverted = false;
-      r.accessories = acc::AccJobResult{acc::AccJobStatus::kOk, 134, {}};
+      r.accessories = acc::AccJobResult{acc::AccJobStatus::kOk, 134, {}, {}};
       const auto flow = run_with_result(r);
       const auto lines = flow->ResultLines();
       check(lines.size() == 1 && lines[0] == "134 accessories imported (existing swimsuits kept).",
@@ -1023,7 +1023,7 @@ int main() {
       sc::ImportResult r;
       r.outcome = sc::Outcome::kImported;
       r.suits_reconverted = true;
-      r.accessories = acc::AccJobResult{acc::AccJobStatus::kSkippedNoItm, 0, "itm.afs not present"};
+      r.accessories = acc::AccJobResult{acc::AccJobStatus::kSkippedNoItm, 0, "itm.afs not present", {}};
       const auto flow = run_with_result(r);
       const auto lines = flow->ResultLines();
       check(lines.size() == 2 && lines[0] == "346 swimsuits imported." &&
@@ -1037,7 +1037,7 @@ int main() {
       sc::ImportResult r;
       r.outcome = sc::Outcome::kImported;
       r.suits_reconverted = true;
-      r.accessories = acc::AccJobResult{acc::AccJobStatus::kFailed, 10, "read error"};
+      r.accessories = acc::AccJobResult{acc::AccJobStatus::kFailed, 10, "read error", {}};
       const auto flow = run_with_result(r);
       const auto lines = flow->ResultLines();
       check(lines.size() == 2 && lines[0] == "346 swimsuits imported." &&
@@ -1051,7 +1051,7 @@ int main() {
       sc::ImportResult r;
       r.outcome = sc::Outcome::kImported;
       r.suits_reconverted = false;
-      r.accessories = acc::AccJobResult{acc::AccJobStatus::kFailed, 0, "boom"};
+      r.accessories = acc::AccJobResult{acc::AccJobStatus::kFailed, 0, "boom", {}};
       const auto flow = run_with_result(r);
       const auto lines = flow->ResultLines();
       check(lines.size() == 2 && lines[0] == "Existing swimsuits kept." &&

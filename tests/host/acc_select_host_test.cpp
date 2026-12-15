@@ -36,6 +36,31 @@ void TestShouldOpenAccessories() {
   // DOAX2 suit with no accessory pack loaded bypasses Level 3.
   CHECK(acc_sel::ShouldOpenAccessories(true, false) == false);
   CHECK(acc_sel::ShouldOpenAccessories(false, false) == false);
+  // Inside a DOA ONLINE room, Phase 1 Level 3 is gated off even for valid DOAX2 suits.
+  CHECK(acc_sel::ShouldOpenAccessories(true, true, /*online_room=*/true) == false);
+  CHECK(acc_sel::ShouldOpenAccessories(true, true, /*online_room=*/false) == true);
+}
+
+void TestOnlineRoomClearAndOneByUPreview() {
+  Group("OnlineRoomClearAndOneByUPreview");
+  std::array<acc_sel::AccPlayerState, 4> players{};
+  acc_sel::OpenLevel3(players[0], false);
+  acc_sel::OpenLevel3(players[2], true);
+  acc_sel::StepLevel3(players[0], 0, 1, 0, 100);
+  CHECK(players[0].open && players[2].open);
+  acc_sel::ClearAllPlayers(players);
+  for (const auto& p : players) {
+    CHECK(!p.open && !p.from_color_list && p.rows[0].design == 0);
+  }
+
+  // Finding 4: 1 x U (from_color_list == false) live Level 3 preview supplies pending.variant when active.
+  CHECK(acc_sel::PendingLevel3PreviewVariant(false, true, false, 10, 3, 2, 10, 3) == std::optional<int>(2));
+  // Mismatched char/costume, from_color_list == true, inactive, or inside online room must return nullopt.
+  CHECK(!acc_sel::PendingLevel3PreviewVariant(false, true, false, 10, 3, 2, 11, 3).has_value());
+  CHECK(!acc_sel::PendingLevel3PreviewVariant(false, true, false, 10, 3, 2, 10, 4).has_value());
+  CHECK(!acc_sel::PendingLevel3PreviewVariant(false, true, true, 10, 3, 2, 10, 3).has_value());
+  CHECK(!acc_sel::PendingLevel3PreviewVariant(false, false, false, 10, 3, 2, 10, 3).has_value());
+  CHECK(!acc_sel::PendingLevel3PreviewVariant(true, true, false, 10, 3, 2, 10, 3).has_value());
 }
 
 void TestFormatRowLabel() {
@@ -286,6 +311,7 @@ int main() {
   TestDebounceAndReviewFocus4();
   TestLivePlayersAndInactiveGuard();
   TestTagPanelsAndNonConfirmReset();
+  TestOnlineRoomClearAndOneByUPreview();
 
   if (g_failures == 0) {
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);

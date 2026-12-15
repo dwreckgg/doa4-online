@@ -21,12 +21,13 @@
 
 namespace doa4::acc {
 
-enum class AccJobStatus { kOk, kSkippedNoItm, kCancelled, kFailed };
+enum class AccJobStatus { kOk, kSkippedNoItm, kCancelled, kWrongDisc, kReadError, kFailed };
 
 struct AccJobResult {
   AccJobStatus status = AccJobStatus::kFailed;
   size_t converted = 0;
   std::string detail;
+  std::vector<std::string> mismatched;
 };
 
 struct AccJobOptions {
@@ -37,6 +38,9 @@ struct AccJobOptions {
                          const AccessoryRecipe& recipe)>
       convert;
   std::function<void(size_t done, size_t total)> on_staged_item;
+  std::function<void(uint64_t bytes_done)> on_check_bytes;
+  std::function<void()> on_writing;
+  std::function<void()> on_swapping;
 };
 
 // Runs the parallel accessory import into <user_data_root>/doax2_accessories/.

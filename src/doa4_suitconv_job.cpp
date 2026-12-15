@@ -1110,24 +1110,14 @@ struct ImportJob::Impl {
     }
     if (hooks.on_fast_path_suit_hashes) hooks.on_fast_path_suit_hashes(suit_hashes);
 
-    bool checked_space_and_probe = false;
+    bool entered_checking_space = false;
     std::string error;
     std::unique_ptr<InputSet> set;
 
     if (may_fast_path) {
       SetPhase(Phase::kCheckingSpace);
+      entered_checking_space = true;
       if (cancel.cancelled()) return fin(Outcome::kCancelled);
-      r.bytes_needed = acc::AccBytesNeeded(acc_recipes);
-      r.bytes_free = hooks.free_bytes ? hooks.free_bytes(ud) : DefaultFreeBytes(ud);
-      if (r.bytes_free + acc::ReclaimableAccStagingBytes(ud) < r.bytes_needed) {
-        return fin(Outcome::kNoSpace, "an import needs " + std::to_string(r.bytes_needed) + " bytes free in " +
-                                          Utf8(ud) + ", " + std::to_string(r.bytes_free) + " are");
-      }
-      {
-        std::string why;
-        if (!WriteProbe(ud, &why)) return fin(Outcome::kNoWriteAccess, why);
-      }
-      checked_space_and_probe = true;
 
       std::unique_ptr<InputSet> acc_set;
       {
@@ -1137,6 +1127,17 @@ struct ImportJob::Impl {
       }
       if (cancel.cancelled()) return fin(Outcome::kCancelled);
       if (acc_set && acc_set->HasArchive(ArcId::kItm)) {
+        r.bytes_needed = acc::AccBytesNeeded(acc_recipes);
+        r.bytes_free = hooks.free_bytes ? hooks.free_bytes(ud) : DefaultFreeBytes(ud);
+        if (r.bytes_free + acc::ReclaimableAccStagingBytes(ud) < r.bytes_needed) {
+          return fin(Outcome::kNoSpace, "an import needs " + std::to_string(r.bytes_needed) + " bytes free in " +
+                                            Utf8(ud) + ", " + std::to_string(r.bytes_free) + " are");
+        }
+        {
+          std::string why;
+          if (!WriteProbe(ud, &why)) return fin(Outcome::kNoWriteAccess, why);
+        }
+
         r.suits_reconverted = false;
         uint64_t acc_in_bytes = 0;
         for (const acc::AccessoryRecipe& rec : acc_recipes) acc_in_bytes += rec.tpr.size + rec.cat.size;
@@ -1154,6 +1155,30 @@ struct ImportJob::Impl {
 
         acc::AccJobOptions acc_opts = hooks.acc_options ? *hooks.acc_options : acc::AccJobOptions{};
         if (acc_opts.workers <= 0) acc_opts.workers = req.workers;
+        auto user_on_check_bytes = std::move(acc_opts.on_check_bytes);
+        acc_opts.on_check_bytes = [&, cb = std::move(user_on_check_bytes)](uint64_t done_bytes) {
+          if (cb) cb(done_bytes);
+          const uint64_t clamped = std::min(done_bytes, acc_in_bytes);
+          {
+            std::lock_guard<std::mutex> lk(mu);
+            prog.bytes_done = clamped;
+          }
+          if (acc_in_bytes > 0) {
+            Raise(kCheckWeight * double(clamped) / double(acc_in_bytes));
+          }
+        };
+        auto user_on_writing = std::move(acc_opts.on_writing);
+        acc_opts.on_writing = [&, cb = std::move(user_on_writing)]() {
+          if (cb) cb();
+          SetPhase(Phase::kWriting);
+          Raise(0.97);
+        };
+        auto user_on_swapping = std::move(acc_opts.on_swapping);
+        acc_opts.on_swapping = [&, cb = std::move(user_on_swapping)]() {
+          if (cb) cb();
+          SetPhase(Phase::kSwapping);
+          Raise(0.99);
+        };
         std::atomic<bool> conv_started{false};
         const acc::AccJobResult ar = [&] {
           Impl::ReadScope scope(me);
@@ -1181,13 +1206,17 @@ struct ImportJob::Impl {
         if (ar.status == acc::AccJobStatus::kCancelled || cancel.cancelled()) {
           return fin(Outcome::kCancelled, ar.detail);
         }
-        if (ar.status == acc::AccJobStatus::kFailed) {
+        if (ar.status == acc::AccJobStatus::kWrongDisc) {
+          r.mismatched_inputs = ar.mismatched;
+          return fin(Outcome::kWrongDisc, ar.detail);
+        }
+        if (ar.status == acc::AccJobStatus::kReadError) {
+          r.mismatched_inputs = ar.mismatched;
+          return fin(Outcome::kReadError, ar.detail);
+        }
+        if (ar.status != acc::AccJobStatus::kOk) {
           return fin(Outcome::kFailed, ar.detail);
         }
-        SetPhase(Phase::kWriting);
-        Raise(0.97);
-        SetPhase(Phase::kSwapping);
-        Raise(0.99);
         Log("accessories imported (fast path, existing swimsuits kept): " + std::to_string(ar.converted) + " item(s)");
         return fin(Outcome::kImported);
       }
@@ -1195,17 +1224,15 @@ struct ImportJob::Impl {
     }
 
     // 1. Space and write access.
-    if (!checked_space_and_probe) SetPhase(Phase::kCheckingSpace);
+    if (!entered_checking_space) SetPhase(Phase::kCheckingSpace);
     if (cancel.cancelled()) return fin(Outcome::kCancelled);
     r.bytes_needed = BytesNeeded(hooks.suits);
-    if (!checked_space_and_probe) {
-      r.bytes_free = hooks.free_bytes ? hooks.free_bytes(ud) : DefaultFreeBytes(ud);
-    }
+    r.bytes_free = hooks.free_bytes ? hooks.free_bytes(ud) : DefaultFreeBytes(ud);
     // A leftover .new that the recovery below deletes or replaces (ours, marked or owner-less) gives its bytes back first.
     if (r.bytes_free + ReclaimableBytes(nw) < r.bytes_needed)
       return fin(Outcome::kNoSpace, "an import needs " + std::to_string(r.bytes_needed) + " bytes free in " + Utf8(ud) +
                                         ", " + std::to_string(r.bytes_free) + " are");
-    if (!checked_space_and_probe) {
+    {
       std::string why;
       if (!WriteProbe(ud, &why)) return fin(Outcome::kNoWriteAccess, why);
     }
@@ -1395,8 +1422,16 @@ struct ImportJob::Impl {
         prog.acc_total = int(acc_recipes.size());
         prog.acc_done = 0;
       }
+      SetPhase(Phase::kConverting);
       acc::AccJobOptions acc_opts = hooks.acc_options ? *hooks.acc_options : acc::AccJobOptions{};
       if (acc_opts.workers <= 0) acc_opts.workers = req.workers;
+      bool entered_acc_writing = false;
+      auto user_on_writing = std::move(acc_opts.on_writing);
+      acc_opts.on_writing = [&, cb = std::move(user_on_writing)]() {
+        if (cb) cb();
+        entered_acc_writing = true;
+        SetPhase(Phase::kWriting);
+      };
       const acc::AccJobResult ar = [&] {
         Impl::ReadScope scope(me);
         return acc::RunAccImportJobForTest(
@@ -1415,6 +1450,9 @@ struct ImportJob::Impl {
       if (ar.status == acc::AccJobStatus::kCancelled || cancel.cancelled()) {
         return abandon(Outcome::kCancelled, "cancelled");
       }
+      if (!entered_acc_writing) {
+        SetPhase(Phase::kWriting);
+      }
       if (ar.status == acc::AccJobStatus::kOk) {
         Log("accessories imported: " + std::to_string(ar.converted) + " item(s)");
       } else if (ar.status == acc::AccJobStatus::kSkippedNoItm) {
@@ -1424,7 +1462,7 @@ struct ImportJob::Impl {
       }
     } else {
       r.accessories = acc::AccJobResult{acc::AccJobStatus::kSkippedNoItm, 0,
-                                        "itm.afs not found on DOAX2 source; accessories skipped"};
+                                        "itm.afs not found on DOAX2 source; accessories skipped", {}};
       Log("accessories skipped: itm.afs not found on DOAX2 source");
     }
 

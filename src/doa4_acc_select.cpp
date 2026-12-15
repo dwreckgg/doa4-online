@@ -46,8 +46,8 @@ void ClearPendingPreview(AccPlayerState& st) {
 
 }  // namespace
 
-bool ShouldOpenAccessories(bool is_doax2_suit, bool runtime_active) {
-  return is_doax2_suit && runtime_active;
+bool ShouldOpenAccessories(bool is_doax2_suit, bool runtime_active, bool online_room) {
+  return !online_room && is_doax2_suit && runtime_active;
 }
 
 void OpenLevel3(AccPlayerState& st, bool from_color_list) {
@@ -62,6 +62,20 @@ void OpenLevel3(AccPlayerState& st, bool from_color_list) {
 void ResetPlayer(std::array<AccPlayerState, 4>& players, int player) {
   if (player < 0 || player >= int(players.size())) return;
   players[size_t(player)] = AccPlayerState{};
+}
+
+void ClearAllPlayers(std::array<AccPlayerState, 4>& players) {
+  for (int p = 0; p < int(players.size()); ++p) {
+    ResetPlayer(players, p);
+  }
+}
+
+std::optional<int> PendingLevel3PreviewVariant(bool online_room, bool pending_active, bool from_color_list,
+                                               int pending_character, int pending_costume, int pending_variant,
+                                               int lookup_character, int lookup_costume) {
+  if (online_room || !pending_active || from_color_list) return std::nullopt;
+  if (pending_character != lookup_character || pending_costume != lookup_costume) return std::nullopt;
+  return pending_variant;
 }
 
 acc::AccessorySelection CurrentSelection(const AccPlayerState& st) {
