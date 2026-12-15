@@ -120,6 +120,13 @@ jobs:
               sys.exit(1)
           print(f"Runtime libraries & ABI floor OK ({len(targets)} binaries/libraries checked)")
           PY
+          spdlog_exports=$(nm -D --defined-only "$build/librexbase.so" | grep -i spdlog || true)
+          if [ -n "$spdlog_exports" ]; then
+            echo "librexbase.so unexpectedly exports spdlog symbols:"
+            echo "$spdlog_exports" | head -n 30
+            exit 1
+          fi
+          echo "Verified librexbase.so exports 0 spdlog symbols"
       - name: Run SDK GPU host test (upload_segment)
         working-directory: rexglue-sdk
         run: |
