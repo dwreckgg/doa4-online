@@ -646,7 +646,7 @@ void TestParallelAccJobAndCancel() {
         opts);
     CK(jr.status == acc::AccJobStatus::kOk);
     CK(jr.converted == 6);
-    CK(!progress_steps.empty() && progress_steps.back() == 6);
+    CK(progress_steps == (std::vector<size_t>{0, 1, 2, 3, 4, 5, 6}));
     CK(!fs::exists(ud / "doax2_accessories.staging"));
     CK(!fs::exists(ud / "doax2_accessories.old"));
     const fs::path acc_dir = ud / "doax2_accessories";
@@ -729,6 +729,48 @@ void TestParallelAccJobAndCancel() {
     }
   }
 
+  // Out-of-order worker completion must still emit strictly sequential monotonic progress 0..total
+  {
+    const SynthAccWorld acc_race(16);
+    const fs::path race_disc = root / "race_disc";
+    WriteBytes(race_disc / "itm.afs", acc_race.itm_afs);
+    std::vector<sc::EntryRef> race_refs;
+    for (const auto& rec : acc_race.recipes) {
+      race_refs.push_back(rec.tpr);
+      race_refs.push_back(rec.cat);
+    }
+    std::string rerr;
+    auto race_inputs = sc::InputSet::Open(race_disc, {}, race_refs, {}, &rerr);
+    CK(race_inputs != nullptr);
+    if (race_inputs) {
+      sc::CancelToken cancel;
+      std::vector<size_t> steps;
+      acc::AccJobOptions opts;
+      opts.recipes = acc_race.recipes;
+      opts.workers = 4;
+      opts.convert = [&](std::span<const uint8_t>, std::span<const uint8_t>, const acc::AccessoryRecipe& rec) {
+        if ((rec.id % 2u) == 1u) std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        acc::AccChunk ch;
+        ch.bytes = Seeded(2000u + static_cast<uint32_t>(rec.id), 64);
+        return ch;
+      };
+      const fs::path race_ud = root / "ud_race";
+      const acc::AccJobResult jr = acc::RunAccImportJobForTest(
+          *race_inputs, race_ud, cancel,
+          [&](size_t done, size_t total) {
+            CK(total == 16);
+            if ((done % 2u) == 1u) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            if (!steps.empty()) CK(done == steps.back() + 1);
+            steps.push_back(done);
+          },
+          opts);
+      CK(jr.status == acc::AccJobStatus::kOk);
+      CK(jr.converted == 16);
+      CK(steps.size() == 17);
+      for (size_t k = 0; k < steps.size(); ++k) CK(steps[k] == k);
+    }
+  }
+
   fs::remove_all(root, ec);
 }
 
@@ -755,10 +797,12 @@ void TestAccessoriesOnlyFastPath() {
   // Case A: missing doax2_accessories/ -> fast path via ImportJob::StartForTest
   {
     std::atomic<int> suit_converts{0};
+    bool hashes_reported = false;
+    size_t suit_hashes = 999999;
     sc::ImportRequest req;
     req.doax2 = disc_dir;
     req.user_data = ud;
-    req.workers = 2;
+    req.workers = 4;
 
     sc::Hooks h;
     h.suits = suits_world.suits;
@@ -771,10 +815,35 @@ void TestAccessoriesOnlyFastPath() {
     };
     acc::AccJobOptions acc_opts;
     acc_opts.recipes = acc_world.recipes;
-    acc_opts.workers = 2;
+    acc_opts.workers = 4;
+    acc_opts.convert = [&](std::span<const uint8_t> tpr, std::span<const uint8_t> cat,
+                           const acc::AccessoryRecipe& rec) {
+      if ((rec.id % 2u) == 1u) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      return acc::ConvertAccessory(tpr, cat, rec);
+    };
     h.acc_options = acc_opts;
+    h.on_fast_path_suit_hashes = [&](size_t n) {
+      hashes_reported = true;
+      suit_hashes = n;
+    };
 
-    const sc::ImportResult r = WaitAndGetResult(sc::ImportJob::StartForTest(req, std::move(h)));
+    auto job = sc::ImportJob::StartForTest(req, std::move(h));
+    int max_acc_done = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (!job->done() && std::chrono::steady_clock::now() < deadline) {
+      const sc::Progress p = job->progress();
+      CK(p.acc_done >= max_acc_done);
+      if (p.acc_total > 0) CK(p.acc_done <= p.acc_total);
+      max_acc_done = std::max(max_acc_done, p.acc_done);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CK(job->done());
+    const sc::Progress final_p = job->progress();
+    CK(final_p.acc_done >= max_acc_done);
+    CK(final_p.acc_total == 6 && final_p.acc_done == 6);
+    const sc::ImportResult r = job->result();
+    CK(hashes_reported);
+    CK(suit_hashes == suits_world.suits.size() * 2);
     CK(r.outcome == sc::Outcome::kImported);
     CK(r.suits_reconverted == false);
     CK(suit_converts.load() == 0);
@@ -839,6 +908,120 @@ void TestAccessoriesOnlyFastPath() {
     CK(acc::VerifyAccImportFolder(ud / "doax2_accessories", sc::kConverterWord, acc_world.recipes).empty());
     const auto lines = flow.ResultLines();
     CK(!lines.empty() && lines[0].find("6 accessories imported") != std::string::npos);
+  }
+
+  // Case C & D: older converter word ("proto-3c") and already-verified accessories skip hashing doax2_suits files
+  {
+    const SynthArchive chr = MakeArchive(sc::ArcId::kChr, {128}, 21);
+    const SynthArchive werone = MakeArchive(sc::ArcId::kWerone, {128}, 22);
+    const SynthArchive wertwo = MakeArchive(sc::ArcId::kWertwo, {128}, 23);
+    const SynthArchive chrone = MakeArchive(sc::ArcId::kChrone, {128}, 24);
+    SynthTable disc_tab, game_tab;
+    disc_tab.Add(chr, 0);
+    disc_tab.Add(werone, 0);
+    disc_tab.Add(wertwo, 0);
+    game_tab.Add(chrone, 0);
+
+    const fs::path full_disc = root / "full_disc";
+    const fs::path game_dir = root / "game";
+    WriteBytes(full_disc / "chr.afs", chr.file);
+    WriteBytes(full_disc / "werone.afs", werone.file);
+    WriteBytes(full_disc / "wertwo.afs", wertwo.file);
+    WriteBytes(full_disc / "itm.afs", acc_world.itm_afs);
+    WriteBytes(game_dir / "chrone.afs", chrone.file);
+
+    const fs::path ud_old = root / "ud_old_word";
+    suits_world.WriteVerifiedSuits(ud_old / "doax2_suits", "proto-3c");
+
+    const auto make_hooks = [&](std::atomic<int>& suit_converts, bool& hashes_reported, size_t& suit_hashes) {
+      sc::Hooks h;
+      h.suits = suits_world.suits;
+      h.girls = suits_world.girls;
+      h.disc = disc_tab.refs;
+      h.game = game_tab.refs;
+      h.free_bytes = [](const fs::path&) { return 1ull << 40; };
+      h.read_inputs = [&](sc::InputSet& s, const sc::SuitRecipe&, const sc::GirlRecipe&) {
+        sc::SuitInputs in;
+        in.body_tpr = s.Read(disc_tab.refs[0]);
+        return in;
+      };
+      h.convert = [&](const sc::SuitRecipe& s, const sc::GirlRecipe&, const sc::SuitInputs&,
+                      const sc::CancelToken&, sc::ConvertFailure*) -> std::optional<sc::SuitOutput> {
+        ++suit_converts;
+        const size_t idx = static_cast<size_t>(&s - suits_world.suits.data());
+        return suits_world.outs[idx];
+      };
+      acc::AccJobOptions acc_opts;
+      acc_opts.recipes = acc_world.recipes;
+      acc_opts.workers = 4;
+      acc_opts.convert = [&](std::span<const uint8_t> tpr, std::span<const uint8_t> cat,
+                             const acc::AccessoryRecipe& rec) {
+        if ((rec.id % 2u) == 1u) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return acc::ConvertAccessory(tpr, cat, rec);
+      };
+      h.acc_options = acc_opts;
+      h.on_fast_path_suit_hashes = [&](size_t n) {
+        hashes_reported = true;
+        suit_hashes = n;
+      };
+      return h;
+    };
+
+    // Case C: older converter word ("proto-3c") rejects fast path before hashing any suit files
+    {
+      sc::ImportRequest req;
+      req.doax2 = full_disc;
+      req.game_root = game_dir;
+      req.user_data = ud_old;
+      req.workers = 4;
+      std::atomic<int> suit_converts{0};
+      bool hashes_reported = false;
+      size_t suit_hashes = 999999;
+
+      auto job = sc::ImportJob::StartForTest(req, make_hooks(suit_converts, hashes_reported, suit_hashes));
+      int max_acc_done = 0;
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+      while (!job->done() && std::chrono::steady_clock::now() < deadline) {
+        const sc::Progress p = job->progress();
+        CK(p.acc_done >= max_acc_done);
+        if (p.acc_total > 0) CK(p.acc_done <= p.acc_total);
+        max_acc_done = std::max(max_acc_done, p.acc_done);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      CK(job->done());
+      const sc::Progress final_p = job->progress();
+      CK(final_p.acc_done >= max_acc_done && final_p.acc_done == 6 && final_p.acc_total == 6);
+      const sc::ImportResult r = job->result();
+      CK(hashes_reported);
+      CK(suit_hashes == 0);
+      CK(r.outcome == sc::Outcome::kImported);
+      CK(r.suits_reconverted == true);
+      CK(suit_converts.load() == int(suits_world.suits.size()));
+      CK(r.accessories.has_value() && r.accessories->status == acc::AccJobStatus::kOk);
+      CK(sc::VerifyImportFolder(ud_old / "doax2_suits").empty());
+      CK(acc::VerifyAccImportFolder(ud_old / "doax2_accessories", sc::kConverterWord, acc_world.recipes).empty());
+    }
+
+    // Case D: re-import when accessories are already verified at proto-4a short-circuits without hashing suit files
+    {
+      sc::ImportRequest req;
+      req.doax2 = full_disc;
+      req.game_root = game_dir;
+      req.user_data = ud_old;
+      req.workers = 2;
+      std::atomic<int> suit_converts{0};
+      bool hashes_reported = false;
+      size_t suit_hashes = 999999;
+
+      const sc::ImportResult r =
+          WaitAndGetResult(sc::ImportJob::StartForTest(req, make_hooks(suit_converts, hashes_reported, suit_hashes)));
+      CK(hashes_reported);
+      CK(suit_hashes == 0);
+      CK(r.outcome == sc::Outcome::kImported);
+      CK(r.suits_reconverted == true);
+      CK(suit_converts.load() == int(suits_world.suits.size()));
+      CK(r.accessories.has_value() && r.accessories->status == acc::AccJobStatus::kOk);
+    }
   }
 
   fs::remove_all(root, ec);

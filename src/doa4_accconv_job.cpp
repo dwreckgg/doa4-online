@@ -620,12 +620,17 @@ AccJobResult RunAccImportJobForTest(suitconv::InputSet& inputs,
 
   const size_t total = options.recipes.size();
   std::mutex prog_mu;
-  auto report_progress = [&](size_t done) {
-    if (!progress) return;
+  size_t done_count = 0;
+  auto report_item_done = [&]() -> size_t {
     std::lock_guard<std::mutex> lk(prog_mu);
-    progress(done, total);
+    const size_t d = ++done_count;
+    if (progress) progress(d, total);
+    return d;
   };
-  report_progress(0);
+  if (progress) {
+    std::lock_guard<std::mutex> lk(prog_mu);
+    progress(0, total);
+  }
 
   int workers = options.workers;
   if (workers <= 0) {
@@ -636,7 +641,6 @@ AccJobResult RunAccImportJobForTest(suitconv::InputSet& inputs,
 
   std::vector<AccManifestEntry> entries(total);
   std::atomic<size_t> next{0};
-  std::atomic<size_t> done_count{0};
   std::atomic<bool> abort_all{false};
   std::mutex fail_mu;
   AccJobStatus fail_status = AccJobStatus::kOk;
@@ -707,9 +711,8 @@ AccJobResult RunAccImportJobForTest(suitconv::InputSet& inputs,
             entry.sha1 = sha1;
             entries[i] = std::move(entry);
 
-            const size_t d = ++done_count;
+            const size_t d = report_item_done();
             if (options.on_staged_item) options.on_staged_item(d, total);
-            report_progress(d);
           } catch (const std::exception& e) {
             record_fail(cancel.cancelled() ? AccJobStatus::kCancelled : AccJobStatus::kFailed, e.what());
             break;

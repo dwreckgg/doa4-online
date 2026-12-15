@@ -163,6 +163,8 @@ struct Hooks {
   int crash_at_write = 0;
   // Optional overrides for the accessory conversion pass (default: AllAccessories() + ConvertAccessory).
   std::optional<acc::AccJobOptions> acc_options;
+  // Test seam: called after the fast-path preflight check with the number of doax2_suits chunk files SHA-1 hashed.
+  std::function<void(size_t)> on_fast_path_suit_hashes;
 };
 
 class ImportJob {

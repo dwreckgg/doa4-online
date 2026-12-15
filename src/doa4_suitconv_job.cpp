@@ -347,13 +347,16 @@ bool HashFile(const fs::path& p, uint64_t* size, std::string* sha1, const Cancel
 }
 #endif
 
-std::string VerifyImpl(const fs::path& folder, const CancelToken* cancel, std::string* out_converter = nullptr) {
+std::string VerifyImpl(const fs::path& folder, const CancelToken* cancel, std::string_view expected_converter = {},
+                       size_t* files_hashed = nullptr) {
   std::string text;
   if (!ReadWholeFile(folder / L"manifest.txt", kManifestLimit, &text))
     return "no manifest.txt in " + Utf8(folder);
   const dsuits::ParseResult parsed = dsuits::ParseManifest(text);
   if (!parsed.manifest) return "manifest.txt: " + parsed.error;
-  if (out_converter) *out_converter = parsed.manifest->converter;
+  if (!expected_converter.empty() && parsed.manifest->converter != expected_converter)
+    return "manifest.txt: converter '" + parsed.manifest->converter + "', expected '" +
+           std::string(expected_converter) + "'";
   if (parsed.manifest->suits.empty()) return "manifest.txt lists no suits";
   for (const dsuits::Suit& s : parsed.manifest->suits) {
     if (!dsuits::IsPick(s)) return s.Label() + ": not one of the picks";
@@ -363,6 +366,7 @@ std::string VerifyImpl(const fs::path& folder, const CancelToken* cancel, std::s
       uint64_t size = 0;
       std::string sha;
       if (!Exists(p)) return f->name + ": missing";
+      if (files_hashed) ++(*files_hashed);
       if (!HashFile(p, &size, &sha, cancel)) {
         if (cancel && cancel->cancelled()) return "cancelled";
         return f->name + ": cannot be read";
@@ -375,9 +379,9 @@ std::string VerifyImpl(const fs::path& folder, const CancelToken* cancel, std::s
   return {};
 }
 
-bool IsVerifiedSuitsAt(const fs::path& folder, std::string_view word, const CancelToken* cancel) {
-  std::string converter;
-  return VerifyImpl(folder, cancel, &converter).empty() && converter == word;
+bool IsVerifiedSuitsAt(const fs::path& folder, std::string_view word, const CancelToken* cancel,
+                       size_t* files_hashed = nullptr) {
+  return VerifyImpl(folder, cancel, word, files_hashed).empty();
 }
 
 // ---- the swap ----------------------------------------------------------------------------------------------------
@@ -1097,11 +1101,14 @@ struct ImportJob::Impl {
 
     const auto acc_recipes = hooks.acc_options ? hooks.acc_options->recipes : acc::AllAccessories();
     const std::string_view acc_word = hooks.acc_options ? hooks.acc_options->converter_word : kConverterWord;
-    const bool acc_already_ok = acc::VerifyAccImportFolder(ud / L"doax2_accessories", acc_word, acc_recipes).empty();
-    const bool suits_already_ok =
-        !Exists(nw) && !Exists(Old(ud)) && IsVerifiedSuitsAt(Cur(ud), kConverterWord, &cancel);
-    if (cancel.cancelled()) return fin(Outcome::kCancelled);
-    const bool may_fast_path = suits_already_ok && !acc_already_ok;
+    size_t suit_hashes = 0;
+    bool may_fast_path = false;
+    if (!Exists(nw) && !Exists(Old(ud)) && Exists(Cur(ud) / L"manifest.txt")) {
+      const bool acc_already_ok = acc::VerifyAccImportFolder(ud / L"doax2_accessories", acc_word, acc_recipes).empty();
+      may_fast_path = !acc_already_ok && IsVerifiedSuitsAt(Cur(ud), kConverterWord, &cancel, &suit_hashes);
+      if (cancel.cancelled()) return fin(Outcome::kCancelled);
+    }
+    if (hooks.on_fast_path_suit_hashes) hooks.on_fast_path_suit_hashes(suit_hashes);
 
     bool checked_space_and_probe = false;
     std::string error;
@@ -1163,7 +1170,7 @@ struct ImportJob::Impl {
                 }
                 {
                   std::lock_guard<std::mutex> lk(mu);
-                  prog.acc_done = int(done);
+                  prog.acc_done = std::max(prog.acc_done, int(done));
                   prog.acc_total = int(total);
                 }
                 Raise(kCheckWeight + kConvertWeight * double(done) / double(std::max<size_t>(total, 1)));
@@ -1397,7 +1404,7 @@ struct ImportJob::Impl {
             [&](size_t done, size_t total) {
               {
                 std::lock_guard<std::mutex> lk(mu);
-                prog.acc_done = int(done);
+                prog.acc_done = std::max(prog.acc_done, int(done));
                 prog.acc_total = int(total);
               }
               Raise(0.98 + 0.015 * double(done) / double(std::max<size_t>(total, 1)));
