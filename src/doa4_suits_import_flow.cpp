@@ -34,7 +34,8 @@ struct Shared {
 
 bool SameProgress(const Progress& a, const Progress& b) {
   return a.phase == b.phase && a.suits_done == b.suits_done && a.suits_total == b.suits_total &&
-         a.bytes_done == b.bytes_done && a.bytes_total == b.bytes_total && a.fraction == b.fraction;
+         a.bytes_done == b.bytes_done && a.bytes_total == b.bytes_total && a.fraction == b.fraction &&
+         a.acc_done == b.acc_done && a.acc_total == b.acc_total && a.accessories_only == b.accessories_only;
 }
 
 bool ClearsPending(Outcome o) {
@@ -91,13 +92,17 @@ std::string PhaseText(const Progress& progress) {
     case Phase::kCheckingGame:
       return std::string(kPhaseCheckingGame);
     case Phase::kConverting: {
+      if (progress.acc_total > 0 && (progress.accessories_only || progress.suits_done >= progress.suits_total)) {
+        const int shown = std::min(progress.acc_done + 1, progress.acc_total);
+        return "Building accessory " + Count(shown) + " of " + Count(progress.acc_total);
+      }
       const int shown = std::min(progress.suits_done + 1, progress.suits_total);
       return "Building swimsuit " + Count(shown) + " of " + Count(progress.suits_total);
     }
     case Phase::kWriting:
-      return std::string(kPhaseWriting);
+      return progress.accessories_only ? std::string("Writing the accessories") : std::string(kPhaseWriting);
     case Phase::kSwapping:
-      return std::string(kPhaseSwapping);
+      return progress.accessories_only ? std::string("Putting the accessories in place") : std::string(kPhaseSwapping);
     case Phase::kDone:
       return std::string(kPhaseDone);
   }
@@ -281,6 +286,18 @@ void Flow::OnResult(ImportResult result, const Progress& p) {
     result.detail = "the import ended without a result";
   }
   Log("import: result " + std::string(OutcomeName(result.outcome)));
+  if (!result.suits_reconverted) Log("import: fast path (existing swimsuits kept)");
+  if (result.accessories) {
+    const char* st = "unknown";
+    switch (result.accessories->status) {
+      case acc::AccJobStatus::kOk: st = "kOk"; break;
+      case acc::AccJobStatus::kSkippedNoItm: st = "kSkippedNoItm"; break;
+      case acc::AccJobStatus::kCancelled: st = "kCancelled"; break;
+      case acc::AccJobStatus::kFailed: st = "kFailed"; break;
+    }
+    Log("import: accessories " + std::string(st) + " converted=" + Count(int(result.accessories->converted)) +
+        (result.accessories->detail.empty() ? "" : " (" + result.accessories->detail + ")"));
+  }
   for (const auto& s : result.skipped) Log("import: skipped " + s.label + ": " + s.stage + ": " + s.why);
   for (const auto& d : result.differs_from_reference) Log("import: differs " + d);
   if (ClearsPending(result.outcome) && fx_.save_pending) {
@@ -310,8 +327,10 @@ bool Flow::folder_may_have_changed() const {
 }
 
 bool Flow::auto_start() const {
+  const bool acc_failed = result_ && result_->accessories &&
+                          result_->accessories->status == acc::AccJobStatus::kFailed;
   return mode_ != Mode::kMenu && stage_ == Stage::kResult && result_ && result_->outcome == Outcome::kImported &&
-         result_->differs_from_reference.empty();
+         result_->differs_from_reference.empty() && !acc_failed;
 }
 
 bool Flow::can_retry() const {
@@ -341,16 +360,47 @@ std::vector<std::string> Flow::ResultLines() const {
   const auto with_detail = [&](const std::string& head) {
     return r.detail.empty() ? head + ". Nothing was changed." : head + " (" + r.detail + "). Nothing was changed.";
   };
+  const auto append_acc_line = [&] {
+    if (!r.accessories) return;
+    const auto& acc = *r.accessories;
+    switch (acc.status) {
+      case acc::AccJobStatus::kOk:
+        lines.push_back(Count(int(acc.converted)) + " accessories imported.");
+        break;
+      case acc::AccJobStatus::kSkippedNoItm:
+        lines.push_back("Accessories skipped (itm.afs not found on the DOAX2 source).");
+        break;
+      case acc::AccJobStatus::kFailed:
+        lines.push_back(acc.detail.empty() ? "Accessories could not be imported."
+                                           : "Accessories could not be imported (" + acc.detail + ").");
+        break;
+      case acc::AccJobStatus::kCancelled:
+        break;
+    }
+  };
   // (1) the outcome's own lines
   switch (r.outcome) {
     case Outcome::kRunning:
       break;
     case Outcome::kImported:
-      lines.push_back(Count(total - skipped) + " swimsuits imported.");
+      if (!r.suits_reconverted) {
+        if (r.accessories && r.accessories->status == acc::AccJobStatus::kOk) {
+          lines.push_back(Count(int(r.accessories->converted)) + " accessories imported (existing swimsuits kept).");
+        } else if (r.accessories && r.accessories->status == acc::AccJobStatus::kSkippedNoItm) {
+          lines.push_back("Existing swimsuits kept. Accessories skipped (itm.afs not found on the DOAX2 source).");
+        } else {
+          lines.push_back("Existing swimsuits kept.");
+          append_acc_line();
+        }
+      } else {
+        lines.push_back(Count(total - skipped) + " swimsuits imported.");
+        append_acc_line();
+      }
       break;
     case Outcome::kImportedWithSkips:
       lines.push_back(Count(total - skipped) + " swimsuits imported, " + Count(skipped) + " skipped:");
       skip_lines();
+      append_acc_line();
       break;
     case Outcome::kNothingImported:
       lines.push_back("No swimsuit could be built:");
@@ -387,6 +437,9 @@ std::vector<std::string> Flow::ResultLines() const {
   if (r.outcome == Outcome::kSwapPending && skipped > 0) {
     lines.push_back(Count(skipped) + " skipped:");
     skip_lines();
+  }
+  if (r.outcome == Outcome::kSwapPending) {
+    append_acc_line();
   }
   // (3) after any outcome
   if (!r.differs_from_reference.empty()) {

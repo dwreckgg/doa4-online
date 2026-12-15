@@ -77,6 +77,7 @@
 #include <string_view>
 #include <vector>
 
+#include "doa4_accconv_job.h"
 #include "doa4_suitconv.h"
 #include "doa4_suitconv_inputs.h"
 #include "doa4_suitconv_recipe.h"
@@ -100,6 +101,8 @@ struct Progress {
   int suits_done = 0, suits_total = 0;  // suits converted and written, or skipped
   uint64_t bytes_done = 0, bytes_total = 0;  // input bytes hashed by the two checks, and the checks' total
   double fraction = 0;  // never decreases: checks 15%, conversion 80%, writing and the swap 5%
+  int acc_done = 0, acc_total = 0;      // accessories converted (when itm.afs is present)
+  bool accessories_only = false;        // true on the accessories-only fast path
 };
 
 enum class Outcome {
@@ -118,6 +121,8 @@ struct ImportResult {
   std::vector<std::string> mismatched_inputs;       // entry labels from the failed check
   uint64_t bytes_needed = 0, bytes_free = 0;
   std::string detail;
+  bool suits_reconverted = true;                    // false when verified proto-4a suits were kept via fast path
+  std::optional<acc::AccJobResult> accessories;
 };
 
 // What a test can replace. Every member is defaulted, and the default is production: an empty function means the
@@ -156,6 +161,8 @@ struct Hooks {
   std::function<void()> between_renames;
   // The Nth file write writes half of its bytes and the job ends at once, leaving the disk as a crash would; 0 = none.
   int crash_at_write = 0;
+  // Optional overrides for the accessory conversion pass (default: AllAccessories() + ConvertAccessory).
+  std::optional<acc::AccJobOptions> acc_options;
 };
 
 class ImportJob {

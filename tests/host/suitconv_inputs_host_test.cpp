@@ -1186,6 +1186,164 @@ int main() {
     TestCancel(s);
     TestReadAfterChangeThrows(s, f);
     TestEightThreads(s, f);
+    {
+      using namespace doa4::suitconv;
+      const auto check = [&](bool cond, const char* msg) {
+        ++g_checks;
+        if (!cond) {
+          ++g_failures;
+          std::printf("FAIL optional_itm: %s\n", msg);
+        }
+      };
+      const auto write_bin = [&](const fs::path& p, const std::vector<uint8_t>& data) {
+        fs::create_directories(p.parent_path());
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        check(static_cast<bool>(out), "open temp archive");
+        if (!data.empty()) {
+          out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        }
+        out.flush();
+        check(static_cast<bool>(out), "flush temp archive");
+      };
+      const auto put32 = [](std::vector<uint8_t>& dst, size_t off, uint32_t v) {
+        for (size_t i = 0; i < 4; ++i) dst[off + i] = static_cast<uint8_t>((v >> (8 * i)) & 0xFFu);
+      };
+      const auto make_single_afs = [&](const std::string& payload) {
+        const size_t data_off = 0x800;
+        const size_t padded = ((payload.size() + 2047u) / 2048u) * 2048u;
+        const size_t names_off = data_off + (padded == 0 ? 2048u : padded);
+        const size_t total = ((names_off + 48u + 2047u) / 2048u) * 2048u;
+        std::vector<uint8_t> buf(total, 0);
+        buf[0] = 'A';
+        buf[1] = 'F';
+        buf[2] = 'S';
+        buf[3] = 0;
+        put32(buf, 4, 1u);
+        put32(buf, 8, static_cast<uint32_t>(data_off));
+        put32(buf, 12, static_cast<uint32_t>(payload.size()));
+        for (size_t i = 0; i < payload.size(); ++i) buf[data_off + i] = static_cast<uint8_t>(payload[i]);
+        put32(buf, 16, static_cast<uint32_t>(names_off));
+        put32(buf, 20, 48u);
+        buf[names_off] = 'e';
+        buf[names_off + 1] = '0';
+        return buf;
+      };
+
+      const fs::path opt_root = fs::temp_directory_path() / "doa4_suitconv_inputs_optional_itm";
+      std::error_code opt_ec;
+      fs::remove_all(opt_root, opt_ec);
+
+      const std::string kPayload = "DOAX2_OPT_ITM";
+      constexpr const char* kPayloadSha1 = "7abcaad64808ca223343c8d6d744d09b8f855273";
+      const std::vector<uint8_t> afs_bytes = make_single_afs(kPayload);
+      const std::vector<EntryRef> disc_refs{
+          EntryRef{ArcId::kChr, 0, kPayload.size(), kPayloadSha1},
+          EntryRef{ArcId::kWerone, 0, kPayload.size(), kPayloadSha1},
+          EntryRef{ArcId::kWertwo, 0, kPayload.size(), kPayloadSha1},
+      };
+      const std::vector<EntryRef> game_refs{
+          EntryRef{ArcId::kChrone, 0, kPayload.size(), kPayloadSha1},
+      };
+      const std::vector<EntryRef> itm_refs{
+          EntryRef{ArcId::kItm, 0, kPayload.size(), kPayloadSha1},
+      };
+      const fs::path game_dir = opt_root / "game";
+      write_bin(game_dir / "chrone.afs", afs_bytes);
+
+      // 1) Absent itm.afs: CheckDisc succeeds, HasArchive(kItm) is false, CheckOptionalArchive is kNoArchives.
+      {
+        const fs::path d = opt_root / "absent";
+        write_bin(d / "chr.afs", afs_bytes);
+        write_bin(d / "werone.afs", afs_bytes);
+        write_bin(d / "wertwo.afs", afs_bytes);
+        std::string open_err;
+        auto opt_set = InputSet::Open(d, game_dir, disc_refs, game_refs, &open_err);
+        check(opt_set != nullptr, open_err.c_str());
+        if (opt_set) {
+          check(opt_set->HasArchive(ArcId::kChr), "absent: has chr");
+          check(!opt_set->HasArchive(ArcId::kItm), "absent: !has itm");
+          CancelToken cancel;
+          check(opt_set->CheckDisc(cancel, {}).status == InputStatus::kOk, "absent: CheckDisc ok");
+          const InputCheck ic = opt_set->CheckOptionalArchive(ArcId::kItm, itm_refs, cancel, {});
+          check(ic.status == InputStatus::kNoArchives, "absent: CheckOptionalArchive kNoArchives");
+        }
+      }
+
+      // 2) Present valid itm.afs + bad-arc check.
+      {
+        const fs::path d = opt_root / "present";
+        write_bin(d / "chr.afs", afs_bytes);
+        write_bin(d / "werone.afs", afs_bytes);
+        write_bin(d / "wertwo.afs", afs_bytes);
+        write_bin(d / "itm.afs", afs_bytes);
+        std::string open_err;
+        auto opt_set = InputSet::Open(d, game_dir, disc_refs, game_refs, &open_err);
+        check(opt_set != nullptr, open_err.c_str());
+        if (opt_set) {
+          check(opt_set->HasArchive(ArcId::kItm), "present: has itm");
+          CancelToken cancel;
+          uint64_t last_bytes = 0;
+          const InputCheck ic = opt_set->CheckOptionalArchive(
+              ArcId::kItm, itm_refs, cancel, [&](uint64_t b) {
+                check(b >= last_bytes, "present: monotonic");
+                last_bytes = b;
+              });
+          check(ic.status == InputStatus::kOk, "present: CheckOptionalArchive ok");
+          check(ic.bytes_checked == kPayload.size(), "present: bytes_checked");
+
+          const std::vector<EntryRef> bad_arc{EntryRef{ArcId::kChr, 0, kPayload.size(), kPayloadSha1}};
+          const InputCheck bad = opt_set->CheckOptionalArchive(ArcId::kItm, bad_arc, cancel, {});
+          check(bad.status == InputStatus::kMismatch, "bad-arc: kMismatch");
+          check(!bad.mismatched.empty(), "bad-arc: mismatched populated");
+          check(bad.detail.find("does not belong to") != std::string::npos, "bad-arc: detail");
+        }
+      }
+
+      // 3) Corrupt entry bytes inside itm.afs: CheckDisc still kOk, CheckOptionalArchive is kMismatch.
+      {
+        const fs::path d = opt_root / "corrupt";
+        write_bin(d / "chr.afs", afs_bytes);
+        write_bin(d / "werone.afs", afs_bytes);
+        write_bin(d / "wertwo.afs", afs_bytes);
+        std::vector<uint8_t> corrupt_itm = afs_bytes;
+        corrupt_itm[0x800] ^= 0x42u;
+        write_bin(d / "itm.afs", corrupt_itm);
+        std::string open_err;
+        auto opt_set = InputSet::Open(d, game_dir, disc_refs, game_refs, &open_err);
+        check(opt_set != nullptr, open_err.c_str());
+        if (opt_set) {
+          check(opt_set->HasArchive(ArcId::kItm), "corrupt: has itm");
+          CancelToken cancel;
+          check(opt_set->CheckDisc(cancel, {}).status == InputStatus::kOk, "corrupt: CheckDisc ok");
+          const InputCheck ic = opt_set->CheckOptionalArchive(ArcId::kItm, itm_refs, cancel, {});
+          check(ic.status == InputStatus::kMismatch, "corrupt: CheckOptionalArchive kMismatch");
+          check(!ic.mismatched.empty(), "corrupt: mismatched non-empty");
+        }
+      }
+
+      // 4) Malformed/truncated itm.afs: CheckDisc still kOk, CheckOptionalArchive reports TOC kMismatch.
+      {
+        const fs::path d = opt_root / "malformed";
+        write_bin(d / "chr.afs", afs_bytes);
+        write_bin(d / "werone.afs", afs_bytes);
+        write_bin(d / "wertwo.afs", afs_bytes);
+        write_bin(d / "itm.afs", std::vector<uint8_t>{'N', 'O', 'T', 'A'});
+        std::string open_err;
+        auto opt_set = InputSet::Open(d, game_dir, disc_refs, game_refs, &open_err);
+        check(opt_set != nullptr, open_err.c_str());
+        if (opt_set) {
+          check(opt_set->HasArchive(ArcId::kItm), "malformed: has itm");
+          CancelToken cancel;
+          check(opt_set->CheckDisc(cancel, {}).status == InputStatus::kOk, "malformed: CheckDisc ok");
+          const InputCheck ic = opt_set->CheckOptionalArchive(ArcId::kItm, itm_refs, cancel, {});
+          check(ic.status == InputStatus::kMismatch, "malformed: CheckOptionalArchive kMismatch");
+          check(!ic.mismatched.empty(), "malformed: mismatched non-empty");
+          check(ic.detail.find("table of contents") != std::string::npos, "malformed: TOC detail");
+        }
+      }
+
+      fs::remove_all(opt_root, opt_ec);
+    }
     TestRealDisc();
     TestRealGame();
     TestRealOracle();

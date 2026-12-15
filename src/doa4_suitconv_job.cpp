@@ -347,12 +347,13 @@ bool HashFile(const fs::path& p, uint64_t* size, std::string* sha1, const Cancel
 }
 #endif
 
-std::string VerifyImpl(const fs::path& folder, const CancelToken* cancel) {
+std::string VerifyImpl(const fs::path& folder, const CancelToken* cancel, std::string* out_converter = nullptr) {
   std::string text;
   if (!ReadWholeFile(folder / L"manifest.txt", kManifestLimit, &text))
     return "no manifest.txt in " + Utf8(folder);
   const dsuits::ParseResult parsed = dsuits::ParseManifest(text);
   if (!parsed.manifest) return "manifest.txt: " + parsed.error;
+  if (out_converter) *out_converter = parsed.manifest->converter;
   if (parsed.manifest->suits.empty()) return "manifest.txt lists no suits";
   for (const dsuits::Suit& s : parsed.manifest->suits) {
     if (!dsuits::IsPick(s)) return s.Label() + ": not one of the picks";
@@ -372,6 +373,11 @@ std::string VerifyImpl(const fs::path& folder, const CancelToken* cancel) {
     }
   }
   return {};
+}
+
+bool IsVerifiedSuitsAt(const fs::path& folder, std::string_view word, const CancelToken* cancel) {
+  std::string converter;
+  return VerifyImpl(folder, cancel, &converter).empty() && converter == word;
 }
 
 // ---- the swap ----------------------------------------------------------------------------------------------------
@@ -1089,23 +1095,115 @@ struct ImportJob::Impl {
       prog.bytes_total = check_total;
     }
 
+    const auto acc_recipes = hooks.acc_options ? hooks.acc_options->recipes : acc::AllAccessories();
+    const std::string_view acc_word = hooks.acc_options ? hooks.acc_options->converter_word : kConverterWord;
+    const bool acc_already_ok = acc::VerifyAccImportFolder(ud / L"doax2_accessories", acc_word, acc_recipes).empty();
+    const bool suits_already_ok =
+        !Exists(nw) && !Exists(Old(ud)) && IsVerifiedSuitsAt(Cur(ud), kConverterWord, &cancel);
+    if (cancel.cancelled()) return fin(Outcome::kCancelled);
+    const bool may_fast_path = suits_already_ok && !acc_already_ok;
+
+    bool checked_space_and_probe = false;
+    std::string error;
+    std::unique_ptr<InputSet> set;
+
+    if (may_fast_path) {
+      SetPhase(Phase::kCheckingSpace);
+      if (cancel.cancelled()) return fin(Outcome::kCancelled);
+      r.bytes_needed = acc::AccBytesNeeded(acc_recipes);
+      r.bytes_free = hooks.free_bytes ? hooks.free_bytes(ud) : DefaultFreeBytes(ud);
+      if (r.bytes_free + acc::ReclaimableAccStagingBytes(ud) < r.bytes_needed) {
+        return fin(Outcome::kNoSpace, "an import needs " + std::to_string(r.bytes_needed) + " bytes free in " +
+                                          Utf8(ud) + ", " + std::to_string(r.bytes_free) + " are");
+      }
+      {
+        std::string why;
+        if (!WriteProbe(ud, &why)) return fin(Outcome::kNoWriteAccess, why);
+      }
+      checked_space_and_probe = true;
+
+      std::unique_ptr<InputSet> acc_set;
+      {
+        Impl::ReadScope scope(me);
+        acc_set = hooks.open_inputs ? hooks.open_inputs(req, {}, {}, &error)
+                                    : InputSet::Open(req.doax2, {}, {}, {}, &error);
+      }
+      if (cancel.cancelled()) return fin(Outcome::kCancelled);
+      if (acc_set && acc_set->HasArchive(ArcId::kItm)) {
+        r.suits_reconverted = false;
+        uint64_t acc_in_bytes = 0;
+        for (const acc::AccessoryRecipe& rec : acc_recipes) acc_in_bytes += rec.tpr.size + rec.cat.size;
+        {
+          std::lock_guard<std::mutex> lk(mu);
+          prog.suits_total = 0;
+          prog.suits_done = 0;
+          prog.acc_total = int(acc_recipes.size());
+          prog.acc_done = 0;
+          prog.accessories_only = true;
+          prog.bytes_total = acc_in_bytes;
+        }
+        SetPhase(Phase::kCheckingDisc);
+        if (cancel.cancelled()) return fin(Outcome::kCancelled);
+
+        acc::AccJobOptions acc_opts = hooks.acc_options ? *hooks.acc_options : acc::AccJobOptions{};
+        if (acc_opts.workers <= 0) acc_opts.workers = req.workers;
+        std::atomic<bool> conv_started{false};
+        const acc::AccJobResult ar = [&] {
+          Impl::ReadScope scope(me);
+          return acc::RunAccImportJobForTest(
+              *acc_set, ud, cancel,
+              [&](size_t done, size_t total) {
+                if (!conv_started.exchange(true)) {
+                  {
+                    std::lock_guard<std::mutex> lk(mu);
+                    prog.bytes_done = acc_in_bytes;
+                  }
+                  Raise(kCheckWeight);
+                  SetPhase(Phase::kConverting);
+                }
+                {
+                  std::lock_guard<std::mutex> lk(mu);
+                  prog.acc_done = int(done);
+                  prog.acc_total = int(total);
+                }
+                Raise(kCheckWeight + kConvertWeight * double(done) / double(std::max<size_t>(total, 1)));
+              },
+              acc_opts);
+        }();
+        r.accessories = ar;
+        if (ar.status == acc::AccJobStatus::kCancelled || cancel.cancelled()) {
+          return fin(Outcome::kCancelled, ar.detail);
+        }
+        if (ar.status == acc::AccJobStatus::kFailed) {
+          return fin(Outcome::kFailed, ar.detail);
+        }
+        SetPhase(Phase::kWriting);
+        Raise(0.97);
+        SetPhase(Phase::kSwapping);
+        Raise(0.99);
+        Log("accessories imported (fast path, existing swimsuits kept): " + std::to_string(ar.converted) + " item(s)");
+        return fin(Outcome::kImported);
+      }
+      error.clear();
+    }
+
     // 1. Space and write access.
-    SetPhase(Phase::kCheckingSpace);
+    if (!checked_space_and_probe) SetPhase(Phase::kCheckingSpace);
     if (cancel.cancelled()) return fin(Outcome::kCancelled);
     r.bytes_needed = BytesNeeded(hooks.suits);
-    r.bytes_free = hooks.free_bytes ? hooks.free_bytes(ud) : DefaultFreeBytes(ud);
+    if (!checked_space_and_probe) {
+      r.bytes_free = hooks.free_bytes ? hooks.free_bytes(ud) : DefaultFreeBytes(ud);
+    }
     // A leftover .new that the recovery below deletes or replaces (ours, marked or owner-less) gives its bytes back first.
     if (r.bytes_free + ReclaimableBytes(nw) < r.bytes_needed)
       return fin(Outcome::kNoSpace, "an import needs " + std::to_string(r.bytes_needed) + " bytes free in " + Utf8(ud) +
                                         ", " + std::to_string(r.bytes_free) + " are");
-    {
+    if (!checked_space_and_probe) {
       std::string why;
       if (!WriteProbe(ud, &why)) return fin(Outcome::kNoWriteAccess, why);
     }
 
     // 2. The inputs are opened (no entry bytes are read yet), then the disc is checked, then the game files.
-    std::string error;
-    std::unique_ptr<InputSet> set;
     {
       Impl::ReadScope scope(me);
       set = hooks.open_inputs ? hooks.open_inputs(req, hooks.disc, hooks.game, &error)
@@ -1282,6 +1380,46 @@ struct ImportJob::Impl {
     const std::string verdict = VerifyImpl(nw, &cancel);
     if (!verdict.empty()) return abandon(Outcome::kFailed, "the new import failed its verification: " + verdict);
     Raise(kCheckWeight + kConvertWeight + 0.03);
+
+    // 5b. Optional DOAX2 accessories from itm.afs (before swapping suits, so cancel leaves both intact).
+    if (set->HasArchive(ArcId::kItm)) {
+      {
+        std::lock_guard<std::mutex> lk(mu);
+        prog.acc_total = int(acc_recipes.size());
+        prog.acc_done = 0;
+      }
+      acc::AccJobOptions acc_opts = hooks.acc_options ? *hooks.acc_options : acc::AccJobOptions{};
+      if (acc_opts.workers <= 0) acc_opts.workers = req.workers;
+      const acc::AccJobResult ar = [&] {
+        Impl::ReadScope scope(me);
+        return acc::RunAccImportJobForTest(
+            *set, ud, cancel,
+            [&](size_t done, size_t total) {
+              {
+                std::lock_guard<std::mutex> lk(mu);
+                prog.acc_done = int(done);
+                prog.acc_total = int(total);
+              }
+              Raise(0.98 + 0.015 * double(done) / double(std::max<size_t>(total, 1)));
+            },
+            acc_opts);
+      }();
+      r.accessories = ar;
+      if (ar.status == acc::AccJobStatus::kCancelled || cancel.cancelled()) {
+        return abandon(Outcome::kCancelled, "cancelled");
+      }
+      if (ar.status == acc::AccJobStatus::kOk) {
+        Log("accessories imported: " + std::to_string(ar.converted) + " item(s)");
+      } else if (ar.status == acc::AccJobStatus::kSkippedNoItm) {
+        Log("accessories skipped: " + ar.detail);
+      } else {
+        Log("accessories import failed (swimsuits still imported): " + ar.detail);
+      }
+    } else {
+      r.accessories = acc::AccJobResult{acc::AccJobStatus::kSkippedNoItm, 0,
+                                        "itm.afs not found on DOAX2 source; accessories skipped"};
+      Log("accessories skipped: itm.afs not found on DOAX2 source");
+    }
 
     // 6. The swap.
     SetPhase(Phase::kSwapping);
@@ -1473,7 +1611,8 @@ std::string CompletePendingSwap(const fs::path& user_data, const std::function<v
   const Recovery r = RecoverSwapState(user_data, logger, false);
   switch (r.kind) {
     case RecoverKind::kNothing:
-    case RecoverKind::kRecovered: return {};
+    case RecoverKind::kRecovered:
+      return acc::CompletePendingAccSwap(user_data, log);
     default: return r.why;
   }
 }
