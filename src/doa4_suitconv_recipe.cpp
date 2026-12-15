@@ -60,7 +60,7 @@ constexpr GirlRecipe kGirls[] = {
     {"vco", 10, 6,
      {ArcId::kChrtwo, 40, 7481344, "dde5c97bd82900ab8aa1b6bb9af615b99e1eaf7c"}, {ArcId::kChrtwo, 41, 1129760, "5619b013e65fcaf721180232fbbcb18f96f6493c"},
      {ArcId::kChrtwo, 40, 7481344, "dde5c97bd82900ab8aa1b6bb9af615b99e1eaf7c"}, {ArcId::kChrtwo, 41, 1129760, "5619b013e65fcaf721180232fbbcb18f96f6493c"},
-     0xEB0000, 0x300000, false, false, false, true},
+     0xF00000, 0x300000, false, false, false, true},
     {"vhe", 7, 4,
      {ArcId::kChrtwo, 20, 15628288, "4f1826ed62453c616c6ccb6abb6d5c8e017a45b3"}, {ArcId::kChrtwo, 21, 706208, "6a2e11883d7acbdf1fc9c4d2931f1b22ff14fef4"},
      {ArcId::kChrtwo, 20, 15628288, "4f1826ed62453c616c6ccb6abb6d5c8e017a45b3"}, {ArcId::kChrtwo, 21, 706208, "6a2e11883d7acbdf1fc9c4d2931f1b22ff14fef4"},

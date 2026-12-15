@@ -22,6 +22,13 @@ inline constexpr uint8_t kArchiveId = 3;        // chrone.afs's archive byte in 
 inline constexpr const char* kArchive = "chrone.afs";
 static_assert(kFirst == file_rows::kRetailCount);
 
+// Reserved tail dynamic slots for DOAX2 accessories: 4 select preview pairs + 4 match fighter pairs
+// placed strictly past the static extra-files block (never colliding with the 346 swimsuits).
+inline constexpr uint32_t kDynamicSlotsPerKind = 4;
+inline constexpr uint32_t kDynamicPairs = kDynamicSlotsPerKind * 2;
+inline constexpr uint32_t kDynamicFiles = kDynamicPairs * 2;
+inline constexpr uint32_t kDynamicDefaultFirst = kFirst + kFiles;  // 2264..2279 in standalone host default
+
 constexpr bool IsExtraFile(uint32_t file) { return file >= kFirst && file < kFirst + kFiles; }
 
 // Both numbers in the block, the .tpr's even and the .cat's the next one.

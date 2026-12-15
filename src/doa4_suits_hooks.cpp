@@ -124,6 +124,7 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/hook.h>
 
+#include "doa4_acc_runtime.h"
 #include "doa4_costume_filter.h"
 #include "doa4_doa2u_select.h"
 #include "doa4_quick_picker.h"
@@ -155,6 +156,9 @@ REX_EXTERN(__imp__sub_82373E50);
 REX_EXTERN(__imp__sub_823701F0);
 REX_EXTERN(__imp__sub_823FE870);
 REX_EXTERN(__imp__sub_823FE150);
+REX_EXTERN(__imp__sub_82404E20);
+REX_EXTERN(__imp__sub_82791B50);
+REX_EXTERN(__imp__sub_829BB5D0);
 REX_EXTERN(__imp__sub_82455E08);
 REX_EXTERN(__imp__sub_823841D0);
 REX_EXTERN(__imp__sub_82528190);
@@ -211,6 +215,20 @@ std::atomic<int> g_force_logs{0};
 std::atomic<uint64_t> g_fur_skips{0};
 
 uint32_t Be32(uint8_t* base, uint32_t a) { return rex::memory::load_and_swap<uint32_t>(base + a); }
+uint16_t Be16(uint8_t* base, uint32_t a) { return rex::memory::load_and_swap<uint16_t>(base + a); }
+void PutBe16(uint8_t* base, uint32_t a, uint16_t v) {
+  DOA4_RB_ANNOUNCE(base + a, 2);
+  rex::memory::store_and_swap<uint16_t>(base + a, v);
+}
+void PutBe32(uint8_t* base, uint32_t a, uint32_t v) {
+  DOA4_RB_ANNOUNCE(base + a, 4);
+  rex::memory::store_and_swap<uint32_t>(base + a, v);
+}
+
+std::array<std::atomic<bool>, doa4::costumes::kLoadSlotCount> g_slot_is_preview{};
+std::array<uint64_t, doa4::costumes::kLoadSlotCount> g_slot_loaded_acc_gen{};
+std::array<bool, doa4::costumes::kLoadSlotCount> g_slot_was_dyn{};
+std::array<std::optional<std::pair<uint16_t, uint16_t>>, doa4::costumes::kLoadSlotCount> g_slot_active_dyn{};
 
 bool FurGuardOn() {
   static const bool on = [] {
@@ -2643,7 +2661,58 @@ REX_HOOK_RAW(sub_82526B78) {
   }
 }
 
+// Bump the 4-slot .tpr arena allocated by sub_82404E20 from 4 x 0x1400000 (80 MiB) to
+// 4 x 0x1800000 (96 MiB) when the accessory runtime is active, giving every slot >= +0x280000 headroom.
+REX_HOOK_RAW(sub_82791B50) {
+  if (doa4::acc::RuntimeActive() && ctx.lr == 0x82404E5Cu && ctx.r3.u32 == 0x05000000u) {
+    ctx.r3.u64 = 4ull * doa4::acc::kDynamicSlotMaxTpr;
+  }
+  __imp__sub_82791B50(ctx, base);
+}
+
+REX_HOOK_RAW(sub_82404E20) {
+  __imp__sub_82404E20(ctx, base);
+  if (doa4::acc::RuntimeActive()) {
+    constexpr uint32_t kArenaTableBase = 0x83035D50u;
+    const uint32_t slot0_ptr = Be32(base, kArenaTableBase + 20u);
+    if (slot0_ptr != 0u) {
+      const uint32_t stride = static_cast<uint32_t>(doa4::acc::kDynamicSlotMaxTpr);
+      for (uint32_t i = 0; i < doa4::costumes::kLoadSlotCount; ++i) {
+        PutBe32(base, kArenaTableBase + 20u + 56u * i, slot0_ptr + i * stride);
+      }
+    }
+  }
+}
+
+// Keep CRI AFS lookup outputs synchronized with live DynamicMemorySource byte lengths and fixed
+// overlay offsets so dynamically spliced .tpr/.cat swaps never read truncated or shifted data.
+REX_HOOK_RAW(sub_829BB5D0) {
+  const uint32_t ptid = ctx.r3.u32;
+  const uint32_t entry = ctx.r4.u32;
+  const uint32_t out_off_ea = ctx.r7.u32;
+  const uint32_t out_sec_ea = ctx.r8.u32;
+  const uint32_t out_sz_ea = ctx.r9.u32;
+  __imp__sub_829BB5D0(ctx, base);
+  uint64_t dyn_off = 0;
+  uint64_t dyn_sz = 0;
+  if (ctx.r3.s32 >= 0 && doa4::acc::TryGetDynamicEntryInfo(static_cast<uint8_t>(ptid), entry, &dyn_off, &dyn_sz)) {
+    const uint32_t ptinfo_ea = Be32(base, 0x835C74A0u + 4u * ptid);
+    const uint32_t base_sector = ptinfo_ea != 0u ? Be32(base, ptinfo_ea + 276u) : 0u;
+    const uint32_t sz32 = static_cast<uint32_t>(dyn_sz);
+    const uint32_t sectors = (sz32 + 2047u) / 2048u;
+    const uint32_t off_sectors = base_sector + static_cast<uint32_t>(dyn_off / 2048ull);
+    if (out_off_ea != 0u) PutBe32(base, out_off_ea, off_sectors);
+    if (out_sec_ea != 0u) PutBe32(base, out_sec_ea, sectors);
+    if (out_sz_ea != 0u) PutBe32(base, out_sz_ea, sz32);
+  }
+}
+
 REX_HOOK_RAW(sub_823FE870) {
+  const uint32_t req_slot = ctx.r3.u32 & 0xFFu;
+  if (req_slot < doa4::costumes::kLoadSlotCount) {
+    // 0x8252B408 (sub_8252B408) is the character-select preview caller; all others are match loads.
+    g_slot_is_preview[req_slot].store(ctx.lr == 0x8252B408u, std::memory_order_release);
+  }
   if (g_force_on.load(std::memory_order_acquire)) {  // DOA4_LIBRARY_TEST_FORCE, a lobby process only
     const uint32_t character = ctx.r4.u32 & 0xFF, asked = ctx.r5.u32 & 0xFF;
     const uint32_t to = character < doa4::costumes::kCharCount ? g_force_storage[character] : 255u;
@@ -2728,7 +2797,58 @@ REX_HOOK_RAW(sub_823FE150) {
                   base[doa4::costumes::kLoadSlots + slot * doa4::costumes::kLoadSlotBytes + 4]);
     }
   }
+  const uint32_t row = doa4::costumes::kLoadSlots + slot * doa4::costumes::kLoadSlotBytes;
+  const uint8_t status_before = base[row];
+  const uint8_t ch = base[row + 3u];
+  const uint8_t mdl = base[row + 4u];
+  uint32_t patch_record_addr = 0u;
+  uint16_t saved_tpr = 0u, saved_cat = 0u;
+  const auto record_addr_for = [&](uint8_t c, uint8_t m) -> uint32_t {
+    if (c >= doa4::costumes::kCharCount) return 0u;
+    const uint32_t ptr = Be32(base, doa4::costumes::kModelTable + 8u * c + 4u);
+    return ptr ? ptr + 8u * m : 0u;
+  };
+  if (status_before == 0u) {
+    g_slot_active_dyn[slot].reset();
+    if (doa4::acc::RuntimeActive()) {
+      const uint32_t rec_addr = record_addr_for(ch, mdl);
+      const bool is_preview = g_slot_is_preview[slot].load(std::memory_order_acquire);
+      if (rec_addr != 0u) {
+        const uint16_t base_tpr = Be16(base, rec_addr);
+        const uint16_t base_cat = Be16(base, rec_addr + 2u);
+        g_slot_active_dyn[slot] = doa4::acc::ResolveDynamicPair(int(slot), is_preview, base_tpr, base_cat);
+      }
+      const uint64_t new_gen = doa4::acc::SlotGeneration(int(slot), is_preview);
+      const bool is_dyn = g_slot_active_dyn[slot].has_value();
+      if (new_gen != g_slot_loaded_acc_gen[slot] || is_dyn != g_slot_was_dyn[slot]) {
+        PutBe32(base, row + doa4::costumes::kLoadSlotPrevious, 0u);
+      }
+      g_slot_loaded_acc_gen[slot] = new_gen;
+      g_slot_was_dyn[slot] = is_dyn;
+    }
+  } else if (status_before > 10u) {
+    g_slot_active_dyn[slot].reset();
+  }
+  if (status_before <= 10u && g_slot_active_dyn[slot].has_value()) {
+    patch_record_addr = record_addr_for(ch, mdl);
+    if (patch_record_addr != 0u) {
+      saved_tpr = Be16(base, patch_record_addr);
+      saved_cat = Be16(base, patch_record_addr + 2u);
+      PutBe16(base, patch_record_addr, g_slot_active_dyn[slot]->first);
+      PutBe16(base, patch_record_addr + 2u, g_slot_active_dyn[slot]->second);
+    }
+  }
   __imp__sub_823FE150(ctx, base);
+  if (patch_record_addr != 0u) {
+    PutBe16(base, patch_record_addr, saved_tpr);
+    PutBe16(base, patch_record_addr + 2u, saved_cat);
+  }
+  if (status_before == 0u && base[row] == 1u && doa4::acc::RuntimeActive() && (base[row + 28u] & 2u) == 0u) {
+    PutBe32(base, row + 8u, static_cast<uint32_t>(doa4::acc::kDynamicSlotMaxTpr));
+  }
+  if (base[row] > 10u) {
+    g_slot_active_dyn[slot].reset();
+  }
   doa4::costumes::EndLoaderTick(tick, guest, slot);
 }
 

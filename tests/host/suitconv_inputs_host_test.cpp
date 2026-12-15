@@ -165,7 +165,7 @@ static void TestRecipeMatchesPicks() {
       {"vks", 5, 2, ArcId::kChrone, 51, ArcId::kChrone, 51, 0x1000000, 0x200000, false, false, false, true},
       {"vay", 13, 10, ArcId::kChrtwo, 116, ArcId::kChrtwo, 116, 0xC00000, 0x200000, false, false, false, false},
       {"vht", 21, 16, ArcId::kChrthree, 72, ArcId::kChrthree, 72, 0xE00000, 0x200000, false, false, false, false},
-      {"vco", 10, 6, ArcId::kChrtwo, 40, ArcId::kChrtwo, 40, 0xEB0000, 0x300000, false, false, false, true},
+      {"vco", 10, 6, ArcId::kChrtwo, 40, ArcId::kChrtwo, 40, 0xF00000, 0x300000, false, false, false, true},
       {"vhe", 7, 4, ArcId::kChrtwo, 20, ArcId::kChrtwo, 20, 0x11A0000, 0x200000, false, false, false, false},
       {"vls", 15, 12, ArcId::kChrthree, 10, ArcId::kChrthree, 10, 0xE00000, 0x200000, false, false, false, false},
       {"vcr", 20, 14, ArcId::kChrthree, 54, ArcId::kChrthree, 54, 0x1000000, 0x200000, false, false, false, false},

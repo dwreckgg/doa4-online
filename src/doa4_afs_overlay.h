@@ -64,6 +64,25 @@ class MemorySource final : public Source {
   std::vector<uint8_t> bytes_;
 };
 
+// Thread-safe swappable memory source for dynamic AFS entries (DOAX2 accessories).
+// Readers snapshot the immutable byte buffer shared_ptr under a short lock and
+// bounds-check against that snapshot; Swap updates the pointer atomically under lock.
+class DynamicMemorySource final : public Source {
+ public:
+  explicit DynamicMemorySource(std::vector<uint8_t> bytes = {});
+  uint64_t size() const override;
+  bool Read(uint64_t offset, void* dst, size_t n) const override;
+  // Serves within a fixed virtual window of `virtual_length` bytes, zero-padding past live size.
+  bool ReadPadded(uint64_t offset, void* dst, size_t n, uint64_t virtual_length) const;
+  void Swap(std::vector<uint8_t> new_bytes);
+  void SwapShared(std::shared_ptr<const std::vector<uint8_t>> new_bytes);
+  std::shared_ptr<const std::vector<uint8_t>> Snapshot() const;
+
+ private:
+  mutable std::mutex mutex_;
+  std::shared_ptr<const std::vector<uint8_t>> bytes_;
+};
+
 // A host file opened for reading. On Windows others may read it but not write it while it is
 // open, so a checked file cannot change under the game (POSIX has no such share mode). Reads pass
 // their offset (an OVERLAPPED, or pread), so concurrent calls are safe. Open returns null when the
@@ -106,9 +125,12 @@ struct Replacement {
 };
 
 // An entry added after the original's last one; null data = the 16-byte 0x77 placeholder (what an
-// empty slot holds today).
+// empty slot holds today). If reserved_size > 0, `data` must be a DynamicMemorySource and the
+// overlay reserves a fixed aligned virtual window of `reserved_size` bytes so live swaps never shift
+// subsequent entry offsets.
 struct Appended {
   std::shared_ptr<const Source> data;
+  uint64_t reserved_size = 0;
 };
 
 // An entry whose first read the VFS logs: a replaced one, or an appended one (placeholder = no data, the 16 x 0x77).
@@ -142,6 +164,9 @@ class Overlay {
   uint32_t entry_count() const { return uint32_t(entry_offsets_.size()); }
   uint64_t entry_offset(uint32_t i) const { return entry_offsets_[i]; }
   uint64_t entry_size(uint32_t i) const { return entry_sizes_[i]; }
+  // If `entry` was built with reserved_size > 0 and a DynamicMemorySource, writes its fixed
+  // archive byte offset and current live byte size and returns true.
+  bool DynamicEntryInfo(uint32_t entry, uint64_t* out_offset, uint64_t* out_size) const;
   // The replaced entry whose bytes hold `offset`, or -1.
   int ReplacedEntryAt(uint64_t offset) const;
   // The replaced or appended entry whose bytes hold `offset`, or nothing (a retail entry, the header, padding, names).
@@ -158,6 +183,7 @@ class Overlay {
     int replaced_entry = -1;
     int appended_entry = -1;  // its archive entry number, for an appended entry
     bool placeholder = false;
+    const DynamicMemorySource* dynamic = nullptr;  // padded dynamic source (reserved window)
   };
   const Segment* Find(uint64_t offset) const;
 
@@ -170,6 +196,7 @@ class Overlay {
   std::vector<Segment> segments_;          // in offset order, no gaps
   std::vector<uint64_t> entry_offsets_;
   std::vector<uint64_t> entry_sizes_;
+  std::vector<const DynamicMemorySource*> dynamic_by_entry_;
   uint64_t size_ = 0;
 };
 

@@ -1123,27 +1123,28 @@ void TestRealAssetsReviewFocus3() {
 
     const bool is_vco_heaviest = (std::strcmp(scase.girl, "vco") == 0 && scase.sub == nullptr);
     if (is_vco_heaviest) {
-      // Kokoro's vco_cs_j_1.tpr (0xCA0000) only has 0x210000 headroom under 0xEB0000, while converted
-      // hat(48) + eyes(7) + feet(1) totals ~2.22 MiB: verify strict budget enforcement, 2-slot fit inside
-      // 0xEB0000, non-knockable hair + feet fit inside 0xEB0000, and valid 3-slot splice with 0xF00000.
+      // Kokoro's vco_cs_j_1.tpr (0xCA0000) splices to ~0xED8090 with max 3-slot (requiring budget_tpr == 0xF00000):
+      // verify strict rejection at a tighter 0xEB0000 cap, 2-slot & rigid hair+feet fit under 0xEB0000,
+      // and valid 3-slot splice under Kokoro's bumped girl->budget_tpr (0xF00000).
+      CK(girl->budget_tpr == 0xF00000u);
+      acc::SpliceInput tight_in = sin;
+      tight_in.budget_tpr = 0xEB0000u;
       std::string bmsg;
-      CK(ThrowsConvertError([&] { acc::SpliceCostume(sin); }, &bmsg));
+      CK(ThrowsConvertError([&] { acc::SpliceCostume(tight_in); }, &bmsg));
       CK(bmsg.find("TPR budget exceeded") != std::string::npos);
 
-      acc::SpliceInput two_slot = sin;
+      acc::SpliceInput two_slot = tight_in;
       two_slot.chunks[2] = nullptr;
       const auto two_out = acc::SpliceCostume(two_slot);
-      CK(two_out.tpr.size() <= girl->budget_tpr);
+      CK(two_out.tpr.size() <= tight_in.budget_tpr);
       CK(two_out.knockoff_blocks_emitted == 2);
 
-      acc::SpliceInput rigid_in = sin;
+      acc::SpliceInput rigid_in = tight_in;
       rigid_in.chunks = {&hair_chunk, nullptr, &feet_chunk};
       const auto rigid_out = acc::SpliceCostume(rigid_in);
       CK(rigid_out.knockoff_blocks_emitted == 0);
-      CK(rigid_out.tpr.size() <= girl->budget_tpr);
+      CK(rigid_out.tpr.size() <= tight_in.budget_tpr);
       CK(ParseCatPhys(rigid_out.cat).type0.empty());
-
-      sin.budget_tpr = 0xF00000u;
     }
 
     const acc::SpliceOutput out = acc::SpliceCostume(sin);

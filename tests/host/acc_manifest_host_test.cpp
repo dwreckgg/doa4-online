@@ -57,7 +57,7 @@ void TestArcIdAndGirlsBudget() {
       {"vks", 0x1000000u},
       {"vay", 0xC00000u},
       {"vht", 0xE00000u},
-      {"vco", 0xEB0000u},
+      {"vco", 0xF00000u},
       {"vhe", 0x11A0000u},
       {"vls", 0xE00000u},
       {"vcr", 0x1000000u},

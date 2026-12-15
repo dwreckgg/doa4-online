@@ -39,6 +39,53 @@ bool MemorySource::Read(uint64_t offset, void* dst, size_t n) const {
   return true;
 }
 
+DynamicMemorySource::DynamicMemorySource(std::vector<uint8_t> bytes)
+    : bytes_(std::make_shared<const std::vector<uint8_t>>(std::move(bytes))) {}
+
+uint64_t DynamicMemorySource::size() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return bytes_ ? bytes_->size() : 0;
+}
+
+std::shared_ptr<const std::vector<uint8_t>> DynamicMemorySource::Snapshot() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return bytes_;
+}
+
+bool DynamicMemorySource::Read(uint64_t offset, void* dst, size_t n) const {
+  const std::shared_ptr<const std::vector<uint8_t>> snap = Snapshot();
+  const uint64_t sz = snap ? snap->size() : 0;
+  if (offset > sz || n > sz - offset) return false;
+  if (n) std::memcpy(dst, snap->data() + offset, n);
+  return true;
+}
+
+bool DynamicMemorySource::ReadPadded(uint64_t offset, void* dst, size_t n, uint64_t virtual_length) const {
+  if (offset > virtual_length || n > virtual_length - offset) return false;
+  if (n == 0) return true;
+  const std::shared_ptr<const std::vector<uint8_t>> snap = Snapshot();
+  const uint64_t sz = snap ? snap->size() : 0;
+  auto* out = static_cast<uint8_t*>(dst);
+  if (offset >= sz) {
+    std::memset(out, 0, n);
+    return true;
+  }
+  const size_t avail = static_cast<size_t>(std::min<uint64_t>(n, sz - offset));
+  std::memcpy(out, snap->data() + offset, avail);
+  if (avail < n) std::memset(out + avail, 0, n - avail);
+  return true;
+}
+
+void DynamicMemorySource::Swap(std::vector<uint8_t> new_bytes) {
+  SwapShared(std::make_shared<const std::vector<uint8_t>>(std::move(new_bytes)));
+}
+
+void DynamicMemorySource::SwapShared(std::shared_ptr<const std::vector<uint8_t>> new_bytes) {
+  if (!new_bytes) new_bytes = std::make_shared<const std::vector<uint8_t>>();
+  std::lock_guard<std::mutex> lock(mutex_);
+  bytes_ = std::move(new_bytes);
+}
+
 #if defined(_WIN32)
 std::shared_ptr<FileSource> FileSource::Open(const std::filesystem::path& path) {
   HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
@@ -172,13 +219,23 @@ std::shared_ptr<const Overlay> Overlay::Build(std::shared_ptr<const Source> orig
   }
   const uint32_t total = n + uint32_t(appended.size());
   std::vector<const Source*> added(appended.size(), nullptr);  // null: the placeholder
+  std::vector<const DynamicMemorySource*> dyn_added(appended.size(), nullptr);
   for (size_t i = 0; i < appended.size(); ++i) {
     const std::shared_ptr<const Source>& data = appended[i].data;
-    if (!data) continue;
+    const uint64_t rsv = appended[i].reserved_size;
     const std::string which =
         "appended entry " + std::to_string(i) + " (archive entry " + std::to_string(n + i) + ")";
-    if (data->size() == 0) return fail(which + " is empty");
-    if (data->size() >= kEntryLimit) return fail(which + too_big(data->size()));
+    if (rsv > 0) {
+      if (rsv >= kEntryLimit) return fail(which + " reserved_size" + too_big(rsv));
+      const auto* dyn = data ? dynamic_cast<const DynamicMemorySource*>(data.get()) : nullptr;
+      if (!dyn) return fail(which + " reserved_size requires a DynamicMemorySource");
+      dyn_added[i] = dyn;
+    }
+    if (!data) continue;
+    const uint64_t sz = data->size();
+    if (sz == 0) return fail(which + " is empty");
+    if (sz >= kEntryLimit) return fail(which + too_big(sz));
+    if (rsv > 0 && sz > rsv) return fail(which + " exceeds reserved_size");
     added[i] = data.get();
   }
 
@@ -207,20 +264,27 @@ std::shared_ptr<const Overlay> Overlay::Build(std::shared_ptr<const Source> orig
     std::memcpy(&o->names_[0x30 * size_t(i)], name.data(), name.size());
   }
 
+  o->dynamic_by_entry_.assign(total, nullptr);
   std::vector<uint32_t> words{total};  // TOC words: count, then offset/size per entry (low 32 bits past 4 GiB)
   uint64_t pos = first;
   for (uint32_t i = 0; i < total; ++i) {
     uint64_t size;
+    uint64_t span;
     if (i < n) {
       size = by_entry[i] ? by_entry[i]->size() : toc->sizes[i];
+      span = size;
     } else {
-      size = added[i - n] ? added[i - n]->size() : o->placeholder_->size();
+      const size_t idx = size_t(i - n);
+      size = added[idx] ? added[idx]->size() : o->placeholder_->size();
+      const uint64_t rsv = o->appended_[idx].reserved_size;
+      span = (dyn_added[idx] && rsv > 0) ? std::max(size, rsv) : size;
+      o->dynamic_by_entry_[i] = dyn_added[idx];
     }
     o->entry_offsets_.push_back(pos);
     o->entry_sizes_.push_back(size);
     words.push_back(uint32_t(pos));
     words.push_back(uint32_t(size));
-    pos = Align(pos + size);
+    pos = Align(pos + span);
   }
   const uint64_t names_at = pos;
   const uint32_t names_size = 0x30 * total;
@@ -240,8 +304,15 @@ std::shared_ptr<const Overlay> Overlay::Build(std::shared_ptr<const Source> orig
   for (uint32_t i = 0; i < total; ++i) {
     const uint64_t start = o->entry_offsets_[i], length = o->entry_sizes_[i];
     if (i >= n) {
-      add({start, length, added[i - n] ? added[i - n] : o->placeholder_.get(), 0, nullptr, -1, int(i),
-           added[i - n] == nullptr});
+      const size_t idx = size_t(i - n);
+      const uint64_t rsv = o->appended_[idx].reserved_size;
+      if (dyn_added[idx] && rsv > 0) {
+        const uint64_t span = Align(std::max(length, rsv));
+        add({start, span, nullptr, 0, nullptr, -1, int(i), false, dyn_added[idx]});
+        continue;
+      }
+      add({start, length, added[idx] ? added[idx] : o->placeholder_.get(), 0, nullptr, -1, int(i),
+           added[idx] == nullptr});
     } else if (by_entry[i]) {
       add({start, length, by_entry[i], 0, nullptr, int(i)});
     } else {
@@ -270,7 +341,9 @@ bool Overlay::Read(uint64_t offset, void* dst, size_t n) const {
     if (!s || s == segments_.data() + segments_.size()) return false;
     const uint64_t within = offset - s->start;
     const size_t take = size_t(std::min<uint64_t>(n, s->length - within));
-    if (s->source) {
+    if (s->dynamic) {
+      if (!s->dynamic->ReadPadded(s->source_offset + within, out, take, s->length)) return false;
+    } else if (s->source) {
       if (!s->source->Read(s->source_offset + within, out, take)) return false;
     } else if (s->bytes) {
       std::memcpy(out, s->bytes->data() + within, take);
@@ -296,6 +369,15 @@ std::optional<FirstRead> Overlay::NotedEntryAt(uint64_t offset) const {
   if (s->replaced_entry >= 0) return FirstRead{uint32_t(s->replaced_entry), false, false};
   if (s->appended_entry >= 0) return FirstRead{uint32_t(s->appended_entry), true, s->placeholder};
   return std::nullopt;
+}
+
+bool Overlay::DynamicEntryInfo(uint32_t entry, uint64_t* out_offset, uint64_t* out_size) const {
+  if (entry >= dynamic_by_entry_.size()) return false;
+  const DynamicMemorySource* dyn = dynamic_by_entry_[entry];
+  if (!dyn) return false;
+  if (out_offset) *out_offset = entry_offsets_[entry];
+  if (out_size) *out_size = dyn->size();
+  return true;
 }
 
 std::optional<FirstRead> FirstReads::Note(const Overlay& overlay, uint64_t offset) {

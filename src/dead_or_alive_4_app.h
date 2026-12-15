@@ -137,6 +137,7 @@
 #include "doa4_colourgen.h"
 #include "doa4_display.h"
 #include "doa4_extras_copies.h"
+#include "doa4_acc_runtime.h"
 #include "doa4_suitconv_job.h"
 #include "doa4_suits.h"
 #include "doa4_suits_hooks.h"
@@ -4092,6 +4093,20 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       suits_status_ = doa4::suits::LoadImport(UserData() / "doax2_suits", game_root, guest_,
                                               /*suit_split_override=*/true);
     }
+    if (!session && !doa4::vanilla::Running()) {
+      std::string acc_note;
+      if (doa4::acc::InitializeRuntime(UserData(), &acc_note)) {
+        if (doa4::acc::RuntimeActive()) {
+          REXLOG_INFO("[doa4][ACC] active: {}; guest .tpr slot buffer ceiling bumped {:#x} -> {:#x} (+{:#x})",
+                      acc_note, doa4::costumes::kWholeTpr, doa4::acc::kDynamicSlotMaxTpr,
+                      doa4::acc::kDynamicSlotMaxTpr - doa4::costumes::kWholeTpr);
+        } else {
+          REXLOG_INFO("[doa4][ACC] {}", acc_note);
+        }
+      } else {
+        REXLOG_WARN("[doa4][ACC] disabled: {}", acc_note);
+      }
+    }
     if (session) suits_status_.suits = doa4::suits::SessionFiles(suits_status_);
     // The costume library (costume limit plan Task 10): a LOBBY process takes it from here; a match process (an online
     // session, a record run, a replay) runs the code below, the 0.3.8 path, unchanged (ruling C1), except a
@@ -4540,6 +4555,53 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
                 entry_count, encoded_bytes, facts.helena_opera_copies, facts.kokoro_kimonos_copies);
   }
 
+  doa4::acc::BaseFileResolver MakeAccBaseFileResolver(
+      const std::filesystem::path& game_root,
+      std::map<std::string, std::shared_ptr<const doa4::afs::Overlay>> installed) {
+    struct AccArchiveCache {
+      std::mutex mu;
+      std::map<std::string, std::pair<std::shared_ptr<const doa4::afs::Source>, doa4::afs::Toc>> disk;
+    };
+    auto acc_cache = std::make_shared<AccArchiveCache>();
+    return [this, game_root, installed = std::move(installed), acc_cache](
+               uint16_t tpr_file, uint16_t cat_file,
+               std::vector<uint8_t>* out_tpr, std::vector<uint8_t>* out_cat) -> bool {
+      auto read_one = [&](uint16_t file_id, std::vector<uint8_t>* out) -> bool {
+        const std::optional<doa4::costumes::FileLoc> loc = doa4::costumes::FileLocation(guest_, file_id);
+        if (!loc) return false;
+        if (const auto it = installed.find(loc->archive); it != installed.end() && it->second) {
+          const auto& ov = *it->second;
+          if (loc->entry >= ov.entry_count()) return false;
+          const uint64_t sz = ov.entry_size(loc->entry);
+          if (sz == 0 || sz > doa4::acc::kDynamicSlotMaxTpr) return false;
+          out->resize(static_cast<size_t>(sz));
+          return ov.Read(ov.entry_offset(loc->entry), out->data(), out->size());
+        }
+        std::shared_ptr<const doa4::afs::Source> src;
+        uint32_t off = 0, sz = 0;
+        {
+          std::lock_guard<std::mutex> lk(acc_cache->mu);
+          auto it = acc_cache->disk.find(loc->archive);
+          if (it == acc_cache->disk.end()) {
+            auto fs_src = doa4::afs::FileSource::Open(game_root / loc->archive);
+            std::string err;
+            auto toc = fs_src ? doa4::afs::ReadToc(*fs_src, &err) : std::nullopt;
+            if (!fs_src || !toc) return false;
+            it = acc_cache->disk.emplace(loc->archive, std::make_pair(std::move(fs_src), std::move(*toc))).first;
+          }
+          if (loc->entry >= it->second.second.count) return false;
+          src = it->second.first;
+          off = it->second.second.offsets[loc->entry];
+          sz = it->second.second.sizes[loc->entry];
+        }
+        if (sz == 0 || sz > doa4::acc::kDynamicSlotMaxTpr) return false;
+        out->resize(sz);
+        return src->Read(off, out->data(), out->size());
+      };
+      return read_one(tpr_file, out_tpr) && read_one(cat_file, out_cat);
+    };
+  }
+
   void InstallLobbyCostumes(rex::kernel::TitleRuntime& title, ColourSetup* colour,
                             const doa4::colour_costumes::Status& colours,
                             const std::filesystem::path& game_root, doa4::costumes::GuardState guard) {
@@ -4653,17 +4715,20 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     std::map<uint32_t, std::string> appended_labels;
     doa4::archive_grow::Grown moved;
     bool grew = false;
-    if (listed) {
+    const bool acc_dyn = doa4::acc::RuntimeActive() && !vanilla;
+    const bool need_grow = listed || acc_dyn;
+    if (need_grow) {
       std::string why;
       const std::shared_ptr<doa4::afs::FileSource> chrone = doa4::afs::FileSource::Open(game_root / "chrone.afs");
       const std::optional<doa4::afs::Toc> toc = chrone ? doa4::afs::ReadToc(*chrone, &why) : std::nullopt;
       std::vector<uint8_t> table_rows;
+      const uint32_t static_count = uint32_t(layout.NumberCount());
       if (!toc) {
         fail("the archive cannot be grown", "chrone.afs: " + (chrone ? why : std::string("cannot be opened in the game folder")));
       } else {
         chrone_count = toc->count;
         table_rows = layout.SecondTable(kChroneArchive, chrone_count);
-        if (table_rows.empty()) {
+        if (static_count > 0 && table_rows.empty()) {
           fail("the archive cannot be grown", layout.GrowRefusal(chrone_count));  // its count: NumberCount() (Task 4 N4)
         }
       }
@@ -4674,8 +4739,35 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
           if (appended[i].data) ++holding;
           appended_labels[chrone_count + uint32_t(i)] = layout.UseLabel(i);  // from layout.uses[i] (DOA2U Task 6)
         }
-        grown = doa4::afs::Overlay::Build(chrone, chrone_replaced, std::move(appended), &why);
-        if (!grown) fail("the archive cannot be grown", "chrone.afs: " + why);
+        if (acc_dyn) {
+          const uint32_t total_added = static_count + uint32_t(doa4::acc::kDynamicSlotCount * 2u);
+          if (uint64_t(chrone_count) + total_added > doa4::afs::kCountLimit ||
+              doa4::file_rows::kRetailCount + total_added > 65536u) {
+            fail("the archive cannot be grown", "chrone.afs: not enough entries for dynamic accessory slots");
+          } else {
+            const uint16_t dyn_first_file = static_cast<uint16_t>(doa4::file_rows::kRetailCount + static_count);
+            const uint32_t dyn_first_entry = chrone_count + static_count;
+            doa4::acc::ConfigureDynamicBase(dyn_first_file, dyn_first_entry, kChroneArchive);
+            const auto dyn_sources = doa4::acc::DynamicSources();
+            for (size_t i = 0; i < dyn_sources.size(); ++i) {
+              const bool is_tpr = (i % 2u == 0u);
+              const uint64_t reserved = is_tpr ? doa4::acc::kDynamicSlotMaxTpr : doa4::acc::kDynamicSlotMaxCat;
+              appended.push_back(doa4::afs::Appended{dyn_sources[i], reserved});
+              ++holding;
+              const uint32_t entry_id = dyn_first_entry + uint32_t(i);
+              appended_labels[entry_id] =
+                  std::string(i < doa4::acc::kPreviewSlotCount * 2u ? "acc_preview_" : "acc_match_") +
+                  std::to_string((i / 2u) % 4u) + (is_tpr ? ".tpr" : ".cat");
+              const std::vector<uint8_t> dyn_row =
+                  doa4::file_rows::RowBytes(kChroneArchive, static_cast<uint16_t>(entry_id));
+              table_rows.insert(table_rows.end(), dyn_row.begin(), dyn_row.end());
+            }
+          }
+        }
+        if (fail_step.empty()) {
+          grown = doa4::afs::Overlay::Build(chrone, chrone_replaced, std::move(appended), &why);
+          if (!grown) fail("the archive cannot be grown", "chrone.afs: " + why);
+        }
       }
       if (fail_step.empty()) {
         // Ruling C13: a stray file number loads file 952 (file_rows::kSafeFile); it must be an empty slot as served,
@@ -4734,7 +4826,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
         }
       }
     }
-    const bool library_ready = listed && fail_step.empty();
+    const bool library_ready = need_grow && fail_step.empty();
     // Step 3. Each attempt builds its overlays (none from the swimsuit import) and installs them together;
     // InstallOverlays checks every target before it replaces any, so a failed attempt left nothing behind.
     const doa4::suits::ImportStatus no_suits;
@@ -4831,11 +4923,23 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
                   chrone_count, grown->entry_count(), grown->entry_count() - chrone_count, holding, second.count,
                   second.table, 1640 + second.count - 1, moved.row_a, moved.old_a, moved.new_a, moved.row_b, moved.old_b,
                   moved.new_b, moved.bytes, chrone_replaced.size());
+      if (acc_dyn && installed.count("chrone.afs")) {
+        doa4::acc::SetChroneOverlay(installed.at("chrone.afs"));
+        doa4::acc::SetBaseFileResolver(MakeAccBaseFileResolver(game_root, installed));
+        REXLOG_INFO("[doa4][ACC] reserved 8 dynamic (tpr, cat) slots in chrone.afs starting at file {}",
+                    doa4::file_rows::kRetailCount + static_cast<uint32_t>(layout.NumberCount()));
+      }
     }
     if (!fail_step.empty()) {
-      REXLOG_WARN("[doa4][LIBRARY] not installed: {}: {}; this start runs without the costume library{}", fail_step,
-                  fail_why, grew ? " (the moved ptinfo blocks stay, unused)" : "");
-      suits_status_.Fail("the costume library is not installed this start (" + fail_step + ": " + fail_why + ")");
+      if (acc_dyn) {
+        REXLOG_WARN("[doa4][ACC] dynamic overlay setup failed ({}: {}); accessory runtime disabled", fail_step, fail_why);
+        doa4::acc::ClearRuntime();
+      }
+      if (listed) {
+        REXLOG_WARN("[doa4][LIBRARY] not installed: {}: {}; this start runs without the costume library{}", fail_step,
+                    fail_why, grew ? " (the moved ptinfo blocks stay, unused)" : "");
+        suits_status_.Fail("the costume library is not installed this start (" + fail_step + ": " + fail_why + ")");
+      }
     }
     // The rows: one per list entry (Layout::TableRows: per character her colour slots, then her library costumes, D1),
     // only where this process has them on. cc::TableExtras is a match process's (ruling C93).
