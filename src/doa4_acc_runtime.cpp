@@ -70,9 +70,19 @@ struct SlotState {
   uint16_t base_cat = 0;
   AccessorySelection sel{};
   bool has_selection = false;
+};
+
+struct OutputSlotState {
   bool last_active_was_dynamic = false;
   CacheKey last_swapped_key{};
   uint64_t generation = 0;
+};
+
+struct MatchLoadBinding {
+  bool bound = false;
+  int fighter_hint = -1;
+  uint8_t character = 0xFFu;
+  MatchFallbackMode fallback = MatchFallbackMode::kNone;
 };
 
 struct RuntimeState {
@@ -81,6 +91,8 @@ struct RuntimeState {
   std::string checksum;
   std::unordered_map<ChunkKey, std::shared_ptr<const AccChunkData>, ChunkKeyHash> chunks;
   std::array<SlotState, kDynamicSlotCount> slots{};
+  std::array<OutputSlotState, kDynamicSlotCount> out_slots{};
+  std::array<MatchLoadBinding, kMatchSlotCount> match_bindings{};
   std::list<CacheEntry> lru_list;
   std::unordered_map<CacheKey, std::list<CacheEntry>::iterator, CacheKeyHash> lru_map;
   std::array<std::shared_ptr<afs::DynamicMemorySource>, kDynamicSlotCount * 2> dyn_sources{};
@@ -143,10 +155,70 @@ void SetSlotSelection(size_t idx, uint8_t character, uint16_t base_tpr, uint16_t
   st.base_cat = base_cat;
   st.sel = sel;
   st.has_selection = true;
-  if (changed && st.last_active_was_dynamic && sel.Empty()) {
-    st.last_active_was_dynamic = false;
-    ++st.generation;
+  if (!changed || !sel.Empty()) return;
+
+  if (idx < kPreviewSlotCount) {
+    OutputSlotState& out = s.out_slots[idx];
+    if (out.last_active_was_dynamic) {
+      out.last_active_was_dynamic = false;
+      ++out.generation;
+    }
+    return;
   }
+
+  const int fighter_slot = static_cast<int>(idx - kPreviewSlotCount);
+  for (size_t ls = 0; ls < kMatchSlotCount; ++ls) {
+    OutputSlotState& out = s.out_slots[kPreviewSlotCount + ls];
+    if (!out.last_active_was_dynamic) continue;
+    const MatchLoadBinding& bind = s.match_bindings[ls];
+    const bool points_here = !bind.bound
+        ? (static_cast<int>(ls) == fighter_slot)
+        : (bind.fighter_hint >= 0 ? (bind.fighter_hint == fighter_slot)
+                                  : (out.last_swapped_key.character == character));
+    if (points_here) {
+      out.last_active_was_dynamic = false;
+      ++out.generation;
+    }
+  }
+}
+
+const SlotState* SelectSlotLocked(const RuntimeState& s, int slot, bool is_preview,
+                                  uint16_t base_tpr, uint16_t base_cat) {
+  auto suit_matches = [&](const SlotState& cand) -> bool {
+    if (!cand.has_selection) return false;
+    return cand.base_tpr == 0u || (cand.base_tpr == base_tpr && cand.base_cat == base_cat);
+  };
+  if (is_preview) {
+    const SlotState& st = s.slots[static_cast<size_t>(slot)];
+    return suit_matches(st) ? &st : nullptr;
+  }
+  const size_t ls = static_cast<size_t>(slot);
+  const MatchLoadBinding& bind = s.match_bindings[ls];
+  if (!bind.bound) {
+    const SlotState& st = s.slots[kPreviewSlotCount + ls];
+    return suit_matches(st) ? &st : nullptr;
+  }
+  auto full_matches = [&](size_t fighter_slot) -> const SlotState* {
+    const SlotState& cand = s.slots[kPreviewSlotCount + fighter_slot];
+    if (!suit_matches(cand)) return nullptr;
+    if (cand.character != bind.character) return nullptr;
+    return &cand;
+  };
+  if (bind.fighter_hint >= 0) {
+    return full_matches(static_cast<size_t>(bind.fighter_hint));
+  }
+  if (bind.fallback == MatchFallbackMode::kTeamParity ||
+      bind.fallback == MatchFallbackMode::kAnyFreeSlot) {
+    if (const SlotState* exact = full_matches(ls)) return exact;
+    if (const SlotState* twin = full_matches(ls ^ 2u)) return twin;
+    if (bind.fallback == MatchFallbackMode::kAnyFreeSlot) {
+      for (size_t f = 0; f < kMatchSlotCount; ++f) {
+        if (f == ls || f == (ls ^ 2u)) continue;
+        if (const SlotState* any = full_matches(f)) return any;
+      }
+    }
+  }
+  return nullptr;
 }
 
 }  // namespace
@@ -164,6 +236,8 @@ bool InitializeRuntime(const fs::path& user_data_root, std::string* note) {
     s.lru_map.clear();
     s.lru_list.clear();
     s.slots = {};
+    s.out_slots = {};
+    s.match_bindings = {};
     s.stats = {};
     ResetDynamicSourcesLocked(s);
   };
@@ -228,6 +302,8 @@ bool InitializeRuntime(const fs::path& user_data_root, std::string* note) {
     s.lru_map.clear();
     s.lru_list.clear();
     s.slots = {};
+    s.out_slots = {};
+    s.match_bindings = {};
     s.stats = {};
     ResetDynamicSourcesLocked(s);
   }
@@ -261,6 +337,43 @@ void SetMatchSelection(int fighter_slot, uint8_t character, uint16_t base_tpr, u
                    base_cat, sel);
 }
 
+uint8_t DetectChosenLoadSlot(uint32_t req_slot,
+                             const std::array<LoadSlotSnap, kMatchSlotCount>& pre,
+                             const std::array<LoadSlotSnap, kMatchSlotCount>& post) {
+  if (req_slot < kMatchSlotCount) {
+    return static_cast<uint8_t>(req_slot);
+  }
+  for (uint8_t s = 0; s < static_cast<uint8_t>(kMatchSlotCount); ++s) {
+    const bool started =
+        post[s].status == 0u &&
+        (pre[s].status != 0u || pre[s].character != post[s].character ||
+         pre[s].model != post[s].model || (pre[s].used == 0u && post[s].used != 0u));
+    if (started) return s;
+  }
+  // Exact loc_823FE8A4 selection rule on pre-call kLoadSlots if post matched pre.
+  for (uint8_t s = 0; s < static_cast<uint8_t>(kMatchSlotCount); ++s) {
+    if ((pre[s].status == 0xFFu && pre[s].character == 0xFFu && pre[s].model == 0xFFu) ||
+        pre[s].used == 0u) {
+      return s;
+    }
+  }
+  return 0u;
+}
+
+void BindMatchLoadSlot(int load_slot, int fighter_hint, uint8_t character,
+                       MatchFallbackMode fallback) {
+  if (load_slot < 0 || load_slot >= static_cast<int>(kMatchSlotCount)) return;
+  RuntimeState& s = State();
+  std::lock_guard<std::mutex> lock(s.mu);
+  MatchLoadBinding& b = s.match_bindings[static_cast<size_t>(load_slot)];
+  b.bound = true;
+  b.fighter_hint = (fighter_hint >= 0 && fighter_hint < static_cast<int>(kMatchSlotCount))
+                       ? fighter_hint
+                       : -1;
+  b.character = character;
+  b.fallback = fallback;
+}
+
 std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool is_preview,
                                                                 uint16_t base_tpr,
                                                                 uint16_t base_cat) {
@@ -272,37 +385,44 @@ std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool i
   if (!s.active) return std::nullopt;
   EnsureDynamicSourcesLocked(s);
 
-  const size_t idx = (is_preview ? 0u : kPreviewSlotCount) + static_cast<size_t>(slot);
-  SlotState& st = s.slots[idx];
-  if (!st.has_selection || st.sel.Empty()) {
-    ++s.stats.passthrough_calls;
-    if (st.last_active_was_dynamic) {
-      st.last_active_was_dynamic = false;
-      ++st.generation;
+  const size_t out_idx = (is_preview ? 0u : kPreviewSlotCount) + static_cast<size_t>(slot);
+  auto passthrough = [&](bool count_stat) -> std::optional<std::pair<uint16_t, uint16_t>> {
+    OutputSlotState& out_slot = s.out_slots[out_idx];
+    if (count_stat) ++s.stats.passthrough_calls;
+    if (out_slot.last_active_was_dynamic) {
+      out_slot.last_active_was_dynamic = false;
+      ++out_slot.generation;
     }
     return std::nullopt;
+  };
+
+  const SlotState* selected = SelectSlotLocked(s, slot, is_preview, base_tpr, base_cat);
+  if (!selected) {
+    return passthrough(false);
   }
-  if (st.base_tpr != 0 && (st.base_tpr != base_tpr || st.base_cat != base_cat)) {
-    return std::nullopt;
+  if (selected->sel.Empty()) {
+    return passthrough(true);
   }
 
+  const SlotState st = *selected;
   const sc::GirlRecipe* girl = FindGirlByChar(st.character);
   if (!girl) return std::nullopt;
 
   const CacheKey key{st.character, base_tpr, base_cat, st.sel.head, st.sel.eyes, st.sel.feet};
   const auto dyn_pair = std::pair<uint16_t, uint16_t>{
-      static_cast<uint16_t>(s.dyn_first_file + 2u * idx),
-      static_cast<uint16_t>(s.dyn_first_file + 2u * idx + 1u),
+      static_cast<uint16_t>(s.dyn_first_file + 2u * out_idx),
+      static_cast<uint16_t>(s.dyn_first_file + 2u * out_idx + 1u),
   };
 
   auto swap_and_record = [&](const std::shared_ptr<const std::vector<uint8_t>>& tpr_ptr,
                              const std::shared_ptr<const std::vector<uint8_t>>& cat_ptr) {
-    s.dyn_sources[2u * idx]->SwapShared(tpr_ptr);
-    s.dyn_sources[2u * idx + 1u]->SwapShared(cat_ptr);
-    if (!st.last_active_was_dynamic || !(st.last_swapped_key == key)) {
-      st.last_active_was_dynamic = true;
-      st.last_swapped_key = key;
-      ++st.generation;
+    s.dyn_sources[2u * out_idx]->SwapShared(tpr_ptr);
+    s.dyn_sources[2u * out_idx + 1u]->SwapShared(cat_ptr);
+    OutputSlotState& dst = s.out_slots[out_idx];
+    if (!dst.last_active_was_dynamic || !(dst.last_swapped_key == key)) {
+      dst.last_active_was_dynamic = true;
+      dst.last_swapped_key = key;
+      ++dst.generation;
     }
   };
 
@@ -388,8 +508,8 @@ std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool i
   }
 
   const std::pair<uint16_t, uint16_t> live_pair{
-      static_cast<uint16_t>(s.dyn_first_file + 2u * idx),
-      static_cast<uint16_t>(s.dyn_first_file + 2u * idx + 1u),
+      static_cast<uint16_t>(s.dyn_first_file + 2u * out_idx),
+      static_cast<uint16_t>(s.dyn_first_file + 2u * out_idx + 1u),
   };
   swap_and_record(final_tpr, final_cat);
   return live_pair;
@@ -443,8 +563,8 @@ uint64_t SlotGeneration(int slot, bool is_preview) {
   if (slot < 0 || slot >= 4) return 0;
   RuntimeState& s = State();
   std::lock_guard<std::mutex> lock(s.mu);
-  const size_t idx = (is_preview ? 0u : kPreviewSlotCount) + static_cast<size_t>(slot);
-  return s.slots[idx].generation;
+  const size_t out_idx = (is_preview ? 0u : kPreviewSlotCount) + static_cast<size_t>(slot);
+  return s.out_slots[out_idx].generation;
 }
 
 std::optional<std::pair<uint16_t, uint16_t>> DynamicPairForSlot(int slot, bool is_preview) {
@@ -471,6 +591,8 @@ void ClearRuntime() {
   s.checksum.clear();
   s.chunks.clear();
   s.slots = {};
+  s.out_slots = {};
+  s.match_bindings = {};
   s.lru_map.clear();
   s.lru_list.clear();
   s.base_resolver = {};

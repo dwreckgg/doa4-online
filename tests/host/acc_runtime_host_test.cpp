@@ -631,12 +631,197 @@ void TestRuntimeSlotsAndLru() {
   acc::ClearRuntime();
 }
 
+void TestChosenLoadSlotAndFighterBindings() {
+  namespace afs = doa4::afs;
+  namespace sc = doa4::suitconv;
+
+  // 1) DetectChosenLoadSlot: explicit req_slot < 4 vs req_slot == 255 free/idle slot transitions
+  {
+    const std::array<acc::LoadSlotSnap, 4> pre{{
+        {10, 1, 10, 1},   // locked
+        {10, 0, 12, 2},   // unlocked loaded slot (first free)
+        {255, 0, 255, 255},
+        {10, 1, 15, 3},
+    }};
+    CK(acc::DetectChosenLoadSlot(2, pre, pre) == 2u);
+    CK(acc::DetectChosenLoadSlot(0, pre, pre) == 0u);
+
+    auto post_slot2 = pre;
+    post_slot2[2] = {0, 1, 10, 5};
+    CK(acc::DetectChosenLoadSlot(255, pre, post_slot2) == 2u);
+
+    auto post_slot1 = pre;
+    post_slot1[1] = {0, 1, 12, 2};
+    CK(acc::DetectChosenLoadSlot(255, pre, post_slot1) == 1u);
+
+    // Unchanged snapshots fall back to loc_823FE8A4 rule on pre (slot 1 used == 0)
+    CK(acc::DetectChosenLoadSlot(255, pre, pre) == 1u);
+
+    const std::array<acc::LoadSlotSnap, 4> all_locked{{
+        {10, 1, 10, 1},
+        {10, 1, 12, 2},
+        {10, 1, 14, 3},
+        {10, 1, 15, 4},
+    }};
+    CK(acc::DetectChosenLoadSlot(255, all_locked, all_locked) == 0u);
+  }
+
+  // 2) Fighter-slot vs kLoadSlots mismatch & 4-fighter Tag / free-slot resolution
+  std::printf("TestChosenLoadSlotAndFighterBindings...\n");
+  acc::ClearRuntime();
+  TempDir td("bind");
+  WriteVerifiedAccFolder(td.path);
+
+  std::string note;
+  CK(acc::InitializeRuntime(td.path, &note));
+  CK(acc::RuntimeActive());
+
+  const SynthSuit suitA = MakeSynthBaseSuit(0x11u);
+  const SynthSuit suitB = MakeSynthBaseSuit(0x22u);
+  acc::SetBaseFileResolver([&](uint16_t tf, uint16_t cf, std::vector<uint8_t>* ot,
+                               std::vector<uint8_t>* oc) -> bool {
+    if (tf == 1640 && cf == 1641) {
+      *ot = suitA.tpr;
+      *oc = suitA.cat;
+      return true;
+    }
+    if (tf == 1642 && cf == 1643) {
+      *ot = suitB.tpr;
+      *oc = suitB.cat;
+      return true;
+    }
+    return false;
+  });
+
+  auto orig = std::make_shared<afs::MemorySource>(ThreeEntryArchive());
+  auto dyn_sources = acc::DynamicSources();
+  std::vector<afs::Appended> appended;
+  appended.reserve(16);
+  for (size_t i = 0; i < dyn_sources.size(); ++i) {
+    const uint64_t rsv = (i % 2 == 0) ? acc::kDynamicSlotMaxTpr : acc::kDynamicSlotMaxCat;
+    appended.push_back(afs::Appended{dyn_sources[i], rsv});
+  }
+  std::string ov_err;
+  auto overlay = afs::Overlay::Build(orig, {}, std::move(appended), &ov_err);
+  CK(overlay != nullptr);
+  acc::ConfigureDynamicBase(doa4::suits::extra::kDynamicDefaultFirst, 3, doa4::suits::extra::kArchiveId);
+  acc::SetChroneOverlay(overlay);
+
+  const auto read_dyn = [&](uint16_t file_id) -> std::vector<uint8_t> {
+    const size_t idx = file_id - acc::DynamicPairForSlot(0, true)->first;
+    auto srcs = acc::DynamicSources();
+    const uint64_t sz = srcs[idx]->size();
+    std::vector<uint8_t> out(static_cast<size_t>(sz));
+    if (sz > 0) srcs[idx]->Read(0, out.data(), sz);
+    return out;
+  };
+
+  const acc::AccessorySelection selA{1, 0, 0};
+  const acc::AccessorySelection selB{0, 1, 1};
+
+  // A) Explicit fighter_hint != load_slot (e.g., sub_823E485C / req_slot == 255 free-slot routing):
+  // fighter 2 gets load_slot 0, fighter 0 gets load_slot 2 on the SAME base suit (1640, 1641).
+  acc::SetMatchSelection(0, 10, 1640, 1641, selA);
+  acc::SetMatchSelection(2, 10, 1640, 1641, selB);
+  acc::BindMatchLoadSlot(0, 2, 10, acc::MatchFallbackMode::kNone);
+  acc::BindMatchLoadSlot(2, 0, 10, acc::MatchFallbackMode::kNone);
+
+  const auto p_load0 = acc::ResolveDynamicPair(0, false, 1640, 1641);
+  const auto p_load2 = acc::ResolveDynamicPair(2, false, 1640, 1641);
+  CK(p_load0.has_value() && p_load2.has_value());
+  std::vector<uint8_t> bytes_suitA_selA;
+  std::vector<uint8_t> bytes_suitA_selB;
+  if (p_load0 && p_load2) {
+    CK(p_load0 == acc::DynamicPairForSlot(0, false));
+    CK(p_load2 == acc::DynamicPairForSlot(2, false));
+    bytes_suitA_selB = read_dyn(p_load0->first);
+    bytes_suitA_selA = read_dyn(p_load2->first);
+    CK(bytes_suitA_selB != bytes_suitA_selA);
+
+    // Verify load_slot 0 specifically received fighter 2's selB (matching an unbound direct slot with selB).
+    acc::SetMatchSelection(1, 10, 1640, 1641, selB);
+    const auto p_ref = acc::ResolveDynamicPair(1, false, 1640, 1641);
+    CK(p_ref.has_value());
+    if (p_ref) {
+      CK(bytes_suitA_selB == read_dyn(p_ref->first));
+    }
+  }
+
+  // Rebinding load_slot 0 back to fighter 0 must swap output buffer and increment SlotGeneration(0, false).
+  const uint64_t gen_before_rebind = acc::SlotGeneration(0, false);
+  acc::BindMatchLoadSlot(0, 0, 10, acc::MatchFallbackMode::kNone);
+  const auto p_load0_f0 = acc::ResolveDynamicPair(0, false, 1640, 1641);
+  CK(p_load0_f0.has_value() && p_load0_f0 == p_load0);
+  CK(acc::SlotGeneration(0, false) > gen_before_rebind);
+  if (p_load0_f0 && p_load2) {
+    CK(read_dyn(p_load0_f0->first) == read_dyn(p_load2->first));
+  }
+
+  // B) Clearing fighter 2 to (0,0,0) while load_slot 0 is explicitly bound to fighter 2 must pass
+  // through (nullopt) and increment generation rather than borrowing fighter 0's selA on the same suit.
+  acc::BindMatchLoadSlot(0, 2, 10, acc::MatchFallbackMode::kNone);
+  CK(acc::ResolveDynamicPair(0, false, 1640, 1641).has_value());
+  const uint64_t gen_before_clear = acc::SlotGeneration(0, false);
+  acc::SetMatchSelection(2, 10, 1640, 1641, acc::AccessorySelection{0, 0, 0});
+  CK(!acc::ResolveDynamicPair(0, false, 1640, 1641).has_value());
+  CK(acc::SlotGeneration(0, false) > gen_before_clear);
+
+  // C) 4-fighter Tag / Survival preload (sub_823EEA34, slot = r5 ^ 2):
+  // Fighter 1 has selB on character 15 / suitB (1642, 1643); load_slot 3 (1 ^ 2) has no fighter 3 set,
+  // while Team 0 fighter 0 wears selA. kTeamParity on load_slot 3 finds fighter 1 (3 ^ 2 == 1), and must
+  // NOT cross teams to Team 0 fighter 0 when character/suit differ or match Team 0.
+  acc::SetMatchSelection(1, 15, 1642, 1643, selB);
+  acc::BindMatchLoadSlot(3, -1, 15, acc::MatchFallbackMode::kTeamParity);
+  const auto p_tag3 = acc::ResolveDynamicPair(3, false, 1642, 1643);
+  CK(p_tag3.has_value());
+  std::vector<uint8_t> bytes_suitB_selB;
+  if (p_tag3) {
+    CK(p_tag3 == acc::DynamicPairForSlot(3, false));
+    bytes_suitB_selB = read_dyn(p_tag3->first);
+  }
+  // Cross-team guard: load_slot 3 (Team 1) asks for Team 0's character 10 / suitA -> must stay passthrough.
+  acc::BindMatchLoadSlot(3, -1, 10, acc::MatchFallbackMode::kTeamParity);
+  CK(!acc::ResolveDynamicPair(3, false, 1640, 1641).has_value());
+
+  // When Team 1 fighter 1 also wears (10, 1640, 1641, selB) alongside Team 0 fighter 0 (10, 1640, 1641, selA),
+  // kTeamParity on load_slot 3 picks Team 1's fighter 1 (3 ^ 2 == 1), never Team 0's fighter 0; and once
+  // fighter 3 is explicitly set to selA on that suit, load_slot 3 prefers exact ls==3 over ls^2==1.
+  acc::SetMatchSelection(1, 10, 1640, 1641, selB);
+  const auto p_tag3_twin = acc::ResolveDynamicPair(3, false, 1640, 1641);
+  CK(p_tag3_twin.has_value());
+  if (p_tag3_twin) {
+    CK(read_dyn(p_tag3_twin->first) == bytes_suitA_selB);
+  }
+  acc::SetMatchSelection(3, 10, 1640, 1641, selA);
+  const auto p_tag3_exact = acc::ResolveDynamicPair(3, false, 1640, 1641);
+  CK(p_tag3_exact.has_value());
+  if (p_tag3_exact) {
+    CK(read_dyn(p_tag3_exact->first) == bytes_suitA_selA);
+  }
+  // Restore fighter 1 & clear fighter 3 before test D
+  acc::SetMatchSelection(1, 15, 1642, 1643, selB);
+  acc::SetMatchSelection(3, 10, 1640, 1641, acc::AccessorySelection{0, 0, 0});
+
+  // D) Generic free-slot loader (sub_823FEF10, kAnyFreeSlot):
+  // Fighter 1 placed in free load_slot 2 (across parity boundary) matches by (char, base_tpr, base_cat).
+  acc::BindMatchLoadSlot(2, -1, 15, acc::MatchFallbackMode::kAnyFreeSlot);
+  const auto p_free2 = acc::ResolveDynamicPair(2, false, 1642, 1643);
+  CK(p_free2.has_value());
+  if (p_free2) {
+    CK(p_free2 == acc::DynamicPairForSlot(2, false));
+    CK(read_dyn(p_free2->first) == bytes_suitB_selB);
+  }
+
+  acc::ClearRuntime();
+}
+
 }  // namespace
 
 int main() {
   TestDynamicMemorySource();
   TestMissingAndInvalidFolder();
   TestRuntimeSlotsAndLru();
+  TestChosenLoadSlotAndFighterBindings();
   std::printf("PASSED: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures ? 1 : 0;
 }

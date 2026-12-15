@@ -52,6 +52,30 @@ void SetPreviewSelection(int select_slot, uint8_t character, uint16_t base_tpr, 
 void SetMatchSelection(int fighter_slot, uint8_t character, uint16_t base_tpr, uint16_t base_cat,
                        AccessorySelection sel);
 
+// Snapshot of a guest kLoadSlots[0..3] row (+0 status, +2 used, +3 character, +4 model).
+struct LoadSlotSnap {
+  uint8_t status = 0xFFu;
+  uint8_t used = 0u;
+  uint8_t character = 0xFFu;
+  uint8_t model = 0xFFu;
+};
+
+enum class MatchFallbackMode : uint8_t {
+  kNone = 0,          // Strict: exact fighter_hint (or load_slot when unbound).
+  kTeamParity = 1,    // Tag/Survival preload (sub_823EEA34, r5 ^ 2): try load_slot, then load_slot ^ 2.
+  kAnyFreeSlot = 2,   // Generic free-slot loader (sub_823FEF10): try load_slot, load_slot ^ 2, then 0..3.
+};
+
+// Identifies which kLoadSlots index [0..3] sub_823FE870 selected across pre -> post snapshots.
+// When req_slot < kMatchSlotCount, returns req_slot; when req_slot == 255, finds the slot that
+// entered loading state 0, falling back to loc_823FE8A4's free-slot search on pre.
+uint8_t DetectChosenLoadSlot(uint32_t req_slot, const std::array<LoadSlotSnap, kMatchSlotCount>& pre,
+                             const std::array<LoadSlotSnap, kMatchSlotCount>& post);
+
+// Records how match `load_slot` [0..3] maps to a fighter's SetMatchSelection (`fighter_hint` in 0..3,
+// or -1 when unknown as in Tag r5^2 / free-slot callers). Output dynamic buffers remain keyed by load_slot.
+void BindMatchLoadSlot(int load_slot, int fighter_hint, uint8_t character, MatchFallbackMode fallback);
+
 // Returns std::nullopt when inactive or AccessorySelection is (0, 0, 0) for zero-overhead passthrough.
 // Otherwise ensures the dynamic slot's DynamicMemorySources contain the spliced costume (hitting
 // the LRU cache when available) and returns its dedicated (tpr_file, cat_file) pair.

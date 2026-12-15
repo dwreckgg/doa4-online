@@ -2709,9 +2709,57 @@ REX_HOOK_RAW(sub_829BB5D0) {
 
 REX_HOOK_RAW(sub_823FE870) {
   const uint32_t req_slot = ctx.r3.u32 & 0xFFu;
+  const uint32_t lr = static_cast<uint32_t>(ctx.lr);
+  // 0x8252B408 (sub_8252B408) is the character-select preview caller; all others are match loads.
+  const bool is_preview = (lr == 0x8252B408u);
+  int fighter_hint = -1;
+  doa4::acc::MatchFallbackMode fallback_mode = doa4::acc::MatchFallbackMode::kNone;
+  if (!is_preview) {
+    if (lr == 0x823EFA94u) {
+      if (ctx.r31.u32 < doa4::costumes::kLoadSlotCount) {
+        fighter_hint = static_cast<int>(ctx.r31.u32);
+      } else {
+        fallback_mode = doa4::acc::MatchFallbackMode::kAnyFreeSlot;
+      }
+    } else if (lr == 0x823E485Cu) {
+      constexpr uint32_t kFightPlanRowBase = 0x830AD08Cu + 3u;
+      const uint32_t ptr30 = ctx.r30.u32;
+      if (ptr30 >= kFightPlanRowBase) {
+        const uint32_t delta = ptr30 - kFightPlanRowBase;
+        if ((delta % 12u) == 0u && (delta / 12u) < doa4::costumes::kLoadSlotCount) {
+          fighter_hint = static_cast<int>(delta / 12u);
+        }
+      }
+      if (fighter_hint < 0) {
+        const uint32_t rem = ctx.r29.u32 & 0xFFu;
+        if (rem >= 1u && rem <= doa4::costumes::kLoadSlotCount) {
+          fighter_hint = static_cast<int>(doa4::costumes::kLoadSlotCount - rem);
+        } else {
+          fallback_mode = doa4::acc::MatchFallbackMode::kAnyFreeSlot;
+        }
+      }
+    } else if (lr == 0x823EEAD0u) {
+      fallback_mode = doa4::acc::MatchFallbackMode::kTeamParity;
+    } else {
+      // Covers 0x823FEFD0 (sub_823FEF10 generic free-slot loader) and any other caller.
+      fallback_mode = doa4::acc::MatchFallbackMode::kAnyFreeSlot;
+    }
+  }
+  const auto read_slot_snaps = [&]() {
+    std::array<doa4::acc::LoadSlotSnap, doa4::costumes::kLoadSlotCount> snaps{};
+    for (uint32_t s = 0; s < doa4::costumes::kLoadSlotCount; ++s) {
+      const uint32_t row = doa4::costumes::kLoadSlots + s * doa4::costumes::kLoadSlotBytes;
+      snaps[s] = doa4::acc::LoadSlotSnap{base[row + 0u], base[row + 2u], base[row + 3u],
+                                         base[row + 4u]};
+    }
+    return snaps;
+  };
+  const auto pre_snaps =
+      (req_slot >= doa4::costumes::kLoadSlotCount)
+          ? read_slot_snaps()
+          : std::array<doa4::acc::LoadSlotSnap, doa4::costumes::kLoadSlotCount>{};
   if (req_slot < doa4::costumes::kLoadSlotCount) {
-    // 0x8252B408 (sub_8252B408) is the character-select preview caller; all others are match loads.
-    g_slot_is_preview[req_slot].store(ctx.lr == 0x8252B408u, std::memory_order_release);
+    g_slot_is_preview[req_slot].store(is_preview, std::memory_order_release);
   }
   if (g_force_on.load(std::memory_order_acquire)) {  // DOA4_LIBRARY_TEST_FORCE, a lobby process only
     const uint32_t character = ctx.r4.u32 & 0xFF, asked = ctx.r5.u32 & 0xFF;
@@ -2757,7 +2805,19 @@ REX_HOOK_RAW(sub_823FE870) {
       }
     }
   }
+  const uint8_t req_char = static_cast<uint8_t>(ctx.r4.u32 & 0xFFu);
   __imp__sub_823FE870(ctx, base);
+  const uint8_t chosen_slot =
+      (req_slot < doa4::costumes::kLoadSlotCount)
+          ? static_cast<uint8_t>(req_slot)
+          : doa4::acc::DetectChosenLoadSlot(req_slot, pre_snaps, read_slot_snaps());
+  if (chosen_slot < doa4::costumes::kLoadSlotCount) {
+    g_slot_is_preview[chosen_slot].store(is_preview, std::memory_order_release);
+    if (!is_preview && doa4::acc::RuntimeActive()) {
+      doa4::acc::BindMatchLoadSlot(static_cast<int>(chosen_slot), fighter_hint, req_char,
+                                   fallback_mode);
+    }
+  }
 }
 
 // sub_823FE150(slot r3): the loader's tick, once per slot per frame, from sub_823FBE18 on the update thread. In a mixed session this is the one

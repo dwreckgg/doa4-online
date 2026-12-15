@@ -4093,7 +4093,9 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       suits_status_ = doa4::suits::LoadImport(UserData() / "doax2_suits", game_root, guest_,
                                               /*suit_split_override=*/true);
     }
-    if (!session && !doa4::vanilla::Running()) {
+    const bool lobby_costume_route = doa4::colour_costumes::LobbyCostumeRoute(
+        kind_, session, np_mode_, kDoa2uTestNp, doa4::rp::Get().mode == doa4::rp::Mode::kOnline);
+    if (lobby_costume_route && !session && !doa4::vanilla::Running()) {
       std::string acc_note;
       if (doa4::acc::InitializeRuntime(UserData(), &acc_note)) {
         if (doa4::acc::RuntimeActive()) {
