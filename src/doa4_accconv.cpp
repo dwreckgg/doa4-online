@@ -9,6 +9,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -827,7 +828,8 @@ std::vector<uint8_t> DownscaleTiledDxt2x(std::span<const uint8_t> tiled_bytes,
   if (width <= 64u && height <= 64u) {
     if (out_width) *out_width = width;
     if (out_height) *out_height = height;
-    return std::vector<uint8_t>(tiled_bytes.begin(), tiled_bytes.begin() + static_cast<ptrdiff_t>(need));
+    return std::vector<uint8_t>(tiled_bytes.begin(),
+                                tiled_bytes.begin() + static_cast<std::ptrdiff_t>(need));
   }
 
   uint32_t ow = 0;
@@ -949,6 +951,27 @@ AccChunk ConvertAccessory(std::span<const uint8_t> doax2_tpr,
           "kept girl objects reference empty VBUF/IBUF/TX2D set");
 
   // Remap kept ObjGeo, ObjInfo, Hie nodes, attach_bones, and girl_attaches.
+  bool any_parented = false;
+  for (uint32_t old_oi : kept_orig_oids) {
+    Require(orig_infos[old_oi].palette.empty(),
+            "ConvertAccessory: skinned ObjInfo::palette is not supported");
+    Require(orig_nodes[old_oi].parent >= -1, "ConvertAccessory: invalid negative Hie parent");
+    if (orig_nodes[old_oi].parent >= 0) any_parented = true;
+  }
+  std::vector<std::vector<double>> world_mats;
+  if (any_parented) {
+    struct WorldCtx {
+      const std::vector<tp::Node>* nodes;
+      std::vector<std::vector<double>>* out;
+    } ctx{&orig_nodes, &world_mats};
+    sc::num::RunUnderConvertEnv(
+        [](void* raw) {
+          auto* c = static_cast<WorldCtx*>(raw);
+          *c->out = tp::WorldMats(*c->nodes);
+        },
+        &ctx);
+  }
+
   AccChunkData out_data;
   out_data.category = recipe.category;
   out_data.knockoff_eligible = recipe.knockoff_eligible;
@@ -974,10 +997,15 @@ AccChunk ConvertAccessory(std::span<const uint8_t> doax2_tpr,
     oi.words[1] = new_oi;
     out_data.infos.push_back(std::move(oi));
 
-    tp::Node nd = orig_nodes[old_oi];
-    nd.id = static_cast<int64_t>(new_oi);
-    nd.parent = -1;
-    nd.children.clear();
+    tp::Node nd;
+    if (orig_nodes[old_oi].parent >= 0) {
+      nd = tp::Node::FromFloats(world_mats[old_oi], static_cast<int64_t>(new_oi), -1, {});
+    } else {
+      nd = orig_nodes[old_oi];
+      nd.id = static_cast<int64_t>(new_oi);
+      nd.parent = -1;
+      nd.children.clear();
+    }
     out_data.hie_nodes.push_back(std::move(nd));
 
     out_data.attach_bones.push_back(cat11.bone_by_orig_oid[old_oi]);
@@ -1027,6 +1055,7 @@ AccChunk ConvertAccessory(std::span<const uint8_t> doax2_tpr,
     uint32_t out_w = w;
     uint32_t out_h = h;
     FormatSpec dst_spec = src_spec;
+    bool clear_packed_mips = false;
 
     if (src_spec.fmt == 6u) {
       // 8_8_8_8 -> decode swizzle, 2x box filter if >64, encode to tiled DXT5 (fmt=20).
@@ -1047,19 +1076,28 @@ AccChunk ConvertAccessory(std::span<const uint8_t> doax2_tpr,
 
       fc[1] = (new_base & 0xFFFFF000u) | (fc[1] & 0xF00u) | (dst_spec.default_endian << 6) | 20u;
       fc[3] = 0x00000D10u;
+      clear_packed_mips = true;
     } else {
       Require(endian == src_spec.default_endian, "unexpected TX2D DXT endian mode");
+      const uint32_t mip_min_level = (fc[4] >> 2u) & 0xFu;
+      const uint32_t mip_max_level = (fc[4] >> 6u) & 0xFu;
+      const bool packed_mips = (fc[5] & 0x800u) != 0u;
+      const bool is_pot_w = (w & (w - 1u)) == 0u;
+      const bool is_pot_h = (h & (h - 1u)) == 0u;
       const uint32_t mw = std::max<uint32_t>(1u, w / 2u);
       const uint32_t mh = std::max<uint32_t>(1u, h / 2u);
       const size_t mip_need = TiledByteSize(mw, mh, src_spec);
-      const bool can_promote_mip1 = (w > 64u || h > 64u) && (mip != 0u) && (mip > base) &&
-                                    (mip < x.data.size()) &&
+      const bool can_promote_mip1 = (w > 64u || h > 64u) && is_pot_w && is_pot_h &&
+                                    (mip_max_level >= 1u) && (mip_min_level <= 1u) &&
+                                    (!packed_mips || (mw > 16u && mh > 16u)) &&
+                                    (mip != 0u) && (mip > base) && (mip < x.data.size()) &&
                                     (uint64_t(mip) + mip_need <= SpanEndAfter(mip));
       if (can_promote_mip1) {
         out_w = mw;
         out_h = mh;
         out_data.tex_data.insert(out_data.tex_data.end(), x.data.data() + mip,
                                  x.data.data() + mip + mip_need);
+        clear_packed_mips = true;
       } else {
         const size_t src_need = TiledByteSize(w, h, src_spec);
         Require(uint64_t(base) + src_need <= x.data.size(), "TX2D DXT base buffer out of range");
@@ -1067,6 +1105,7 @@ AccChunk ConvertAccessory(std::span<const uint8_t> doax2_tpr,
           const auto down = DownscaleTiledDxt2x(
               std::span<const uint8_t>(x.data).subspan(base, src_need), w, h, fmt, &out_w, &out_h);
           out_data.tex_data.insert(out_data.tex_data.end(), down.begin(), down.end());
+          clear_packed_mips = true;
         } else {
           out_data.tex_data.insert(out_data.tex_data.end(), x.data.data() + base,
                                    x.data.data() + base + src_need);
@@ -1079,7 +1118,7 @@ AccChunk ConvertAccessory(std::span<const uint8_t> doax2_tpr,
     fc[0] = (fc[0] & ~(0x1FFu << 22)) | ((pitch & 0x1FFu) << 22);
     fc[2] = (fc[2] & ~0x03FFFFFFu) | (((out_h - 1u) & 0x1FFFu) << 13) | ((out_w - 1u) & 0x1FFFu);
     fc[4] = fc[4] & ~0x3FCu;
-    fc[5] = fc[5] & 0xFFFu;
+    fc[5] = fc[5] & (clear_packed_mips ? 0x7FFu : 0xFFFu);
     out_data.textures.push_back(tp::Res{tp::MakeFourcc("TX2D"), BuildDoa4TxDesc(fc)});
   }
   out_data.tex_data.resize(static_cast<size_t>(tp::Al(out_data.tex_data.size(), 0x1000u)), 0u);
@@ -1223,6 +1262,12 @@ AccChunkData ParseAccChunk(std::span<const uint8_t> chunk_bytes) {
   out.hie_nodes = tp::ParseHie(ReadBlob());
   Require(out.geos.size() == num_objs && out.infos.size() == num_objs && out.hie_nodes.size() == num_objs,
           "ParseAccChunk: chunk counts disagree");
+  for (uint32_t i = 0; i < num_objs; ++i) {
+    Require(out.geos[i].NodeIndex() == i && out.infos[i].words[1] == i && out.infos[i].palette.empty() &&
+                out.hie_nodes[i].id == static_cast<int64_t>(i) && out.hie_nodes[i].parent == -1 &&
+                out.hie_nodes[i].children.empty(),
+            "ParseAccChunk: inconsistent object/info/Hie node mapping");
+  }
 
   auto ReadResVec = [&](uint32_t count, const tp::Fourcc& fourcc, std::vector<tp::Res>& dst) {
     dst.reserve(count);
@@ -1236,13 +1281,13 @@ AccChunkData ParseAccChunk(std::span<const uint8_t> chunk_bytes) {
   ReadResVec(num_ib, tp::MakeFourcc("IBUF"), out.ibufs);
 
   be::ResolveOffset(static_cast<int64_t>(pos), chunk_bytes.size(), tex_data_size);
-  out.tex_data.assign(chunk_bytes.begin() + static_cast<ptrdiff_t>(pos),
-                      chunk_bytes.begin() + static_cast<ptrdiff_t>(pos + tex_data_size));
+  out.tex_data.assign(chunk_bytes.begin() + static_cast<std::ptrdiff_t>(pos),
+                      chunk_bytes.begin() + static_cast<std::ptrdiff_t>(pos + tex_data_size));
   pos += tex_data_size;
 
   be::ResolveOffset(static_cast<int64_t>(pos), chunk_bytes.size(), geo_data_size);
-  out.geo_data.assign(chunk_bytes.begin() + static_cast<ptrdiff_t>(pos),
-                      chunk_bytes.begin() + static_cast<ptrdiff_t>(pos + geo_data_size));
+  out.geo_data.assign(chunk_bytes.begin() + static_cast<std::ptrdiff_t>(pos),
+                      chunk_bytes.begin() + static_cast<std::ptrdiff_t>(pos + geo_data_size));
   pos += geo_data_size;
 
   Require(pos == chunk_bytes.size(), "ParseAccChunk: unexpected trailing bytes");

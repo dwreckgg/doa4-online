@@ -231,7 +231,8 @@ std::vector<uint8_t> MakeTiled8888(uint32_t w, uint32_t h, uint8_t r, uint8_t g,
   return out;
 }
 
-std::vector<uint8_t> MakeDoax2TexDesc(uint32_t w, uint32_t h, uint32_t fmt, uint32_t base, uint32_t mip) {
+std::vector<uint8_t> MakeDoax2TexDescEx(uint32_t w, uint32_t h, uint32_t fmt, uint32_t base, uint32_t mip,
+                                        uint32_t w4, bool packed_mips) {
   static constexpr uint8_t kHead[28] = {0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
                                         0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0xff, 0xff, 0, 0};
   const uint32_t aligned_w = (fmt == 6u) ? ((w + 31u) & ~31u) : ((w + 127u) & ~127u);
@@ -241,8 +242,7 @@ std::vector<uint8_t> MakeDoax2TexDesc(uint32_t w, uint32_t h, uint32_t fmt, uint
   const uint32_t w1 = (base & 0xFFFFF000u) | (endian << 6) | (fmt & 0x3Fu);
   const uint32_t w2 = ((h - 1u) << 13) | (w - 1u);
   const uint32_t w3 = (fmt == 6u) ? 0x00000C14u : 0x00000D10u;
-  const uint32_t w4 = mip ? (1u << 6) : 0u;
-  const uint32_t w5 = (mip & 0xFFFFF000u) | 0x200u;
+  const uint32_t w5 = (mip & 0xFFFFF000u) | 0x200u | (packed_mips ? 0x800u : 0u);
   be::Writer wr;
   wr.Bytes(kHead);
   wr.U32(w0);
@@ -252,6 +252,10 @@ std::vector<uint8_t> MakeDoax2TexDesc(uint32_t w, uint32_t h, uint32_t fmt, uint
   wr.U32(w4);
   wr.U32(w5);
   return wr.Take();
+}
+
+std::vector<uint8_t> MakeDoax2TexDesc(uint32_t w, uint32_t h, uint32_t fmt, uint32_t base, uint32_t mip) {
+  return MakeDoax2TexDescEx(w, h, fmt, base, mip, mip ? (1u << 6) : 0u, false);
 }
 
 std::vector<uint8_t> MakeBufDesc(bool is_vb, uint32_t off, uint32_t sz) {
@@ -667,6 +671,155 @@ void TestMalformedInputs() {
   }
 }
 
+void TestMipAndPackedMipsEdgeCases() {
+  const auto syn = BuildSyntheticAccessory();
+
+  auto make_with_tx0 = [&](uint32_t w, uint32_t h, uint32_t fmt, std::span<const uint8_t> base_bytes,
+                           std::span<const uint8_t> mip_bytes, uint32_t w4, bool packed_mips) {
+    tp::Xpr x = tp::Xpr::Parse(syn.tpr);
+    auto append_4k = [&](std::span<const uint8_t> b) -> uint32_t {
+      const uint32_t pos = static_cast<uint32_t>(tp::Al(x.data.size(), 0x1000));
+      x.data.resize(pos, 0);
+      x.data.insert(x.data.end(), b.begin(), b.end());
+      return pos;
+    };
+    const uint32_t base_off = append_4k(base_bytes);
+    const uint32_t mip_off = mip_bytes.empty() ? 0u : append_4k(mip_bytes);
+    x.data.resize(static_cast<size_t>(tp::Al(x.data.size(), 0x1000)), 0);
+    const auto tx_idxs = x.OfType(tp::MakeFourcc("TX2D"));
+    x.res[tx_idxs[0]].blob = MakeDoax2TexDescEx(w, h, fmt, base_off, mip_off, w4, packed_mips);
+    return x.Build(4);
+  };
+
+  // 1. 128x32 DXT5 with packed_mips=1 (0x800) & mip=0 -> downscaled to 64x16 with packed_mips CLEARED
+  {
+    const auto base = MakeTiledDxt5(128, 32, 255, 255, 0, Pack565(255, 0, 0), 0, 0);
+    const auto tpr = make_with_tx0(128, 32, 20, base, {}, 0u, true);
+    const auto d = acc::ParseAccChunk(acc::ConvertAccessory(tpr, syn.cat, syn.recipe).bytes);
+    const auto fc0 = tp::TexFc(d.textures[0].blob);
+    CK((fc0[1] & 0x3Fu) == 20u);
+    CK((fc0[2] & 0x1FFFu) + 1 == 64u && ((fc0[2] >> 13) & 0x1FFFu) + 1 == 16u);
+    CK((fc0[4] & 0x3FCu) == 0u);
+    CK((fc0[5] & 0x800u) == 0u && (fc0[5] & 0xFFFFF000u) == 0u);
+    std::array<uint8_t, 64> px{};
+    const auto [b0, m0] = tp::TexAddrs(d.textures[0].blob);
+    CK(m0 == 0u);
+    DecodeTiledDxt5BlockAt(std::span<const uint8_t>(d.tex_data).subspan(b0), 0, 0, 16, px);
+    CK(px[0] > 230 && px[1] < 20 && px[2] < 20);
+  }
+
+  // 2. 128x32 8_8_8_8 (fmt=6) with packed_mips=1 -> downscaled & re-encoded 64x16 DXT5 with packed_mips CLEARED
+  {
+    const auto base = MakeTiled8888(128, 32, 40, 220, 90, 240);
+    const auto tpr = make_with_tx0(128, 32, 6, base, {}, 0u, true);
+    const auto d = acc::ParseAccChunk(acc::ConvertAccessory(tpr, syn.cat, syn.recipe).bytes);
+    const auto fc0 = tp::TexFc(d.textures[0].blob);
+    CK((fc0[1] & 0x3Fu) == 20u);
+    CK((fc0[2] & 0x1FFFu) + 1 == 64u && ((fc0[2] >> 13) & 0x1FFFu) + 1 == 16u);
+    CK((fc0[5] & 0x800u) == 0u && (fc0[5] & 0xFFFFF000u) == 0u);
+  }
+
+  // 3. 128x64 POT DXT5 with packed_mips=1 and valid unpacked mip1 (mw=64 > 16, mh=32 > 16) -> promotes mip1 & clears 0x800
+  {
+    const auto base = MakeTiledDxt5(128, 64, 255, 255, 0, Pack565(0, 0, 255), 0, 0);
+    const auto mip1 = MakeTiledDxt5(64, 32, 111, 111, 0, Pack565(0, 255, 0), Pack565(8, 16, 24), 0x55555555u);
+    const auto tpr = make_with_tx0(128, 64, 20, base, mip1, (1u << 6), true);
+    const auto d = acc::ParseAccChunk(acc::ConvertAccessory(tpr, syn.cat, syn.recipe).bytes);
+    const auto fc0 = tp::TexFc(d.textures[0].blob);
+    CK((fc0[2] & 0x1FFFu) + 1 == 64u && ((fc0[2] >> 13) & 0x1FFFu) + 1 == 32u);
+    CK((fc0[5] & 0x800u) == 0u && (fc0[5] & 0xFFFFF000u) == 0u);
+    const auto [b0, m0] = tp::TexAddrs(d.textures[0].blob);
+    CK(m0 == 0u && std::memcmp(d.tex_data.data() + b0, mip1.data(), mip1.size()) == 0);
+  }
+
+  // 4. Mip-level guards: mip != 0 ignored when mip_max_level == 0 OR mip_min_level > 1 (falls back to blue base downscale)
+  {
+    const auto base = MakeTiledDxt5(256, 256, 255, 255, 0, Pack565(0, 0, 255), 0, 0);
+    const auto green_mip1 = MakeTiledDxt5(128, 128, 255, 255, 0, Pack565(0, 255, 0), 0, 0);
+    for (uint32_t bad_w4 : {0u, (2u << 2) | (2u << 6)}) {
+      const auto tpr = make_with_tx0(256, 256, 20, base, green_mip1, bad_w4, false);
+      const auto d = acc::ParseAccChunk(acc::ConvertAccessory(tpr, syn.cat, syn.recipe).bytes);
+      const auto [b0, m0] = tp::TexAddrs(d.textures[0].blob);
+      CK(m0 == 0u);
+      std::array<uint8_t, 64> px{};
+      DecodeTiledDxt5BlockAt(std::span<const uint8_t>(d.tex_data).subspan(b0), 0, 0, 32, px);
+      CK(px[1] < 20 && px[2] > 230);  // downscaled blue base, NOT green mip1
+    }
+  }
+
+  // 5. NPOT guard: 192x128 DXT5 with mip_max_level=1 must NOT promote mip1 directly (downscales blue base instead)
+  {
+    const auto base = MakeTiledDxt5(192, 128, 255, 255, 0, Pack565(0, 0, 255), 0, 0);
+    const auto green_mip1 = MakeTiledDxt5(96, 64, 255, 255, 0, Pack565(0, 255, 0), 0, 0);
+    const auto tpr = make_with_tx0(192, 128, 20, base, green_mip1, (1u << 6), false);
+    const auto d = acc::ParseAccChunk(acc::ConvertAccessory(tpr, syn.cat, syn.recipe).bytes);
+    const auto fc0 = tp::TexFc(d.textures[0].blob);
+    CK((fc0[2] & 0x1FFFu) + 1 == 96u && ((fc0[2] >> 13) & 0x1FFFu) + 1 == 64u);
+    const auto [b0, m0] = tp::TexAddrs(d.textures[0].blob);
+    CK(m0 == 0u);
+    std::array<uint8_t, 64> px{};
+    DecodeTiledDxt5BlockAt(std::span<const uint8_t>(d.tex_data).subspan(b0), 0, 0, 24, px);
+    CK(px[1] < 20 && px[2] > 230);  // downscaled blue base, NOT green mip1
+  }
+
+  // 6. Packed-tail guard: 128x32 (mw=64, mh=16) with packed_mips=1 & mip1 must NOT promote mip1 verbatim
+  {
+    const auto base = MakeTiledDxt5(128, 32, 255, 255, 0, Pack565(0, 0, 255), 0, 0);
+    const auto green_mip1 = MakeTiledDxt5(64, 16, 255, 255, 0, Pack565(0, 255, 0), 0, 0);
+    const auto tpr = make_with_tx0(128, 32, 20, base, green_mip1, (1u << 6), true);
+    const auto d = acc::ParseAccChunk(acc::ConvertAccessory(tpr, syn.cat, syn.recipe).bytes);
+    const auto fc0 = tp::TexFc(d.textures[0].blob);
+    CK((fc0[2] & 0x1FFFu) + 1 == 64u && ((fc0[2] >> 13) & 0x1FFFu) + 1 == 16u);
+    CK((fc0[5] & 0x800u) == 0u);
+    const auto [b0, m0] = tp::TexAddrs(d.textures[0].blob);
+    CK(m0 == 0u);
+    std::array<uint8_t, 64> px{};
+    DecodeTiledDxt5BlockAt(std::span<const uint8_t>(d.tex_data).subspan(b0), 0, 0, 16, px);
+    CK(px[1] < 20 && px[2] > 230);  // downscaled blue base, NOT green mip1
+  }
+}
+
+void TestHieParentAndPalette() {
+  const auto syn = BuildSyntheticAccessory();
+  const auto user_idxs = tp::Xpr::Parse(syn.tpr).OfType(tp::MakeFourcc("USER"));
+
+  // 1. Parented kept Hie node composes parent transform instead of dropping it
+  {
+    tp::Xpr x = tp::Xpr::Parse(syn.tpr);
+    std::vector<double> m0{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1.0, 0.0, 0.0, 1};
+    std::vector<double> m1{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.0, 2.5, 0.0, 1};
+    std::vector<tp::Node> nodes{tp::Node::FromFloats(m0, 0, 1, {}), tp::Node::FromFloats(m1, 1, -1, {0})};
+    x.res[user_idxs[3]].blob = tp::BuildHie(nodes);
+    const auto d = acc::ParseAccChunk(acc::ConvertAccessory(x.Build(4), syn.cat, syn.recipe).bytes);
+    CK(d.hie_nodes.size() == 1);
+    if (!d.hie_nodes.empty()) {
+      CK(d.hie_nodes[0].parent == -1 && d.hie_nodes[0].children.empty());
+      const auto mf = tp::MatFloats(d.hie_nodes[0]);
+      CK(mf.size() == 16 && mf[12] == 1.0 && mf[13] == 2.5 && mf[14] == 0.0);
+    }
+  }
+
+  // 2. Invalid negative Hie parent (< -1) rejected cleanly
+  {
+    tp::Xpr x = tp::Xpr::Parse(syn.tpr);
+    auto nodes = tp::ParseHie(x.res[user_idxs[3]].blob);
+    nodes[0].parent = -2;
+    x.res[user_idxs[3]].blob = tp::BuildHie(nodes);
+    const auto tpr = x.Build(4);
+    CK(ThrowsConvertError([&] { acc::ConvertAccessory(tpr, syn.cat, syn.recipe); }));
+  }
+
+  // 3. Non-empty ObjInfo::palette rejected cleanly (prevents stale pre-prune node IDs)
+  {
+    tp::Xpr x = tp::Xpr::Parse(syn.tpr);
+    auto infos = tp::ParseMdlInfo(x.res[user_idxs[2]].blob);
+    infos[0].palette = {0u, 1u};
+    x.res[user_idxs[2]].blob = tp::BuildMdlInfo(infos);
+    const auto tpr = x.Build(4);
+    CK(ThrowsConvertError([&] { acc::ConvertAccessory(tpr, syn.cat, syn.recipe); }));
+  }
+}
+
 void TestRealDisc() {
   const char* disc = std::getenv("DOA4_SUITCONV_DISC");
   if (!disc || !disc[0]) {
@@ -759,6 +912,8 @@ int main() {
   TestDownscaleSynthetic();
   TestConvertAndParseSynthetic();
   TestMalformedInputs();
+  TestMipAndPackedMipsEdgeCases();
+  TestHieParentAndPalette();
   TestRealDisc();
 
   std::printf("skipped sections: %d\n", g_skipped);
