@@ -176,7 +176,7 @@ struct SynthBase {
   std::vector<uint8_t> cat;
 };
 
-enum class BasePhysKind { kNone, kKind2Sheet, kKind1Chain };
+enum class BasePhysKind { kNone, kKind2Sheet, kKind1Chain, kKind2SheetAfterTail };
 
 SynthBase BuildSyntheticBaseSuit(bool include_head_bone_9001, BasePhysKind phys_kind, bool include_mpv_mc) {
   // 2 base objects (oid 0, oid 1), 1 TX2D, 1 VBUF, 1 IBUF.
@@ -252,7 +252,7 @@ SynthBase BuildSyntheticBaseSuit(bool include_head_bone_9001, BasePhysKind phys_
   while (cw.size() % 16 != 0) cw.U8(0);
 
   uint32_t d8_off = 0;
-  if (phys_kind == BasePhysKind::kKind2Sheet) {
+  auto write_kind2_sheet = [&]() {
     d8_off = static_cast<uint32_t>(cw.size());
     cw.U8(2); cw.U8(0); cw.U8(0); cw.U8(0); cw.U32(0x10u);
     cw.U8(0xFF); cw.Zeros(7);
@@ -270,6 +270,9 @@ SynthBase BuildSyntheticBaseSuit(bool include_head_bone_9001, BasePhysKind phys_
     cw.Zeros(12);
     cw.U32(0xBEEF2222u);
     cw.Zeros(12);
+  };
+  if (phys_kind == BasePhysKind::kKind2Sheet) {
+    write_kind2_sheet();
   } else if (phys_kind == BasePhysKind::kKind1Chain) {
     d8_off = static_cast<uint32_t>(cw.size());
     cw.U8(1); cw.U8(0); cw.U8(0); cw.U8(0); cw.U32(0x10u);
@@ -298,6 +301,10 @@ SynthBase BuildSyntheticBaseSuit(bool include_head_bone_9001, BasePhysKind phys_
     d14_off = static_cast<uint32_t>(cw.size());
     cw.Bytes(std::array<uint8_t, 12>{'M', 'U', 'L', 'T', 'I', '_', 'C', 'L', 'O', 'T', 'H', 0});
     cw.Zeros(20);
+  }
+  if (phys_kind == BasePhysKind::kKind2SheetAfterTail) {
+    while (cw.size() % 16 != 0) cw.U8(0);
+    write_kind2_sheet();
   }
 
   auto cat = cw.Take();
@@ -807,6 +814,177 @@ void TestErrorsAndBudgets() {
   bad_vb.vbufs.clear();
   CK(ThrowsConvertError(
       [&] { acc::SpliceCostume({10, base.tpr, base.cat, 0xEB0000u, 0x200000u, {&bad_vb, nullptr, nullptr}, {}}); }));
+
+  // Out-of-bounds post-CatDir section offset in base_cat throws ConvertError
+  {
+    auto bad_tail = BuildSyntheticBaseSuit(false, BasePhysKind::kKind2Sheet, true);
+    be::PackIntoU32(bad_tail.cat, 16u, static_cast<uint32_t>(bad_tail.cat.size()) + 16u);
+    CK(ThrowsConvertError(
+        [&] { acc::SpliceCostume({10, bad_tail.tpr, bad_tail.cat, 0xEB0000u, 0x200000u, {&hat, nullptr, nullptr}, {}}); }));
+  }
+
+  // Non-2 offset-bearing CatDir entry pointing >= old_d4 throws ConvertError
+  {
+    auto bad_dir = BuildSyntheticBaseSuit(false, BasePhysKind::kKind2Sheet, true);
+    const uint32_t d4 = be::Reader(bad_dir.cat).U32(4);
+    be::PackIntoU32(bad_dir.cat, d4 + 8u + 4u, d4 + 0x20u);  // corrupt type-4 CatDir entry offset
+    CK(ThrowsConvertError(
+        [&] { acc::SpliceCostume({10, bad_dir.tpr, bad_dir.cat, 0xEB0000u, 0x200000u, {&hat, nullptr, nullptr}, {}}); }));
+  }
+
+  // uint32 overflow on VBUF/IBUF span throws ConvertError (both referenced and unreferenced IBUF)
+  {
+    acc::AccChunkData ovf = MakeSyntheticAccChunk(acc::Category::kFeet, false,
+                                                  {{0.0f, 0.0f, 0.0f}, {0.1f, 0.1f, 0.1f}}, false);
+    ovf.ibufs[0].blob = MakeBufDesc(false, 0xFFFFFFF0u, 0x20u);
+    CK(ThrowsConvertError(
+        [&] { acc::SpliceCostume({10, base.tpr, base.cat, 0xEB0000u, 0x200000u, {nullptr, nullptr, &ovf}, {}}); }));
+
+    acc::AccChunkData ovf_reloc = MakeSyntheticAccChunk(acc::Category::kFeet, false,
+                                                        {{0.0f, 0.0f, 0.0f}, {0.1f, 0.1f, 0.1f}}, false);
+    ovf_reloc.ibufs.push_back({tp::MakeFourcc("IBUF"), MakeBufDesc(false, 0xFFFFFFF0u, 0x20u)});
+    CK(ThrowsConvertError(
+        [&] { acc::SpliceCostume({10, base.tpr, base.cat, 0xEB0000u, 0x200000u, {nullptr, nullptr, &ovf_reloc}, {}}); }));
+  }
+}
+
+void TestPatchCatWithSheetPostTailAndMppDelta() {
+  const auto base = BuildSyntheticBaseSuit(false, BasePhysKind::kKind2SheetAfterTail, true);
+  const be::Reader brd(base.cat);
+  const uint32_t base_dc = brd.U32(12);
+  const uint32_t base_d14 = brd.U32(20);
+  const uint32_t base_d8 = brd.U32(8);
+  CK(base_d8 > base_d14 && base_d14 > base_dc);
+
+  const auto hat = MakeSyntheticAccChunk(acc::Category::kHead, true,
+                                         {{-0.1f, -0.05f, -0.1f}, {0.1f, 0.05f, 0.1f}}, false);
+  const auto anklet = MakeSyntheticAccChunk(acc::Category::kFeet, false,
+                                            {{0.06f, -0.87f, 0.0f}, {0.09f, -0.83f, 0.02f}}, true);
+
+  // 1) Both rigids (shifts d4 before pre-d8 MPV/MULTI_CLOTH) and knockable type0 (grows +8 at EOF)
+  {
+    const acc::SpliceOutput out =
+        acc::SpliceCostume({12, base.tpr, base.cat, 0x1000000u, 0x200000u, {&hat, nullptr, &anklet}, {}});
+    VerifyMergedCatCommon(out.cat, 0x4D505600u, true, true);
+    const be::Reader crd(out.cat);
+    const uint32_t out_dc = crd.U32(12);
+    const uint32_t out_d14 = crd.U32(20);
+    const uint32_t out_d8 = crd.U32(8);
+    CK(out_d8 > out_d14 && out_d14 > out_dc);
+    CK((out_d14 - out_dc) == (base_d14 - base_dc));
+
+    const auto phys = ParseCatPhys(out.cat);
+    CK(phys.raw_entries.size() == 2 && phys.raw_entries[0].first == 2 && phys.type0.size() == 1);
+    const uint32_t rec_at = phys.d8 + phys.raw_entries[0].second;
+    const uint32_t p0 = phys.d8 + crd.U32(static_cast<int64_t>(rec_at) + 0x38);
+    const uint32_t p1 = phys.d8 + crd.U32(static_cast<int64_t>(rec_at) + 0x3C);
+    const uint32_t p4 = phys.d8 + crd.U32(static_cast<int64_t>(rec_at) + 0x48);
+    CK(crd.U32(p0) == 0xCAFEBABEu && crd.U32(p1) == 0xDEAD1111u && crd.U32(p4) == 0xBEEF2222u);
+  }
+
+  // 2) Type0-only (rigids empty): pre-d8 MPV/MULTI_CLOTH stay at exact base offsets, +8 grows cleanly at EOF
+  {
+    const acc::SpliceOutput out =
+        acc::SpliceCostume({12, base.tpr, base.cat, 0x1000000u, 0x200000u, {&hat, nullptr, nullptr}, {}});
+    VerifyMergedCatCommon(out.cat, 0x4D505600u, true, true);
+    const be::Reader crd(out.cat);
+    CK(crd.U32(12) == base_dc && crd.U32(20) == base_d14 && crd.U32(8) == base_d8);
+    CK(ParseCatPhys(out.cat).type0.size() == 1);
+  }
+
+  // 3) Rigids-only (type0 empty): d4 grows, shifting pre-d8 MPV/MULTI_CLOTH + preserved +8 uniformly
+  {
+    const acc::SpliceOutput out =
+        acc::SpliceCostume({12, base.tpr, base.cat, 0x1000000u, 0x200000u, {nullptr, nullptr, &anklet}, {}});
+    VerifyMergedCatCommon(out.cat, 0x4D505600u, true, true);
+    const be::Reader crd(out.cat);
+    const uint32_t out_dc = crd.U32(12);
+    const uint32_t out_d14 = crd.U32(20);
+    const uint32_t out_d8 = crd.U32(8);
+    CK(out_d8 > out_d14 && out_d14 > out_dc);
+    CK((out_d14 - out_dc) == (base_d14 - base_dc));
+    const auto phys = ParseCatPhys(out.cat);
+    CK(phys.raw_entries.size() == 1 && phys.raw_entries[0].first == 2 && phys.type0.empty());
+    const uint32_t rec_at = phys.d8 + phys.raw_entries[0].second;
+    const uint32_t p0 = phys.d8 + crd.U32(static_cast<int64_t>(rec_at) + 0x38);
+    CK(crd.U32(p0) == 0xCAFEBABEu);
+  }
+}
+
+void TestSharedVbufCopyOnWrite() {
+  const auto base = BuildSyntheticBaseSuit(false, BasePhysKind::kNone, false);
+
+  auto make_shared_vbuf_chunk = [](bool knockoff) {
+    acc::AccChunkData d = MakeSyntheticAccChunk(
+        knockoff ? acc::Category::kHead : acc::Category::kFeet, knockoff,
+        {{0.01f, 0.02f, 0.03f}, {0.05f, 0.06f, 0.07f}, {0.03f, 0.04f, 0.05f}}, false, false);
+    // Add a second object whose Decl points to the SAME VBUF[0] and IBUF[0]
+    d.geos.push_back(MakeObjGeo(1, 0, 0, 3, 3, 0u, 0xFFFFFFFFu));
+    d.infos.push_back(MakeObjInfo(1));
+    d.attach_bones.push_back(knockoff ? 1u : 9u);
+
+    std::array<float, 16> m0{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.10f, 0.20f, 0.00f, 1};
+    std::array<float, 16> m1{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -0.30f, 0.50f, 0.10f, 1};
+    d.girl_attaches.push_back({3u, 0u, knockoff ? 1u : 3u, m0});
+    d.girl_attaches.push_back({3u, 1u, knockoff ? 1u : 9u, m1});
+    return d;
+  };
+
+  const acc::FitTransform fit{0.05f, -0.02f, 0.01f, 2.0f};
+
+  // Rigid dual-attachment sharing VBUF[0]: neither object is double-transformed
+  {
+    const auto rigid_shared = make_shared_vbuf_chunk(false);
+    const auto out = acc::SpliceCostume(
+        {10, base.tpr, base.cat, 0xEB0000u, 0x200000u, {nullptr, nullptr, &rigid_shared},
+         {acc::FitTransform{}, acc::FitTransform{}, fit}});
+    const tp::Xpr xo = tp::Xpr::Parse(out.tpr);
+    const auto user_idxs = xo.OfType(tp::MakeFourcc("USER"));
+    const auto geos = tp::ParseMdlGeo(xo.res[user_idxs[1]].blob);
+    CK(geos.size() == 4);
+    CK(geos[2].decls[0].Vb() != geos[3].decls[0].Vb());
+
+    const auto pts0 = ReadObjVerts(xo, geos[2]);
+    const auto pts1 = ReadObjVerts(xo, geos[3]);
+    CK(pts0.size() == 3 && pts1.size() == 3);
+    if (pts0.size() == 3 && pts1.size() == 3) {
+      // Raw v0=(0.01,0.02,0.03): obj0=(0.11,0.22,0.03)*2+(0.05,-0.02,0.01)=(0.27,0.42,0.07)
+      //                          obj1=(-0.29,0.52,0.13)*2+(0.05,-0.02,0.01)=(-0.53,1.02,0.27)
+      CK(Near(pts0[0][0], 0.27f) && Near(pts0[0][1], 0.42f) && Near(pts0[0][2], 0.07f));
+      CK(Near(pts1[0][0], -0.53f) && Near(pts1[0][1], 1.02f) && Near(pts1[0][2], 0.27f));
+      // Raw v1=(0.05,0.06,0.07): obj0=(0.35,0.50,0.15), obj1=(-0.45,1.10,0.35)
+      CK(Near(pts0[1][0], 0.35f) && Near(pts0[1][1], 0.50f) && Near(pts0[1][2], 0.15f));
+      CK(Near(pts1[1][0], -0.45f) && Near(pts1[1][1], 1.10f) && Near(pts1[1][2], 0.35f));
+    }
+  }
+
+  // Knockable dual-attachment sharing VBUF[0]: pivots come from unmutated original verts + own m0/m1
+  {
+    const auto ko_shared = make_shared_vbuf_chunk(true);
+    const auto out = acc::SpliceCostume(
+        {10, base.tpr, base.cat, 0xEB0000u, 0x200000u, {&ko_shared, nullptr, nullptr},
+         {fit, acc::FitTransform{}, acc::FitTransform{}}});
+    CK(out.knockoff_blocks_emitted == 2);
+    const auto phys = ParseCatPhys(out.cat);
+    CK(phys.type0.size() == 2);
+    if (phys.type0.size() == 2) {
+      // Raw center=(0.03,0.04,0.05): pivot0=(0.13,0.24,0.05)*2+(0.05,-0.02,0.01)=(0.31,0.46,0.11)
+      //                              pivot1=(-0.27,0.54,0.15)*2+(0.05,-0.02,0.01)=(-0.49,1.06,0.31)
+      CK(Near(phys.type0[0].pivot[0], 0.31f) && Near(phys.type0[0].pivot[1], 0.46f) && Near(phys.type0[0].pivot[2], 0.11f));
+      CK(Near(phys.type0[1].pivot[0], -0.49f) && Near(phys.type0[1].pivot[1], 1.06f) && Near(phys.type0[1].pivot[2], 0.31f));
+    }
+    const tp::Xpr xo = tp::Xpr::Parse(out.tpr);
+    const auto user_idxs = xo.OfType(tp::MakeFourcc("USER"));
+    const auto geos = tp::ParseMdlGeo(xo.res[user_idxs[1]].blob);
+    CK(geos.size() == 4 && geos[2].decls[0].Vb() != geos[3].decls[0].Vb());
+    const auto pts0 = ReadObjVerts(xo, geos[2]);
+    const auto pts1 = ReadObjVerts(xo, geos[3]);
+    if (pts0.size() == 3 && pts1.size() == 3) {
+      // Both centered boxes have identical un-double-transformed half-extents (-0.04,+0.04)
+      CK(Near(pts0[0][0], -0.04f) && Near(pts0[1][0], 0.04f));
+      CK(Near(pts1[0][0], -0.04f) && Near(pts1[1][0], 0.04f));
+    }
+  }
 }
 
 const sc::GirlRecipe* FindGirl(const char* prefix) {
@@ -912,6 +1090,8 @@ void TestRealAssetsReviewFocus3() {
       {"vls", nullptr},     // Lisa
       {"vcr", nullptr},     // Christie
       {"vle", nullptr},     // Leifang
+      {"vle", "vle_sk_h"},  // Leifang PatchCatWithSheet (+8 after MPV/MULTI_CLOTH)
+      {"vay", "vay_sk_d_0"},// Ayane PatchCatWithSheet (+8 after MPV/MULTI_CLOTH)
       {"vtn", nullptr},     // Tina carry-head with 20 kind=1 chains
   };
 
@@ -989,6 +1169,15 @@ void TestRealAssetsReviewFocus3() {
       CK(phys.type0[0].oid < geos.size() && phys.type0[1].oid < geos.size());
     }
     VerifyMergedCatCommon(out.cat, 0x4D505600u, false, be::Reader(base_cat).U32(20) != 0);
+    if (scase.sub && (std::strcmp(scase.sub, "vle_sk_h") == 0 || std::strcmp(scase.sub, "vay_sk_d_0") == 0)) {
+      const be::Reader brd_base(base_cat);
+      const be::Reader brd_out(out.cat);
+      const uint32_t b_d8 = brd_base.U32(8), b_dc = brd_base.U32(12), b_d14 = brd_base.U32(20);
+      const uint32_t o_d8 = brd_out.U32(8), o_dc = brd_out.U32(12), o_d14 = brd_out.U32(20);
+      CK(b_d8 > b_d14 && b_d14 > b_dc);
+      CK(o_d8 > o_d14 && o_d14 > o_dc);
+      CK((o_d14 - o_dc) == (b_d14 - b_dc));
+    }
 
     std::printf(
         "real_splice [%s %s]: base_tpr=%zu -> out_tpr=%zu (0x%zx <= 0x%llx), cat=%zu -> %zu, type0=%u, sha1=%s\n",
@@ -1016,6 +1205,8 @@ int main() {
   run_named("TestNonKnockableHairAndAnklet", TestNonKnockableHairAndAnklet);
   run_named("TestFitTransformAndBounds", TestFitTransformAndBounds);
   run_named("TestErrorsAndBudgets", TestErrorsAndBudgets);
+  run_named("TestPatchCatWithSheetPostTailAndMppDelta", TestPatchCatWithSheetPostTailAndMppDelta);
+  run_named("TestSharedVbufCopyOnWrite", TestSharedVbufCopyOnWrite);
   run_named("TestRealAssetsReviewFocus3", TestRealAssetsReviewFocus3);
 
   std::printf("skipped sections: %d\n", g_skipped);

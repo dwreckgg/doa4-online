@@ -216,18 +216,21 @@ uint32_t TransformObjectVertices(const tp::ObjGeo& og, const AccChunkData& chunk
     std::array<float, 3> p{};
   };
 
-  // Detect whether any referenced VBUF is already owned by a different attachment; if so, clone it.
+  // Detect whether any referenced VBUF is already owned by a different attachment; if so, clone
+  // cleanly from immutable chunk.geo_data (never from mutated work_geo or self-overlapping iterators).
   std::unordered_map<uint32_t, uint32_t> cloned_vb;
   auto resolve_vb = [&](uint32_t vb_idx) -> uint32_t {
-    Require(vb_idx < chunk_vbufs.size(), "SpliceCostume: Decl VBUF index out of range");
+    Require(vb_idx < chunk.vbufs.size() && vb_idx < chunk_vbufs.size(),
+            "SpliceCostume: Decl VBUF index out of range");
     auto it = cloned_vb.find(vb_idx);
     if (it != cloned_vb.end()) return it->second;
 
-    const auto [vb_base, vb_sz] = tp::BufSpan(chunk_vbufs[vb_idx].blob);
-    Require(uint64_t(vb_base) + vb_sz <= work_geo.size(), "SpliceCostume: VBUF span out of geo_data bounds");
+    const auto [orig_base, orig_sz] = tp::BufSpan(chunk.vbufs[vb_idx].blob);
+    Require(uint64_t(orig_base) + orig_sz <= chunk.geo_data.size(),
+            "SpliceCostume: VBUF span out of geo_data bounds");
     bool conflict = false;
     for (const auto& [off, tag] : vtx_owner) {
-      if (off >= vb_base && off < uint64_t(vb_base) + vb_sz && tag != owner_tag) {
+      if (off >= orig_base && off < uint64_t(orig_base) + orig_sz && tag != owner_tag) {
         conflict = true;
         break;
       }
@@ -238,8 +241,9 @@ uint32_t TransformObjectVertices(const tp::ObjGeo& og, const AccChunkData& chunk
     }
     PadZeros(work_geo, 0x1000u);
     const uint32_t new_base = static_cast<uint32_t>(work_geo.size());
-    work_geo.insert(work_geo.end(), work_geo.begin() + vb_base, work_geo.begin() + vb_base + vb_sz);
-    tp::Res nb = chunk_vbufs[vb_idx];
+    work_geo.insert(work_geo.end(), chunk.geo_data.begin() + orig_base,
+                    chunk.geo_data.begin() + orig_base + orig_sz);
+    tp::Res nb = chunk.vbufs[vb_idx];
     PatchBufSpanBase(nb.blob, new_base);
     const uint32_t new_idx = static_cast<uint32_t>(chunk_vbufs.size());
     chunk_vbufs.push_back(std::move(nb));
@@ -384,22 +388,49 @@ std::vector<uint8_t> BuildMergedCat(std::span<const uint8_t> base_cat, std::span
   Require(t2_off.has_value(), "SpliceCostume: base_cat missing CatDir type-2 bone map");
   Require(*t2_off >= 24u && *t2_off < base_cat.size(), "SpliceCostume: base_cat type-2 map offset out of range");
 
-  // Raw CatDir table spans [old_d4 .. old_dir_end), padded to 16 bytes for following sections.
+  // Raw CatDir table spans [old_d4 .. old_d4_end), padded to 16 bytes for following sections.
   uint32_t old_dir_scan = old_d4;
-  while (old_dir_scan + 8u <= base_cat.size() && rd.U32(old_dir_scan) != 0u) old_dir_scan += 8u;
+  while (old_dir_scan + 8u <= base_cat.size() && rd.U32(old_dir_scan) != 0u) {
+    const uint8_t ty = base_cat[old_dir_scan + 2];
+    const uint32_t val = rd.U32(static_cast<int64_t>(old_dir_scan) + 4);
+    if (ty == 2u || (ty >= 4u && ty <= 7u)) {
+      Require(val >= 24u && val < old_d4, "SpliceCostume: base_cat CatDir offset not before CatDir table");
+    }
+    old_dir_scan += 8u;
+  }
   Require(old_dir_scan + 8u <= base_cat.size() && rd.U32(old_dir_scan) == 0u,
           "SpliceCostume: base_cat CatDir directory unterminated");
   const uint32_t old_d4_end = AlUp(old_dir_scan + 8u, 16u);
+  Require(old_d4_end <= base_cat.size(), "SpliceCostume: base_cat CatDir padding exceeds file size");
 
-  // Earliest non-zero section boundary strictly after CatDir.
-  uint32_t old_tail_start = static_cast<uint32_t>(base_cat.size());
-  for (uint32_t sec : {old_dc, old_d10, old_d14}) {
-    if (sec != 0u) old_tail_start = std::min(old_tail_start, sec);
+  // Validate all non-zero post-CatDir section offsets and keep MPV (+0xC) + MULTI_CLOTH (+0x14)
+  // on the same side of +8 so MPP pin-row deltas (cloth_at - mpp_at) stay invariant.
+  for (uint32_t sec : {old_d8, old_dc, old_d10, old_d14}) {
+    if (sec != 0u) {
+      Require(sec >= old_d4_end && sec <= base_cat.size(),
+              "SpliceCostume: base_cat section offset out of bounds");
+    }
   }
-  Require(old_tail_start >= old_d4_end, "SpliceCostume: base_cat tail section overlaps CatDir");
   if (old_d8 != 0u) {
-    Require(old_d8 >= old_d4_end && old_d8 <= old_tail_start, "SpliceCostume: base_cat +8 section out of bounds");
+    for (uint32_t sec : {old_dc, old_d10, old_d14}) {
+      Require(sec != old_d8, "SpliceCostume: base_cat +8 aliases tail section");
+    }
+    if (old_dc != 0u && old_d14 != 0u) {
+      Require((old_dc < old_d8) == (old_d14 < old_d8),
+              "SpliceCostume: base_cat +8 splits MPV and MULTI_CLOTH");
+    }
   }
+
+  uint32_t old_d8_end = 0u;
+  if (old_d8 != 0u) {
+    old_d8_end = static_cast<uint32_t>(base_cat.size());
+    for (uint32_t sec : {old_dc, old_d10, old_d14}) {
+      if (sec > old_d8 && sec < old_d8_end) old_d8_end = sec;
+    }
+  }
+  const uint32_t old_pre_start = old_d4_end;
+  const uint32_t old_pre_end = (old_d8 != 0u) ? old_d8 : static_cast<uint32_t>(base_cat.size());
+  const uint32_t old_post_start = (old_d8 != 0u) ? old_d8_end : static_cast<uint32_t>(base_cat.size());
 
   be::Writer cw;
   cw.Bytes(std::array<uint8_t, 4>{'C', 'A', 'T', 0});
@@ -407,7 +438,7 @@ std::vector<uint8_t> BuildMergedCat(std::span<const uint8_t> base_cat, std::span
 
   uint32_t new_d4 = old_d4;
   if (rigids.empty()) {
-    // No rigid T2 additions: keep [0x18 .. old_d4_end) intact so nothing before +8 shifts.
+    // No rigid T2 additions: keep [0x18 .. old_d4_end) intact so nothing before +8/tails shifts.
     cw.Bytes(base_cat.subspan(24u, old_d4_end - 24u));
   } else {
     auto [groups, t2_end] = tp::ParseT2(base_cat, *t2_off);
@@ -443,13 +474,26 @@ std::vector<uint8_t> BuildMergedCat(std::span<const uint8_t> base_cat, std::span
   }
   if (cw.size() % 16u != 0u) cw.Zeros(16u - (cw.size() % 16u));
 
+  // Pre-+8 span: any sections placed before +8 (e.g. MPV/MULTI_CLOTH in PatchCatWithSheet suits
+  // where +8 sits at the end, or all tails when old_d8 == 0).
+  const uint32_t new_pre_start = static_cast<uint32_t>(cw.size());
+  if (old_pre_end > old_pre_start) {
+    cw.Bytes(base_cat.subspan(old_pre_start, old_pre_end - old_pre_start));
+  }
+  const int64_t delta_pre = static_cast<int64_t>(new_pre_start) - static_cast<int64_t>(old_pre_start);
+  if ((old_d8 != 0u || !type0s.empty()) && (cw.size() % 16u != 0u)) {
+    cw.Zeros(16u - (cw.size() % 16u));
+  }
+
   uint32_t new_d8 = 0u;
   if (old_d8 == 0u && type0s.empty()) {
     new_d8 = 0u;
   } else if (type0s.empty()) {
     new_d8 = static_cast<uint32_t>(cw.size());
-    cw.Bytes(base_cat.subspan(old_d8, old_tail_start - old_d8));
-    if (cw.size() % 16u != 0u) cw.Zeros(16u - (cw.size() % 16u));
+    cw.Bytes(base_cat.subspan(old_d8, old_d8_end - old_d8));
+    if (old_post_start < base_cat.size() && (cw.size() % 16u != 0u)) {
+      cw.Zeros(16u - (cw.size() % 16u));
+    }
   } else {
     new_d8 = static_cast<uint32_t>(cw.size());
     struct OldPhysEnt {
@@ -461,7 +505,7 @@ std::vector<uint8_t> BuildMergedCat(std::span<const uint8_t> base_cat, std::span
     uint32_t old_body_off = 0;
     std::vector<uint8_t> phys_body;
     if (old_d8 != 0u) {
-      const auto old_phys = base_cat.subspan(old_d8, old_tail_start - old_d8);
+      const auto old_phys = base_cat.subspan(old_d8, old_d8_end - old_d8);
       const be::Reader prd(old_phys);
       uint32_t p = 0;
       while (p + 8u <= old_phys.size() && old_phys[p] != 0xFFu) {
@@ -543,18 +587,25 @@ std::vector<uint8_t> BuildMergedCat(std::span<const uint8_t> base_cat, std::span
     if (cw.size() % 16u != 0u) cw.Zeros(16u - (cw.size() % 16u));
   }
 
-  const uint32_t new_tail_start = static_cast<uint32_t>(cw.size());
-  if (old_tail_start < base_cat.size()) {
-    cw.Bytes(base_cat.subspan(old_tail_start));
+  // Post-+8 span: sections placed after +8 (empty for PatchCatWithSheet suits where +8 was at EOF).
+  const uint32_t new_post_start = static_cast<uint32_t>(cw.size());
+  if (old_post_start < base_cat.size()) {
+    cw.Bytes(base_cat.subspan(old_post_start));
   }
-  const int64_t delta_tail = static_cast<int64_t>(new_tail_start) - static_cast<int64_t>(old_tail_start);
+  const int64_t delta_post = static_cast<int64_t>(new_post_start) - static_cast<int64_t>(old_post_start);
+
+  auto shift_sec = [&](uint32_t sec) -> uint32_t {
+    if (sec == 0u) return 0u;
+    const int64_t d = (old_d8 == 0u || sec < old_d8) ? delta_pre : delta_post;
+    return static_cast<uint32_t>(static_cast<int64_t>(sec) + d);
+  };
 
   std::vector<uint8_t> out_cat = cw.Take();
   be::PackIntoU32(out_cat, 4u, new_d4);
   be::PackIntoU32(out_cat, 8u, new_d8);
-  be::PackIntoU32(out_cat, 12u, old_dc ? static_cast<uint32_t>(int64_t(old_dc) + delta_tail) : 0u);
-  be::PackIntoU32(out_cat, 16u, old_d10 ? static_cast<uint32_t>(int64_t(old_d10) + delta_tail) : 0u);
-  be::PackIntoU32(out_cat, 20u, old_d14 ? static_cast<uint32_t>(int64_t(old_d14) + delta_tail) : 0u);
+  be::PackIntoU32(out_cat, 12u, shift_sec(old_dc));
+  be::PackIntoU32(out_cat, 16u, shift_sec(old_d10));
+  be::PackIntoU32(out_cat, 20u, shift_sec(old_d14));
   return out_cat;
 }
 
@@ -709,13 +760,15 @@ SpliceOutput SpliceCostume(const SpliceInput& in) {
 
     for (tp::Res vb : chunk_vbs) {
       const auto [rb, rsz] = tp::BufSpan(vb.blob);
-      Require(rb + rsz <= work_geo.size(), "SpliceCostume: VBUF offset exceeds work_geo bounds");
+      Require(uint64_t(rb) + rsz <= work_geo.size(), "SpliceCostume: VBUF offset exceeds work_geo bounds");
+      Require(uint64_t(geo_base) + rb <= 0xFFFFFFFFu, "SpliceCostume: relocated VBUF base overflows uint32");
       PatchBufSpanBase(vb.blob, rb + geo_base);
       all_vb.push_back(std::move(vb));
     }
     for (tp::Res ib : chunk->ibufs) {
       const auto [rb, rsz] = tp::BufSpan(ib.blob);
-      Require(rb + rsz <= work_geo.size(), "SpliceCostume: IBUF offset exceeds geo_data bounds");
+      Require(uint64_t(rb) + rsz <= chunk->geo_data.size(), "SpliceCostume: IBUF offset exceeds geo_data bounds");
+      Require(uint64_t(geo_base) + rb <= 0xFFFFFFFFu, "SpliceCostume: relocated IBUF base overflows uint32");
       PatchBufSpanBase(ib.blob, rb + geo_base);
       all_ib.push_back(std::move(ib));
     }
