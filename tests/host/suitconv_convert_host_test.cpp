@@ -3859,7 +3859,7 @@ static void TestOracle041All() {
         static_cast<unsigned long long>(girl->budget_tpr), static_cast<unsigned long long>(girl->budget_cat));
     if (stem == "vks_sp_d_0") {
       checked_vks_sp_d = true;
-      CKF(girl->budget_tpr == 0xE00000u && x->tpr.size() == 10686464u && x->tpr.size() <= girl->budget_tpr,
+      CKF(girl->budget_tpr == 0x1000000u && x->tpr.size() == 10686464u && x->tpr.size() <= girl->budget_tpr,
           "vks_sp_d_0: .tpr %zu bytes (want 10686464 <= budget 0x%llx)", x->tpr.size(),
           static_cast<unsigned long long>(girl->budget_tpr));
       std::printf("  vks_sp_d_0 budget check: .tpr %zu B <= 0x%llx (%llu B)\n", x->tpr.size(),
@@ -3943,7 +3943,7 @@ static void TestOracle042All() {
         static_cast<unsigned long long>(girl->budget_tpr), static_cast<unsigned long long>(girl->budget_cat));
     if (stem == "vks_sp_d_0") {
       checked_vks_sp_d = true;
-      CKF(girl->budget_tpr == 0xE00000u && x->tpr.size() == 10686464u && x->tpr.size() <= girl->budget_tpr,
+      CKF(girl->budget_tpr == 0x1000000u && x->tpr.size() == 10686464u && x->tpr.size() <= girl->budget_tpr,
           "vks_sp_d_0: .tpr %zu bytes (want 10686464 <= budget 0x%llx)", x->tpr.size(),
           static_cast<unsigned long long>(girl->budget_tpr));
     }

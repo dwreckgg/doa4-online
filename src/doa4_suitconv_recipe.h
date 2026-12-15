@@ -38,15 +38,16 @@ class CancelToken {
   std::atomic<bool> flag_{false};
 };
 
-// The archives the converter reads. chr, werone and wertwo are the DOAX2 disc's; chrone, chrtwo and chrthree are the
-// DOA4 game files'.
-enum class ArcId : uint8_t { kChr, kWerone, kWertwo, kChrone, kChrtwo, kChrthree };
+// The archives the converter reads. chr, werone, wertwo and itm are the DOAX2 disc's; chrone, chrtwo and chrthree
+// are the DOA4 game files'.
+enum class ArcId : uint8_t { kChr, kWerone, kWertwo, kItm, kChrone, kChrtwo, kChrthree };
 
 inline constexpr const char* ArcName(ArcId a) {
   switch (a) {
     case ArcId::kChr: return "chr";
     case ArcId::kWerone: return "werone";
     case ArcId::kWertwo: return "wertwo";
+    case ArcId::kItm: return "itm";
     case ArcId::kChrone: return "chrone";
     case ArcId::kChrtwo: return "chrtwo";
     case ArcId::kChrthree: return "chrthree";
@@ -58,13 +59,16 @@ inline constexpr const char* ArcFileName(ArcId a) {
     case ArcId::kChr: return "chr.afs";
     case ArcId::kWerone: return "werone.afs";
     case ArcId::kWertwo: return "wertwo.afs";
+    case ArcId::kItm: return "itm.afs";
     case ArcId::kChrone: return "chrone.afs";
     case ArcId::kChrtwo: return "chrtwo.afs";
     case ArcId::kChrthree: return "chrthree.afs";
   }
   return "?";
 }
-inline constexpr bool ArcIsDisc(ArcId a) { return a == ArcId::kChr || a == ArcId::kWerone || a == ArcId::kWertwo; }
+inline constexpr bool ArcIsDisc(ArcId a) {
+  return a == ArcId::kChr || a == ArcId::kWerone || a == ArcId::kWertwo || a == ArcId::kItm;
+}
 
 // One archive entry the converter reads: its place, its exact size and its SHA-1 (40 lowercase hex digits).
 struct EntryRef {
