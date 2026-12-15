@@ -76,4 +76,10 @@ acc::AccessorySelection CurrentSelection(const AccPlayerState& st);
 /// Live per-player Level 3 state array shared between input hooks and Task 7 HUD overlays.
 std::array<AccPlayerState, 4>& LivePlayers();
 
+/// Resolves the physical load slot (0..3) from DOA4's 4x8 preview table at 0x831035D4 for full panel 0..3.
+int ResolvePreviewSlotFromTable(const uint8_t* preview_table_4x8, uint32_t panel);
+
+/// Resolves the committed match fighter slot (0..3) from select panel (0..3) and team fighter index (0..1).
+int ResolveMatchFighterSlot(uint32_t panel, uint32_t idx);
+
 }  // namespace doa4::acc_select

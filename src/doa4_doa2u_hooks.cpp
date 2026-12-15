@@ -362,11 +362,11 @@ int64_t NowSteadyMs() {
       .count();
 }
 
-void QuerySelectTeamAndIdx(PPCContext& ctx, uint8_t* base, uint32_t s, uint8_t* out_team, uint8_t* out_idx) {
+void QuerySelectPanelAndIdx(PPCContext& ctx, uint8_t* base, uint32_t s, uint8_t* out_panel, uint8_t* out_idx) {
   const PPCContext saved = ctx;
   ctx.r3.u64 = s;
   sub_825261B8(ctx, base);
-  *out_team = uint8_t(ctx.r3.u32 & 1u);
+  *out_panel = uint8_t(ctx.r3.u32 & 3u);
   if (out_idx != nullptr) {
     ctx.r3.u64 = s;
     sub_82526430(ctx, base);
@@ -376,32 +376,41 @@ void QuerySelectTeamAndIdx(PPCContext& ctx, uint8_t* base, uint32_t s, uint8_t* 
 }
 
 int ResolvePreviewSlot(PPCContext& ctx, uint8_t* base, uint32_t s) {
-  uint8_t team = 0;
-  QuerySelectTeamAndIdx(ctx, base, s, &team, nullptr);
-  const uint8_t slot = base[kPreviewSlotBase + uint32_t(team) * kPreviewSlotStride];
-  return slot < 4u ? int(slot) : -1;
+  uint8_t panel = 0;
+  QuerySelectPanelAndIdx(ctx, base, s, &panel, nullptr);
+  return acc_sel::ResolvePreviewSlotFromTable(base + kPreviewSlotBase, panel);
 }
 
 int ResolveFighterSlot(PPCContext& ctx, uint8_t* base, uint32_t s) {
-  uint8_t team = 0;
+  uint8_t panel = 0;
   uint8_t idx = 0;
-  QuerySelectTeamAndIdx(ctx, base, s, &team, &idx);
-  return (team < 2u && idx < 2u) ? int(uint32_t(idx) * 2u + uint32_t(team)) : -1;
+  QuerySelectPanelAndIdx(ctx, base, s, &panel, &idx);
+  return acc_sel::ResolveMatchFighterSlot(panel, idx);
 }
 
 void ClearPlayerSlotsOnReset(PPCContext& ctx, uint8_t* base, uint32_t s, bool all_team_fighters) {
-  uint8_t team = 0;
+  uint8_t panel = 0;
   uint8_t idx = 0;
-  QuerySelectTeamAndIdx(ctx, base, s, &team, &idx);
-  const uint8_t preview_slot = base[kPreviewSlotBase + uint32_t(team) * kPreviewSlotStride];
-  if (preview_slot < 4u) {
-    acc::SetPreviewSelection(int(preview_slot), 0, 0, 0, {});
-  }
+  QuerySelectPanelAndIdx(ctx, base, s, &panel, &idx);
+  const uint32_t team = uint32_t(panel) & 1u;
   if (all_team_fighters) {
+    for (const uint32_t team_panel : {team, 2u + team}) {
+      const int preview_slot = acc_sel::ResolvePreviewSlotFromTable(base + kPreviewSlotBase, team_panel);
+      if (preview_slot >= 0) {
+        acc::SetPreviewSelection(preview_slot, 0, 0, 0, {});
+      }
+    }
     acc::SetMatchSelection(int(team), 0, 0, 0, {});
     acc::SetMatchSelection(int(2u + team), 0, 0, 0, {});
-  } else if (team < 2u && idx < 2u) {
-    acc::SetMatchSelection(int(uint32_t(idx) * 2u + uint32_t(team)), 0, 0, 0, {});
+  } else {
+    const int preview_slot = acc_sel::ResolvePreviewSlotFromTable(base + kPreviewSlotBase, panel);
+    if (preview_slot >= 0) {
+      acc::SetPreviewSelection(preview_slot, 0, 0, 0, {});
+    }
+    const int fighter_slot = acc_sel::ResolveMatchFighterSlot(panel, idx);
+    if (fighter_slot >= 0) {
+      acc::SetMatchSelection(fighter_slot, 0, 0, 0, {});
+    }
   }
 }
 
@@ -589,7 +598,7 @@ Cursor CursorOf(uint8_t* base, uint32_t s, int player) {
 REX_HOOK_RAW(sub_8252BC40) {
   if (tls_force_acc_preview_reload) {
     const uint32_t panel = ctx.r4.u32;
-    if (panel < 2u) {
+    if (panel < 4u) {
       const uint32_t preview_ea = kPreviewSlotBase + panel * kPreviewSlotStride;
       if (base[preview_ea + 6u] == 0u && base[preview_ea + 5u] == 2u) {
         DOA4_RB_ANNOUNCE(base + preview_ea + 5u, 1);
@@ -920,8 +929,15 @@ REX_HOOK_RAW(sub_82525848) {
       }
     }
   }
-  if (!tls_committing_acc_confirm && acc_active && player >= 0) {
-    ClearPlayerSlotsOnReset(ctx, base, s, /*all_team_fighters=*/false);
+  bool force_clear_preview = false;
+  if (!tls_committing_acc_confirm && player >= 0 && player < sel::kPlayers) {
+    const PendingLevel3& pending = g_pending_l3[size_t(player)];
+    force_clear_preview = acc_active && pending.active && pending.last_preview_sel != acc::AccessorySelection{};
+    acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
+    g_pending_l3[size_t(player)] = {};
+    if (acc_active) {
+      ClearPlayerSlotsOnReset(ctx, base, s, /*all_team_fighters=*/false);
+    }
   }
   doa4_rpo_commit_line(base, player);
   if (player >= 0) cf::HideOverlayBadge(player);
@@ -943,6 +959,8 @@ REX_HOOK_RAW(sub_82525848) {
       }
     }
   }
+  ScopedBoolFlag clear_reload_guard(tls_force_acc_preview_reload,
+                                    tls_force_acc_preview_reload || force_clear_preview);
   uint8_t rand_team = 0xFF, rand_idx = 0xFF, rand_button = 0, rand_list_count = 0;
   bool rand_mode3 = false;
   if (player >= 0 && doa4_random_costume_prepare_commit(ctx, base, s, player, character, costume, lr, orig_r5,

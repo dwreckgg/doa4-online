@@ -240,6 +240,42 @@ void TestLivePlayersAndInactiveGuard() {
   CHECK(players[2].open && !players[0].open);
 }
 
+void TestTagPanelsAndNonConfirmReset() {
+  Group("TagPanelsAndNonConfirmReset");
+  uint8_t preview_table[4 * 8]{};
+  preview_table[0 * 8] = 3;
+  preview_table[1 * 8] = 1;
+  preview_table[2 * 8] = 2;
+  preview_table[3 * 8] = 0;
+  CHECK(acc_sel::ResolvePreviewSlotFromTable(preview_table, 0u) == 3);
+  CHECK(acc_sel::ResolvePreviewSlotFromTable(preview_table, 1u) == 1);
+  CHECK(acc_sel::ResolvePreviewSlotFromTable(preview_table, 2u) == 2);
+  CHECK(acc_sel::ResolvePreviewSlotFromTable(preview_table, 3u) == 0);
+  CHECK(acc_sel::ResolvePreviewSlotFromTable(preview_table, 4u) == -1);
+  CHECK(acc_sel::ResolvePreviewSlotFromTable(nullptr, 0u) == -1);
+  preview_table[2 * 8] = 4;
+  CHECK(acc_sel::ResolvePreviewSlotFromTable(preview_table, 2u) == -1);
+
+  CHECK(acc_sel::ResolveMatchFighterSlot(0u, 0u) == 0);
+  CHECK(acc_sel::ResolveMatchFighterSlot(1u, 0u) == 1);
+  CHECK(acc_sel::ResolveMatchFighterSlot(2u, 1u) == 2);
+  CHECK(acc_sel::ResolveMatchFighterSlot(3u, 1u) == 3);
+  CHECK(acc_sel::ResolveMatchFighterSlot(0u, 2u) == -1);
+
+  auto& players = acc_sel::LivePlayers();
+  players = {};
+  acc_sel::OpenLevel3(players[0], false);
+  acc_sel::StepLevel3(players[0], 0, 1, 0, 100);
+  acc_sel::OpenLevel3(players[2], /*from_color_list=*/true);
+  acc_sel::StepLevel3(players[2], 0, 1, 0, 200);
+  CHECK(players[2].open && players[2].from_color_list && players[2].preview_dirty && players[2].rows[0].design == 1);
+  acc_sel::ResetPlayer(players, 2);
+  CHECK(!players[2].open && !players[2].from_color_list && !players[2].preview_dirty);
+  CHECK(players[2].rows[0].design == 0 && players[2].committed.Empty());
+  CHECK(players[0].open && players[0].rows[0].design == 1);
+  players = {};
+}
+
 }  // namespace
 
 int main() {
@@ -249,6 +285,7 @@ int main() {
   TestDesignWrapAndColorCycle();
   TestDebounceAndReviewFocus4();
   TestLivePlayersAndInactiveGuard();
+  TestTagPanelsAndNonConfirmReset();
 
   if (g_failures == 0) {
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);

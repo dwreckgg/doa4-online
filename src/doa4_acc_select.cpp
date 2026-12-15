@@ -187,4 +187,15 @@ std::string FormatRowLabel(acc::Category cat, RowState row) {
 
 std::array<AccPlayerState, 4>& LivePlayers() { return g_players; }
 
+int ResolvePreviewSlotFromTable(const uint8_t* preview_table_4x8, uint32_t panel) {
+  if (preview_table_4x8 == nullptr || panel >= 4u) return -1;
+  const uint8_t slot = preview_table_4x8[panel * 8u];
+  return slot < 4u ? int(slot) : -1;
+}
+
+int ResolveMatchFighterSlot(uint32_t panel, uint32_t idx) {
+  const uint32_t team = panel & 1u;
+  return (team < 2u && idx < 2u) ? int(idx * 2u + team) : -1;
+}
+
 }  // namespace doa4::acc_select
