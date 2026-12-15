@@ -1013,7 +1013,7 @@ fs::path FindHeaviestSuit(const fs::path& dir, const char* prefix, const char* s
   return best;
 }
 
-void TestGirlSlotAyaneLeifangAndHieParentingAndTinaSlack() {
+void TestGirlSlotAyaneLeifangAndRigidT2AndTinaSlack() {
   // 1. Ayane (char 13) uses DOAX2 itm.afs slot 4; Leifang (char 12) uses slot 5.
   {
     auto hat = MakeSyntheticAccChunk(acc::Category::kHead, true,
@@ -1030,8 +1030,8 @@ void TestGirlSlotAyaneLeifangAndHieParentingAndTinaSlack() {
     CK(phys_lei.type0.size() == 1 && Near(phys_lei.type0[0].pivot[1], 0.60f));  // slot 5 -> (5+1)*0.10
   }
 
-  // 2. Rigid (ko=0) item on existing T2 channel (e.g. Tina 0x9001 -> oid 1) parents in Hie
-  //    with NO duplicate T2 channel entry.
+  // 2. Rigid (ko=0) item emits CAT T2 entry even when channel already exists in base_cat
+  //    (DOA4 binds/renders rigid objects exclusively via T2, supporting shared bone channels).
   {
     const auto hair = MakeSyntheticAccChunk(acc::Category::kHead, false,
                                             {{-0.02f, 0.0f, -0.02f}, {0.02f, 0.04f, 0.02f}, {0.0f, 0.02f, 0.0f}}, false);
@@ -1042,62 +1042,15 @@ void TestGirlSlotAyaneLeifangAndHieParentingAndTinaSlack() {
       if (ty == 2u) t2_off = off;
     }
     const auto [groups, _] = tp::ParseT2(out.cat, t2_off);
-    int count_9001 = 0;
+    bool has_base_head = false, has_hair = false;
     for (const auto& [ch, oid] : groups[0].items) {
-      if (ch == 0x9001u) ++count_9001;
+      if (ch == 0x9001u && oid == 1u) has_base_head = true;
+      if (ch == 0x9001u && oid == 2u) has_hair = true;
     }
-    CK(count_9001 == 1);  // no duplicate 0x9001!
-    const tp::Xpr xo = tp::Xpr::Parse(out.tpr);
-    const auto user_idxs = xo.OfType(tp::MakeFourcc("USER"));
-    const auto hie = tp::ParseHie(xo.res[user_idxs[3]].blob);
-    CK(hie.size() == 3u);
-    if (hie.size() == 3u) {
-      CK(hie[2].id == 2 && hie[2].parent == 1);
-      CK(std::find(hie[1].children.begin(), hie[1].children.end(), 2) != hie[1].children.end());
-    }
+    CK(has_base_head && has_hair);
   }
 
-  // 3. Multi-object rigid (ko=0) item on a channel NOT in base T2 (e.g. head_059 on split-head girl)
-  //    adds T2 ONCE for obj 0 and parents obj 1 under obj 0 in Hie.
-  {
-    auto hair2 = MakeSyntheticAccChunk(acc::Category::kHead, false,
-                                       {{-0.02f, 0.0f, -0.02f}, {0.02f, 0.04f, 0.02f}, {0.0f, 0.02f, 0.0f}}, false);
-    hair2.geos.push_back(hair2.geos[0]);
-    hair2.infos.push_back(hair2.infos[0]);
-    hair2.attach_bones.push_back(1u);
-    const size_t orig_ga = hair2.girl_attaches.size();
-    for (size_t i = 0; i < orig_ga; ++i) {
-      auto ga2 = hair2.girl_attaches[i];
-      ga2.obj_index = 1u;
-      hair2.girl_attaches.push_back(ga2);
-    }
-    const auto base = BuildSyntheticBaseSuit(false, BasePhysKind::kNone, false);
-    const auto out = acc::SpliceCostume({10, base.tpr, base.cat, 0x1100000u, 0x300000u, {&hair2, nullptr, nullptr}, {}});
-    uint32_t t2_off = 0;
-    for (const auto& [ty, off] : tp::CatDir(out.cat)) {
-      if (ty == 2u) t2_off = off;
-    }
-    const auto [groups, _] = tp::ParseT2(out.cat, t2_off);
-    int count_9001 = 0;
-    uint8_t bound_oid = 0xFF;
-    for (const auto& [ch, oid] : groups[0].items) {
-      if (ch == 0x9001u) {
-        ++count_9001;
-        bound_oid = oid;
-      }
-    }
-    CK(count_9001 == 1 && bound_oid == 2u);
-    const tp::Xpr xo = tp::Xpr::Parse(out.tpr);
-    const auto user_idxs = xo.OfType(tp::MakeFourcc("USER"));
-    const auto hie = tp::ParseHie(xo.res[user_idxs[3]].blob);
-    CK(hie.size() == 4u);
-    if (hie.size() == 4u) {
-      CK(hie[2].parent == -1 && hie[3].parent == 2);
-      CK(std::find(hie[2].children.begin(), hie[2].children.end(), 3) != hie[2].children.end());
-    }
-  }
-
-  // 4. Tina-style +8 PrepHeadPhysics with zero slack and kind=1 +0x6C pointer:
+  // 3. Tina-style +8 PrepHeadPhysics with zero slack and kind=1 +0x6C pointer:
   //    directory grows into slack with shift == 0 and preserves +0x6C verbatim.
   {
     auto base = BuildSyntheticBaseSuit(true, BasePhysKind::kNone, false);
@@ -1293,7 +1246,7 @@ void TestRealAssetsReviewFocus3() {
       CK(phys.type0[0].bone == 1 && phys.type0[1].bone == 1);
       CK(phys.type0[0].oid < geos.size() && phys.type0[1].oid < geos.size());
     }
-    // Verify SpliceCostume added zero duplicate T2 entries for accessory bones (0x9001/0x9003/0x9009).
+    // Verify rigid foot accessories are bound in CAT T2 on 0x9003 and 0x9009 so DOA4 renders them.
     {
       uint32_t t2_off = 0;
       for (const auto& [ty, off] : tp::CatDir(out.cat)) {
@@ -1301,15 +1254,16 @@ void TestRealAssetsReviewFocus3() {
       }
       const auto [groups, _] = tp::ParseT2(out.cat, t2_off);
       CK(!groups.empty());
-      int c9001 = 0, c9003 = 0, c9009 = 0;
+      bool has_foot_l = false, has_foot_r = false;
+      const uint32_t foot_oid0 = static_cast<uint32_t>(geos.size() - 2u);
+      const uint32_t foot_oid1 = static_cast<uint32_t>(geos.size() - 1u);
       for (const auto& [ch, oid] : groups[0].items) {
-        if (ch == 0x9001u) ++c9001;
-        if (ch == 0x9003u) ++c9003;
-        if (ch == 0x9009u) ++c9009;
+        if (ch == 0x9003u && (oid == foot_oid0 || oid == foot_oid1)) has_foot_l = true;
+        if (ch == 0x9009u && (oid == foot_oid0 || oid == foot_oid1)) has_foot_r = true;
       }
-      CK(c9001 <= 1 && c9003 <= 1 && c9009 <= 1);
+      CK(has_foot_l && has_foot_r);
     }
-    // Verify Tina's +8 PrepHeadPhysics uses existing slack (shift == 0) and rigid hair has zero dup T2.
+    // Verify Tina's +8 PrepHeadPhysics uses existing slack (shift == 0) and rigid hair emits T2 0x9001.
     if (std::strcmp(scase.girl, "vtn") == 0) {
       const auto base_phys = ParseCatPhys(base_cat);
       CK(!base_phys.raw_entries.empty() && phys.raw_entries.size() == base_phys.raw_entries.size() + 2u);
@@ -1330,7 +1284,7 @@ void TestRealAssetsReviewFocus3() {
         if (ch == 0x9003u) ++c9003;
         if (ch == 0x9009u) ++c9009;
       }
-      CK(c9001 == 1 && c9003 == 1 && c9009 == 1);
+      CK(c9001 >= 2 && c9003 >= 2 && c9009 >= 2);
     }
     VerifyMergedCatCommon(out.cat, 0x4D505600u, false, be::Reader(base_cat).U32(20) != 0);
     if (scase.sub && (std::strcmp(scase.sub, "vle_sk_h") == 0 || std::strcmp(scase.sub, "vay_sk_d_0") == 0)) {
@@ -1371,7 +1325,7 @@ int main() {
   run_named("TestErrorsAndBudgets", TestErrorsAndBudgets);
   run_named("TestPatchCatWithSheetPostTailAndMppDelta", TestPatchCatWithSheetPostTailAndMppDelta);
   run_named("TestSharedVbufCopyOnWrite", TestSharedVbufCopyOnWrite);
-  run_named("TestGirlSlotAyaneLeifangAndHieParentingAndTinaSlack", TestGirlSlotAyaneLeifangAndHieParentingAndTinaSlack);
+  run_named("TestGirlSlotAyaneLeifangAndRigidT2AndTinaSlack", TestGirlSlotAyaneLeifangAndRigidT2AndTinaSlack);
   run_named("TestRealAssetsReviewFocus3", TestRealAssetsReviewFocus3);
 
   std::printf("skipped sections: %d\n", g_skipped);

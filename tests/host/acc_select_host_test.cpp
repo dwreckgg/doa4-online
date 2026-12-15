@@ -76,9 +76,9 @@ void TestFormatRowLabel() {
   CHECK(acc_sel::FormatRowLabel(acc::Category::kFeet, acc_sel::RowState{2, 1}) == "FEET 02");
 
   // Multi-color designs include "-<color>".
-  CHECK(acc_sel::FormatRowLabel(acc::Category::kHead, acc_sel::RowState{2, 1}) == "HEAD 02-1");
-  CHECK(acc_sel::FormatRowLabel(acc::Category::kHead, acc_sel::RowState{2, 5}) == "HEAD 02-5");
-  CHECK(acc_sel::FormatRowLabel(acc::Category::kHead, acc_sel::RowState{9, 2}) == "HEAD 09-2");
+  CHECK(acc_sel::FormatRowLabel(acc::Category::kHead, acc_sel::RowState{1, 1}) == "HEAD 01-1");
+  CHECK(acc_sel::FormatRowLabel(acc::Category::kHead, acc_sel::RowState{1, 5}) == "HEAD 01-5");
+  CHECK(acc_sel::FormatRowLabel(acc::Category::kHead, acc_sel::RowState{8, 2}) == "HEAD 08-2");
   CHECK(acc_sel::FormatRowLabel(acc::Category::kEyes, acc_sel::RowState{1, 3}) == "EYES 01-3");
   CHECK(acc_sel::FormatRowLabel(acc::Category::kFeet, acc_sel::RowState{10, 2}) == "FEET 10-2");
 }
@@ -122,7 +122,7 @@ void TestDesignWrapAndColorCycle() {
   acc_sel::OpenLevel3(st, /*from_color_list=*/false);
 
   const uint8_t head_designs = acc::DesignCount(acc::Category::kHead);
-  CHECK(head_designs == 34);
+  CHECK(head_designs == 33);
 
   // Left from 0 wraps to DesignCount(kHead).
   acc_sel::StepResult r = acc_sel::StepLevel3(st, 0, -1, 0, 100);
@@ -144,17 +144,10 @@ void TestDesignWrapAndColorCycle() {
   r = acc_sel::StepLevel3(st, 0, 0, acc_sel::kPadRB, 120);
   CHECK(r.action == acc_sel::Action::kNone && !r.play_move);
 
-  // Step Right -> design 1 (1-color): LB/RB/X is a no-op.
+  // Step Right -> design 1 (5 colors): X and RB cycle forward, LB cycles backward, wraps 1..5.
   r = acc_sel::StepLevel3(st, 0, 1, 0, 200);
-  CHECK(st.rows[0].design == 1);
-  CHECK(acc::ColorCount(acc::Category::kHead, 1) == 1);
-  r = acc_sel::StepLevel3(st, 0, 0, acc_sel::kPadRB, 210);
-  CHECK(r.action == acc_sel::Action::kNone && !r.play_move);
-
-  // Step Right -> design 2 (5 colors): X and RB cycle forward, LB cycles backward, wraps 1..5.
-  r = acc_sel::StepLevel3(st, 0, 1, 0, 220);
-  CHECK(st.rows[0].design == 2 && st.rows[0].color == 1);
-  CHECK(acc::ColorCount(acc::Category::kHead, 2) == 5);
+  CHECK(st.rows[0].design == 1 && st.rows[0].color == 1);
+  CHECK(acc::ColorCount(acc::Category::kHead, 1) == 5);
 
   r = acc_sel::StepLevel3(st, 0, 0, acc_sel::kPadX, 230);
   CHECK(r.action == acc_sel::Action::kMoved && r.play_move && r.trigger_preview_now);
@@ -176,9 +169,12 @@ void TestDesignWrapAndColorCycle() {
   CHECK(r.action == acc_sel::Action::kMoved && r.trigger_preview_now);
   CHECK(st.rows[0].color == 5);
 
-  // Changing design via Left/Right resets color back to 1.
+  // Changing design via Left/Right resets color back to 1; design 2 is 1-color so RB is a no-op.
   r = acc_sel::StepLevel3(st, 0, 1, 0, 290);
-  CHECK(st.rows[0].design == 3 && st.rows[0].color == 1);
+  CHECK(st.rows[0].design == 2 && st.rows[0].color == 1);
+  CHECK(acc::ColorCount(acc::Category::kHead, 2) == 1);
+  r = acc_sel::StepLevel3(st, 0, 0, acc_sel::kPadRB, 295);
+  CHECK(r.action == acc_sel::Action::kNone && !r.play_move);
 
   // Y resets active row to design = 0, leaving other rows untouched.
   acc_sel::StepLevel3(st, 1, 0, 0, 300);  // active_row = 1 (EYES)

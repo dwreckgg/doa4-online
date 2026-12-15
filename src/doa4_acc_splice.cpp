@@ -699,33 +699,6 @@ SpliceOutput SpliceCostume(const SpliceInput& in) {
   std::vector<RigidSpec> rigid_specs;
   const std::vector<double> kIdentMat = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
-  // Map existing CAT T2 bone channels -> Hie node index so rigid (ko=0) accessories never
-  // create duplicate T2 channel entries (matching retail DOA4, where secondary objects on
-  // 0x9001/0x9003/0x9009 are identity-matrix Hie children of the T2-bound bone node).
-  std::unordered_map<uint16_t, int32_t> chan_to_hie_idx;
-  {
-    std::unordered_map<uint32_t, int32_t> oid_to_hie_idx;
-    for (size_t hi = 0; hi < all_hie.size(); ++hi) {
-      if (all_hie[hi].id >= 0) oid_to_hie_idx[static_cast<uint32_t>(all_hie[hi].id)] = static_cast<int32_t>(hi);
-    }
-    for (const auto& [ty, val] : tp::CatDir(in.base_cat)) {
-      if (ty == 2u) {
-        Require(val >= 24u && val < in.base_cat.size(), "SpliceCostume: base_cat type-2 map offset out of range");
-        const auto [groups, t2_end] = tp::ParseT2(in.base_cat, val);
-        (void)t2_end;
-        if (!groups.empty() && groups[0].kind == tp::T2Group::Kind::kMain) {
-          for (const auto& [ch, oid] : groups[0].items) {
-            const auto hit = oid_to_hie_idx.find(static_cast<uint32_t>(oid));
-            if (hit != oid_to_hie_idx.end()) {
-              chan_to_hie_idx.emplace(static_cast<uint16_t>(ch), hit->second);
-            }
-          }
-        }
-        break;
-      }
-    }
-  }
-
   for (size_t ci = 0; ci < 3u; ++ci) {
     const AccChunkData* chunk = in.chunks[ci];
     if (!chunk) continue;
@@ -781,10 +754,9 @@ SpliceOutput SpliceCostume(const SpliceInput& in) {
       oi.palette.clear();
       PatchObjInfoBounds(oi, bounds_center, radius, half);
 
-      const int32_t new_hie_idx = static_cast<int32_t>(all_hie.size());
+      all_hie.push_back(tp::Node::FromFloats(kIdentMat, static_cast<int32_t>(new_oid), -1, {}));
 
       if (chunk->knockoff_eligible) {
-        all_hie.push_back(tp::Node::FromFloats(kIdentMat, static_cast<int32_t>(new_oid), -1, {}));
         Require(type0_specs.size() < 255u, "SpliceCostume: too many knock-off type-0 blocks");
         const float p4 = std::max(0.07f, std::max(half[0], half[2]));
         const float p5 = std::max(0.025f, half[1]);
@@ -792,20 +764,13 @@ SpliceOutput SpliceCostume(const SpliceInput& in) {
         type0_specs.push_back({static_cast<uint8_t>(att.bone_id & 0xFFu), thr,
                                {1.0f, 0.3f, 0.0023f, 0.35f, p4, p5}, pivot, static_cast<uint16_t>(new_oid)});
       } else {
+        // DOA4 binds and draws rigid objects exclusively via CAT T2 (supporting multiple objects
+        // bound to the same bone channel such as 0x9003/0x9009 ankles and 0x9001 head ornaments).
+        Require(new_oid <= 255u, "SpliceCostume: rigid object ID exceeds DOA4 CAT type-2 uint8 limit");
         const uint16_t chan =
             (att.bone_id >= 0x9000u) ? static_cast<uint16_t>(att.bone_id)
                                      : static_cast<uint16_t>(0x9000u | (att.bone_id & 0xFFu));
-        const auto parent_it = chan_to_hie_idx.find(chan);
-        if (parent_it != chan_to_hie_idx.end()) {
-          const int32_t parent_hi = parent_it->second;
-          all_hie.push_back(tp::Node::FromFloats(kIdentMat, static_cast<int32_t>(new_oid), parent_hi, {}));
-          all_hie[static_cast<size_t>(parent_hi)].children.push_back(new_hie_idx);
-        } else {
-          Require(new_oid <= 255u, "SpliceCostume: rigid object ID exceeds DOA4 CAT type-2 uint8 limit");
-          all_hie.push_back(tp::Node::FromFloats(kIdentMat, static_cast<int32_t>(new_oid), -1, {}));
-          rigid_specs.push_back({chan, static_cast<uint8_t>(new_oid)});
-          chan_to_hie_idx.emplace(chan, new_hie_idx);
-        }
+        rigid_specs.push_back({chan, static_cast<uint8_t>(new_oid)});
       }
 
       new_chunk_geos.push_back(std::move(og));

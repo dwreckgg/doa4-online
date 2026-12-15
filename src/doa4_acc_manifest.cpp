@@ -33,8 +33,8 @@ bool ParseCategory(std::string_view token, Category* out) {
 
 uint8_t MaxLocalId(Category cat) {
   switch (cat) {
-    case Category::kHead: return 81;
-    case Category::kEyes: return 35;
+    case Category::kHead: return 80;
+    case Category::kEyes: return 36;
     case Category::kFeet: return 18;
   }
   return 0;
@@ -42,8 +42,8 @@ uint8_t MaxLocalId(Category cat) {
 
 uint8_t MaxDesignId(Category cat) {
   switch (cat) {
-    case Category::kHead: return 34;
-    case Category::kEyes: return 14;
+    case Category::kHead: return 33;
+    case Category::kEyes: return 15;
     case Category::kFeet: return 11;
   }
   return 0;

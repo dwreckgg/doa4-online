@@ -119,12 +119,12 @@ void TestAccessoryCatalogue() {
     if (r.category == Category::kFeet) CK(!r.knockoff_eligible);
   }
 
-  CK(count_head == 81);
-  CK(count_eyes == 35);
+  CK(count_head == 80);
+  CK(count_eyes == 36);
   CK(count_feet == 18);
 
-  CK(DesignCount(Category::kHead) == 34);
-  CK(DesignCount(Category::kEyes) == 14);
+  CK(DesignCount(Category::kHead) == 33);
+  CK(DesignCount(Category::kEyes) == 15);
   CK(DesignCount(Category::kFeet) == 11);
   CK(DesignCount(static_cast<Category>(99)) == 0);
 
@@ -132,18 +132,18 @@ void TestAccessoryCatalogue() {
   CK(FindAccessory(Category::kHead, 0) == nullptr);
   CK(FindAccessory(Category::kEyes, 0) == nullptr);
   CK(FindAccessory(Category::kFeet, 0) == nullptr);
-  CK(FindAccessory(Category::kHead, 82) == nullptr);
-  CK(FindAccessory(Category::kEyes, 36) == nullptr);
+  CK(FindAccessory(Category::kHead, 81) == nullptr);
+  CK(FindAccessory(Category::kEyes, 37) == nullptr);
   CK(FindAccessory(Category::kFeet, 19) == nullptr);
   CK(FindAccessory(static_cast<Category>(99), 1) == nullptr);
 
   CK(FindByDesignColor(Category::kHead, 0, 1) == nullptr);
   CK(FindByDesignColor(Category::kHead, 1, 0) == nullptr);
-  CK(FindByDesignColor(Category::kHead, 35, 1) == nullptr);
-  CK(FindByDesignColor(Category::kEyes, 15, 1) == nullptr);
+  CK(FindByDesignColor(Category::kHead, 34, 1) == nullptr);
+  CK(FindByDesignColor(Category::kEyes, 16, 1) == nullptr);
   CK(FindByDesignColor(Category::kFeet, 12, 1) == nullptr);
   CK(ColorCount(Category::kHead, 0) == 0);
-  CK(ColorCount(Category::kHead, 35) == 0);
+  CK(ColorCount(Category::kHead, 34) == 0);
 
   // Head knockoff_eligible has both true (hats/headpieces) and false (hair ornaments),
   // and each design's colors agree.
@@ -166,15 +166,16 @@ void TestAccessoryCatalogue() {
   CK(saw_head_true);
   CK(saw_head_false);
 
-  // Spot check known head classifications: gog/cap/stw/wes -> true; bat/flo/rib -> false.
-  const AccessoryRecipe* gog = FindAccessory(Category::kHead, 1);
-  const AccessoryRecipe* bat = FindAccessory(Category::kHead, 2);
-  const AccessoryRecipe* cap = FindAccessory(Category::kHead, 7);
-  const AccessoryRecipe* flo = FindByDesignColor(Category::kHead, 14, 1);
-  const AccessoryRecipe* rib = FindByDesignColor(Category::kHead, 24, 1);
-  const AccessoryRecipe* stw = FindByDesignColor(Category::kHead, 25, 1);
-  const AccessoryRecipe* wes = FindByDesignColor(Category::kHead, 34, 1);
-  CK(gog && gog->knockoff_eligible);
+  // Spot check known classifications: goggles (itm.afs 70) moved to Eyes design 9 (id 18);
+  // Head cap/stw/wes -> true; bat/flo/rib -> false.
+  const AccessoryRecipe* gog = FindAccessory(Category::kEyes, 18);
+  const AccessoryRecipe* bat = FindAccessory(Category::kHead, 1);
+  const AccessoryRecipe* cap = FindAccessory(Category::kHead, 6);
+  const AccessoryRecipe* flo = FindByDesignColor(Category::kHead, 13, 1);
+  const AccessoryRecipe* rib = FindByDesignColor(Category::kHead, 23, 1);
+  const AccessoryRecipe* stw = FindByDesignColor(Category::kHead, 24, 1);
+  const AccessoryRecipe* wes = FindByDesignColor(Category::kHead, 33, 1);
+  CK(gog && gog->category == Category::kEyes && gog->design_id == 9 && gog->tpr.index == 70 && gog->knockoff_eligible);
   CK(bat && !bat->knockoff_eligible);
   CK(cap && cap->knockoff_eligible);
   CK(flo && !flo->knockoff_eligible);
@@ -292,8 +293,8 @@ void TestAccManifestAndChecksum() {
       "doax2-accessories 1\nconverter proto-4a\nacc head 1 1 1 1 file.bin 123\n",
       "doax2-accessories 1\nconverter proto-4a\nacc wrist 1 1 1 1 file.bin 123 de00f44d9c10479f4af692e68cbccbdd0e2af799\n",
       "doax2-accessories 1\nconverter proto-4a\nacc head 0 1 1 1 file.bin 123 de00f44d9c10479f4af692e68cbccbdd0e2af799\n",
-      "doax2-accessories 1\nconverter proto-4a\nacc head 82 1 1 1 file.bin 123 de00f44d9c10479f4af692e68cbccbdd0e2af799\n",
-      "doax2-accessories 1\nconverter proto-4a\nacc eyes 36 1 1 1 file.bin 123 de00f44d9c10479f4af692e68cbccbdd0e2af799\n",
+      "doax2-accessories 1\nconverter proto-4a\nacc head 81 1 1 1 file.bin 123 de00f44d9c10479f4af692e68cbccbdd0e2af799\n",
+      "doax2-accessories 1\nconverter proto-4a\nacc eyes 37 1 1 1 file.bin 123 de00f44d9c10479f4af692e68cbccbdd0e2af799\n",
       "doax2-accessories 1\nconverter proto-4a\nacc feet 19 1 1 0 file.bin 123 de00f44d9c10479f4af692e68cbccbdd0e2af799\n",
       "doax2-accessories 1\nconverter proto-4a\nacc head 1 0 1 1 file.bin 123 de00f44d9c10479f4af692e68cbccbdd0e2af799\n",
       "doax2-accessories 1\nconverter proto-4a\nacc head 1 1 0 1 file.bin 123 de00f44d9c10479f4af692e68cbccbdd0e2af799\n",

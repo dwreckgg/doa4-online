@@ -17,15 +17,15 @@ struct CategoryRange {
   uint8_t design_count = 0;
 };
 
-inline constexpr size_t kHeadCount = 81;
-inline constexpr size_t kEyesCount = 35;
+inline constexpr size_t kHeadCount = 80;
+inline constexpr size_t kEyesCount = 36;
 inline constexpr size_t kFeetCount = 18;
 inline constexpr size_t kTotalCount = kHeadCount + kEyesCount + kFeetCount;
 
 constexpr CategoryRange RangeFor(Category cat) {
   switch (cat) {
-    case Category::kHead: return {0, kHeadCount, 34};
-    case Category::kEyes: return {kHeadCount, kEyesCount, 14};
+    case Category::kHead: return {0, kHeadCount, 33};
+    case Category::kEyes: return {kHeadCount, kEyesCount, 15};
     case Category::kFeet: return {kHeadCount + kEyesCount, kFeetCount, 11};
   }
   return {};
@@ -128,13 +128,28 @@ FitTransform FitFor(uint8_t character, Category cat, uint8_t design_id) {
   if (cat_idx >= 3) return {};
   for (const auto& row : kGirlFits) {
     if (row.character == character) {
+      const FitTransform base = row.defaults[cat_idx];
+      if (cat == Category::kHead) {
+        const AccessoryRecipe* rec = FindByDesignColor(cat, design_id, 1);
+        if (rec && rec->knockoff_eligible) {
+          // Crowns & tiara (designs 29..31) rest on top of the hair rather than wrapping the skull.
+          if (design_id >= 29 && design_id <= 31) {
+            return {base.tx, base.ty + 0.015f, base.tz + 0.005f, 1.05f};
+          }
+          // Full hats, caps, visors, sun hats, and cowboy hats: DOAX2 scales them down for tucked
+          // hat-hair meshes, whereas DOA4 keeps full hairstyles/bangs; widen & lift to clear hair
+          // and match retail DOA4 hat brim heights (e.g. tin00 cowboy hat brim +0.1507 m).
+          return {base.tx, base.ty + 0.014f, base.tz + 0.008f, 1.16f};
+        }
+        return base;
+      }
       if (cat == Category::kFeet) {
         // DOAX2 flat sandals (designs 2..4 = feet_004..006; designs 5..7 = feet_007..009)
         // are authored ~3.0 cm below DOA4's bare foot sole (-0.090 m) and ~1.5-1.8 cm behind.
         if (design_id >= 2 && design_id <= 4) return {0.0f, 0.030f, 0.018f, 1.0f};
         if (design_id >= 5 && design_id <= 7) return {0.0f, 0.030f, 0.015f, 1.0f};
       }
-      return row.defaults[cat_idx];
+      return base;
     }
   }
   return {};
