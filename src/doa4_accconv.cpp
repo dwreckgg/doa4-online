@@ -895,25 +895,55 @@ AccChunk ConvertAccessory(std::span<const uint8_t> doax2_tpr,
   }
   Require(!kept_orig_oids.empty(), "accessory has no girl-attached objects");
 
-  // Collect referenced VBUF, IBUF, and TX2D indices across kept ObjGeos.
-  std::vector<bool> keep_vb(vb_idxs.size(), false);
+  // Normalize kept DOAX2 meshes for DOA4 compatibility BEFORE collecting kept textures so
+  // textures referenced only by dropped DOAX2-only stage-3 (kind=7) slots are cleanly pruned:
+  //   - DOAX2 4-stage shader 0x3B (stage 3 kind=7, tanline/wetness) -> DOA4 3-stage 0x34.
+  //   - DOAX2 3-stage shader 0x33 (absent from DOA4 retail) -> DOA4 3-stage 0x34.
+  std::vector<std::vector<tp::Bytes>> normalized_meshes(kept_orig_oids.size());
+  for (size_t new_oi = 0; new_oi < kept_orig_oids.size(); ++new_oi) {
+    const tp::ObjGeo& g = orig_geos[kept_orig_oids[new_oi]];
+    auto& dst_meshes = normalized_meshes[new_oi];
+    dst_meshes.reserve(g.meshes.size());
+    for (const tp::Bytes& m : g.meshes) {
+      tp::Bytes mm = m;
+      const auto [stage_base, nst] = tp::MeshStageBase(mm);
+      if (stage_base >= 0x34) {
+        const be::Reader mrd(mm);
+        const uint32_t shader_id = mrd.U32(0x30);
+        if (nst == 4u) {
+          const auto stages = tp::MeshTextures(mm);
+          Require(stages.size() == 4u && stages[3].kind == 7u,
+                  "ConvertAccessory: unexpected 4-stage mesh (stage 3 kind != 7)");
+          Require(shader_id == 0x3Bu, "ConvertAccessory: unexpected 4-stage mesh shader ID");
+          Require(mm.size() >= 0x40u, "ConvertAccessory: 4-stage mesh shorter than one stage");
+          mm.resize(mm.size() - 0x40u);
+          be::PackIntoU32(mm, 0x18u, 3u);
+          be::PackIntoU32(mm, 0x30u, 0x34u);
+        } else if (shader_id == 0x33u) {
+          be::PackIntoU32(mm, 0x30u, 0x34u);
+        }
+      }
+      dst_meshes.push_back(std::move(mm));
+    }
+  }
+
+  // Collect referenced IBUF and TX2D indices across kept ObjGeos (VBUFs are rebuilt expanded per Decl).
   std::vector<bool> keep_ib(ib_idxs.size(), false);
   std::vector<bool> keep_tx(tx_idxs.size(), false);
-  for (uint32_t old_oi : kept_orig_oids) {
-    const tp::ObjGeo& g = orig_geos[old_oi];
+  for (size_t new_oi = 0; new_oi < kept_orig_oids.size(); ++new_oi) {
+    const tp::ObjGeo& g = orig_geos[kept_orig_oids[new_oi]];
     for (const tp::Decl& d : g.decls) {
       Require(!d.tails.empty(), "GeoDecl has empty tails");
       for (const tp::Bytes& tail : d.tails) {
         Require(tail.size() >= 16u, "GeoDecl tail too short");
         const uint32_t vbi = be::Reader(tail).U32(0);
         Require(vbi < vb_idxs.size(), "ObjGeo VBUF index out of range");
-        keep_vb[vbi] = true;
       }
       const uint32_t ibi = d.head[2];
       Require(ibi < ib_idxs.size(), "ObjGeo IBUF index out of range");
       keep_ib[ibi] = true;
     }
-    for (const tp::Bytes& m : g.meshes) {
+    for (const tp::Bytes& m : normalized_meshes[new_oi]) {
       for (const tp::MeshTexture& mt : tp::MeshTextures(m)) {
         if (mt.texture != 0xFFFFFFFFu) {
           Require(mt.texture < tx_idxs.size(), "ObjGeo mesh TX2D index out of range");
@@ -923,14 +953,6 @@ AccChunk ConvertAccessory(std::span<const uint8_t> doax2_tpr,
     }
   }
 
-  std::vector<uint32_t> vb_map(vb_idxs.size(), UINT32_MAX);
-  std::vector<uint32_t> kept_vbs;
-  for (size_t i = 0; i < vb_idxs.size(); ++i) {
-    if (keep_vb[i]) {
-      vb_map[i] = static_cast<uint32_t>(kept_vbs.size());
-      kept_vbs.push_back(static_cast<uint32_t>(i));
-    }
-  }
   std::vector<uint32_t> ib_map(ib_idxs.size(), UINT32_MAX);
   std::vector<uint32_t> kept_ibs;
   for (size_t i = 0; i < ib_idxs.size(); ++i) {
@@ -947,8 +969,8 @@ AccChunk ConvertAccessory(std::span<const uint8_t> doax2_tpr,
       kept_txs.push_back(static_cast<uint32_t>(i));
     }
   }
-  Require(!kept_vbs.empty() && !kept_ibs.empty() && !kept_txs.empty(),
-          "kept girl objects reference empty VBUF/IBUF/TX2D set");
+  Require(!kept_ibs.empty() && !kept_txs.empty(),
+          "kept girl objects reference empty IBUF/TX2D set");
 
   // Remap kept ObjGeo, ObjInfo, Hie nodes, attach_bones, and girl_attaches.
   bool any_parented = false;
@@ -976,17 +998,105 @@ AccChunk ConvertAccessory(std::span<const uint8_t> doax2_tpr,
   out_data.category = recipe.category;
   out_data.knockoff_eligible = recipe.knockoff_eligible;
 
+  // Build expanded DOA4-native VBUFs (expanding HEND3N->F3 and H2->F2 and stripping TEXCOORD3,
+  // matching doa4_suitconv ctx.expand=true so DOA4 uses only retail uncompressed vertex formats).
+  constexpr uint32_t kDtF3 = 0x2A23B9u;
+  constexpr uint32_t kDtF2 = 0x2C23A5u;
+  constexpr uint32_t kDtHend3n = 0x2A2190u;
+  constexpr uint32_t kDtH2 = 0x2C235Fu;
+  const be::Reader xdata_rd(x.data);
+
   for (uint32_t new_oi = 0; new_oi < kept_orig_oids.size(); ++new_oi) {
     const uint32_t old_oi = kept_orig_oids[new_oi];
     tp::ObjGeo g = orig_geos[old_oi];
     be::PackIntoU32(g.pre, 4, new_oi);
     for (tp::Decl& d : g.decls) {
       d.head[2] = ib_map[d.head[2]];
-      for (tp::Bytes& tail : d.tails) {
-        const uint32_t old_vb = be::Reader(tail).U32(0);
-        be::PackIntoU32(tail, 0, vb_map[old_vb]);
+      Require(d.tails.size() == 1u, "ConvertAccessory: multi-stream GeoDecl is not supported");
+      const uint32_t old_vb = be::Reader(d.tails[0]).U32(0);
+      const uint32_t old_stride = be::Reader(d.tails[0]).U32(4);
+      const uint32_t nverts = d.head[5];
+      const auto [orig_off, orig_sz] = tp::BufSpan(x.res[vb_idxs[old_vb]].blob);
+      Require(orig_sz > 0u && uint64_t(orig_off) + orig_sz <= x.data.size(), "VBUF span out of range");
+
+      struct ElemCopy {
+        uint16_t src_off = 0;
+        uint32_t src_type = 0;
+        uint32_t src_size = 0;
+      };
+      std::vector<ElemCopy> plan;
+      std::vector<tp::DeclElem> new_elems;
+      uint32_t new_stride = 0;
+      for (size_t ei = 0; ei + 1 < d.elems.size(); ++ei) {
+        const tp::DeclElem& el = d.elems[ei];
+        // Drop DOAX2 TEXCOORD3+ (used only by dropped stage-3 kind=7 shader 0x3B).
+        if (el.e == 5u && el.f >= 3u) continue;
+        const tp::DtEntry* dt = tp::DtFind(el.c);
+        Require(dt != nullptr, "ConvertAccessory: unknown vertex element type");
+        Require(uint32_t(el.b) + uint32_t(dt->size) <= old_stride,
+                "ConvertAccessory: vertex element extends past source stride");
+        plan.push_back({el.b, el.c, static_cast<uint32_t>(dt->size)});
+        tp::DeclElem ne = el;
+        ne.b = static_cast<uint16_t>(new_stride);
+        if (el.c == kDtHend3n) {
+          ne.c = kDtF3;
+          new_stride += 12u;
+        } else if (el.c == kDtH2) {
+          ne.c = kDtF2;
+          new_stride += 8u;
+        } else {
+          new_stride += static_cast<uint32_t>(dt->size);
+        }
+        new_elems.push_back(ne);
       }
+      new_elems.push_back(d.elems.back());  // 0xFF terminator
+      Require(new_stride > 0u, "ConvertAccessory: empty expanded vertex stride");
+      Require(uint64_t(nverts) * old_stride <= orig_sz, "ConvertAccessory: VBUF shorter than nverts * stride");
+
+      const uint32_t new_off = static_cast<uint32_t>(tp::Al(out_data.geo_data.size(), 16u));
+      out_data.geo_data.resize(new_off, 0u);
+      const size_t raw_vb_bytes = size_t(nverts) * new_stride;
+      out_data.geo_data.reserve(size_t(new_off) + tp::Al(raw_vb_bytes, 16u));
+
+      auto put_f32 = [&](double v) {
+        const uint32_t bits = std::bit_cast<uint32_t>(sc::num::PackF32(v));
+        out_data.geo_data.push_back(static_cast<uint8_t>(bits >> 24));
+        out_data.geo_data.push_back(static_cast<uint8_t>(bits >> 16));
+        out_data.geo_data.push_back(static_cast<uint8_t>(bits >> 8));
+        out_data.geo_data.push_back(static_cast<uint8_t>(bits));
+      };
+
+      for (uint32_t v = 0; v < nverts; ++v) {
+        const uint64_t vbase = uint64_t(orig_off) + uint64_t(v) * old_stride;
+        for (const ElemCopy& ec : plan) {
+          const int64_t sat = static_cast<int64_t>(vbase + ec.src_off);
+          if (ec.src_type == kDtHend3n) {
+            const auto nrm = tp::DecHend3n(xdata_rd.U32(sat));
+            put_f32(nrm[0]);
+            put_f32(nrm[1]);
+            put_f32(nrm[2]);
+          } else if (ec.src_type == kDtH2) {
+            put_f32(tp::Half(xdata_rd.U16(sat)));
+            put_f32(tp::Half(xdata_rd.U16(sat + 2)));
+          } else {
+            out_data.geo_data.insert(out_data.geo_data.end(), x.data.data() + sat,
+                                     x.data.data() + sat + ec.src_size);
+          }
+        }
+      }
+      const uint32_t padded_sz = static_cast<uint32_t>(tp::Al(std::max<size_t>(raw_vb_bytes, 16u), 16u));
+      out_data.geo_data.resize(size_t(new_off) + padded_sz, 0u);
+
+      const uint32_t new_vb_idx = static_cast<uint32_t>(out_data.vbufs.size());
+      out_data.vbufs.push_back(
+          tp::Res{tp::MakeFourcc("VBUF"), BuildDoa4BufDesc(true, new_off, padded_sz)});
+      d.elems = std::move(new_elems);
+      d.head[4] = static_cast<uint32_t>(d.elems.size());
+      be::PackIntoU32(d.tails[0], 0u, new_vb_idx);
+      be::PackIntoU32(d.tails[0], 4u, new_stride);
     }
+
+    g.meshes = std::move(normalized_meshes[new_oi]);
     for (tp::Bytes& m : g.meshes) {
       m = tp::MeshPatch(m, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
                         [&](uint32_t old_t) -> uint64_t { return tx_map[old_t]; });
@@ -1010,6 +1120,7 @@ AccChunk ConvertAccessory(std::span<const uint8_t> doax2_tpr,
 
     out_data.attach_bones.push_back(cat11.bone_by_orig_oid[old_oi]);
   }
+  Require(!out_data.vbufs.empty(), "kept girl objects reference empty VBUF set");
 
   out_data.girl_attaches.reserve(cat11.girl_attaches.size());
   for (AccGirlAttach ga : cat11.girl_attaches) {
@@ -1123,18 +1234,7 @@ AccChunk ConvertAccessory(std::span<const uint8_t> doax2_tpr,
   }
   out_data.tex_data.resize(static_cast<size_t>(tp::Al(out_data.tex_data.size(), 0x1000u)), 0u);
 
-  // Pack kept VBUF & IBUF buffers into 16-byte-aligned geo_data.
-  for (uint32_t orig_vi : kept_vbs) {
-    const auto [off, sz] = tp::BufSpan(x.res[vb_idxs[orig_vi]].blob);
-    Require(sz > 0u && uint64_t(off) + sz <= x.data.size(), "VBUF span out of range");
-    const uint32_t new_off = static_cast<uint32_t>(tp::Al(out_data.geo_data.size(), 16u));
-    out_data.geo_data.resize(new_off, 0u);
-    out_data.geo_data.insert(out_data.geo_data.end(), x.data.data() + off, x.data.data() + off + sz);
-    const uint32_t padded_sz = static_cast<uint32_t>(tp::Al(sz, 16u));
-    out_data.geo_data.resize(size_t(new_off) + padded_sz, 0u);
-    out_data.vbufs.push_back(
-        tp::Res{tp::MakeFourcc("VBUF"), BuildDoa4BufDesc(true, new_off, padded_sz)});
-  }
+  // Pack kept IBUF buffers into 16-byte-aligned geo_data (expanded VBUFs were already packed above).
   for (uint32_t orig_ii : kept_ibs) {
     const auto [off, sz] = tp::BufSpan(x.res[ib_idxs[orig_ii]].blob);
     Require(sz > 0u && uint64_t(off) + sz <= x.data.size(), "IBUF span out of range");

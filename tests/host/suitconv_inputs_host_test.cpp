@@ -162,14 +162,14 @@ static void TestRecipeMatchesPicks() {
 
   // The girls: nine, with the per-girl table's budgets and options.
   static const ExpectGirl kGirls[] = {
-      {"vks", 5, 2, ArcId::kChrone, 51, ArcId::kChrone, 51, 0x1000000, 0x200000, false, false, false, true},
-      {"vay", 13, 10, ArcId::kChrtwo, 116, ArcId::kChrtwo, 116, 0xC00000, 0x200000, false, false, false, false},
+      {"vks", 5, 2, ArcId::kChrone, 51, ArcId::kChrone, 51, 0x1200000, 0x200000, false, false, false, true},
+      {"vay", 13, 10, ArcId::kChrtwo, 116, ArcId::kChrtwo, 116, 0xE00000, 0x200000, false, false, false, false},
       {"vht", 21, 16, ArcId::kChrthree, 72, ArcId::kChrthree, 72, 0xE00000, 0x200000, false, false, false, false},
-      {"vco", 10, 6, ArcId::kChrtwo, 40, ArcId::kChrtwo, 40, 0xF00000, 0x300000, false, false, false, true},
+      {"vco", 10, 6, ArcId::kChrtwo, 40, ArcId::kChrtwo, 40, 0x1100000, 0x300000, false, false, false, true},
       {"vhe", 7, 4, ArcId::kChrtwo, 20, ArcId::kChrtwo, 20, 0x11A0000, 0x200000, false, false, false, false},
       {"vls", 15, 12, ArcId::kChrthree, 10, ArcId::kChrthree, 10, 0xE00000, 0x200000, false, false, false, false},
-      {"vcr", 20, 14, ArcId::kChrthree, 54, ArcId::kChrthree, 54, 0x1000000, 0x200000, false, false, false, false},
-      {"vle", 12, 8, ArcId::kChrtwo, 102, ArcId::kChrtwo, 102, 0x1000000, 0x200000, true, false, false, true},
+      {"vcr", 20, 14, ArcId::kChrthree, 54, ArcId::kChrthree, 54, 0x1200000, 0x200000, false, false, false, false},
+      {"vle", 12, 8, ArcId::kChrtwo, 102, ArcId::kChrtwo, 102, 0x1200000, 0x200000, true, false, false, true},
       {"vtn", 1, 0, ArcId::kChrone, 11, ArcId::kChrone, 13, 0x1600000, 0x400000, false, true, true, false},
   };
   const auto girls = Girls();

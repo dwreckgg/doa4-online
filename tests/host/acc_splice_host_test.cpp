@@ -1013,6 +1013,130 @@ fs::path FindHeaviestSuit(const fs::path& dir, const char* prefix, const char* s
   return best;
 }
 
+void TestGirlSlotAyaneLeifangAndHieParentingAndTinaSlack() {
+  // 1. Ayane (char 13) uses DOAX2 itm.afs slot 4; Leifang (char 12) uses slot 5.
+  {
+    auto hat = MakeSyntheticAccChunk(acc::Category::kHead, true,
+                                     {{-0.05f, -0.05f, -0.05f}, {0.05f, 0.05f, 0.05f}, {0.0f, 0.0f, 0.0f}}, false);
+    for (auto& ga : hat.girl_attaches) {
+      ga.matrix = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0.10f * float(ga.girl_slot + 1), 0, 1};
+    }
+    const auto base = BuildSyntheticBaseSuit(false, BasePhysKind::kNone, false);
+    const auto out_aya = acc::SpliceCostume({13, base.tpr, base.cat, 0xE00000u, 0x200000u, {&hat, nullptr, nullptr}, {}});
+    const auto out_lei = acc::SpliceCostume({12, base.tpr, base.cat, 0x1200000u, 0x200000u, {&hat, nullptr, nullptr}, {}});
+    const auto phys_aya = ParseCatPhys(out_aya.cat);
+    const auto phys_lei = ParseCatPhys(out_lei.cat);
+    CK(phys_aya.type0.size() == 1 && Near(phys_aya.type0[0].pivot[1], 0.50f));  // slot 4 -> (4+1)*0.10
+    CK(phys_lei.type0.size() == 1 && Near(phys_lei.type0[0].pivot[1], 0.60f));  // slot 5 -> (5+1)*0.10
+  }
+
+  // 2. Rigid (ko=0) item on existing T2 channel (e.g. Tina 0x9001 -> oid 1) parents in Hie
+  //    with NO duplicate T2 channel entry.
+  {
+    const auto hair = MakeSyntheticAccChunk(acc::Category::kHead, false,
+                                            {{-0.02f, 0.0f, -0.02f}, {0.02f, 0.04f, 0.02f}, {0.0f, 0.02f, 0.0f}}, false);
+    const auto base = BuildSyntheticBaseSuit(true, BasePhysKind::kNone, false);
+    const auto out = acc::SpliceCostume({1, base.tpr, base.cat, 0x1600000u, 0x400000u, {&hair, nullptr, nullptr}, {}});
+    uint32_t t2_off = 0;
+    for (const auto& [ty, off] : tp::CatDir(out.cat)) {
+      if (ty == 2u) t2_off = off;
+    }
+    const auto [groups, _] = tp::ParseT2(out.cat, t2_off);
+    int count_9001 = 0;
+    for (const auto& [ch, oid] : groups[0].items) {
+      if (ch == 0x9001u) ++count_9001;
+    }
+    CK(count_9001 == 1);  // no duplicate 0x9001!
+    const tp::Xpr xo = tp::Xpr::Parse(out.tpr);
+    const auto user_idxs = xo.OfType(tp::MakeFourcc("USER"));
+    const auto hie = tp::ParseHie(xo.res[user_idxs[3]].blob);
+    CK(hie.size() == 3u);
+    if (hie.size() == 3u) {
+      CK(hie[2].id == 2 && hie[2].parent == 1);
+      CK(std::find(hie[1].children.begin(), hie[1].children.end(), 2) != hie[1].children.end());
+    }
+  }
+
+  // 3. Multi-object rigid (ko=0) item on a channel NOT in base T2 (e.g. head_059 on split-head girl)
+  //    adds T2 ONCE for obj 0 and parents obj 1 under obj 0 in Hie.
+  {
+    auto hair2 = MakeSyntheticAccChunk(acc::Category::kHead, false,
+                                       {{-0.02f, 0.0f, -0.02f}, {0.02f, 0.04f, 0.02f}, {0.0f, 0.02f, 0.0f}}, false);
+    hair2.geos.push_back(hair2.geos[0]);
+    hair2.infos.push_back(hair2.infos[0]);
+    hair2.attach_bones.push_back(1u);
+    const size_t orig_ga = hair2.girl_attaches.size();
+    for (size_t i = 0; i < orig_ga; ++i) {
+      auto ga2 = hair2.girl_attaches[i];
+      ga2.obj_index = 1u;
+      hair2.girl_attaches.push_back(ga2);
+    }
+    const auto base = BuildSyntheticBaseSuit(false, BasePhysKind::kNone, false);
+    const auto out = acc::SpliceCostume({10, base.tpr, base.cat, 0x1100000u, 0x300000u, {&hair2, nullptr, nullptr}, {}});
+    uint32_t t2_off = 0;
+    for (const auto& [ty, off] : tp::CatDir(out.cat)) {
+      if (ty == 2u) t2_off = off;
+    }
+    const auto [groups, _] = tp::ParseT2(out.cat, t2_off);
+    int count_9001 = 0;
+    uint8_t bound_oid = 0xFF;
+    for (const auto& [ch, oid] : groups[0].items) {
+      if (ch == 0x9001u) {
+        ++count_9001;
+        bound_oid = oid;
+      }
+    }
+    CK(count_9001 == 1 && bound_oid == 2u);
+    const tp::Xpr xo = tp::Xpr::Parse(out.tpr);
+    const auto user_idxs = xo.OfType(tp::MakeFourcc("USER"));
+    const auto hie = tp::ParseHie(xo.res[user_idxs[3]].blob);
+    CK(hie.size() == 4u);
+    if (hie.size() == 4u) {
+      CK(hie[2].parent == -1 && hie[3].parent == 2);
+      CK(std::find(hie[2].children.begin(), hie[2].children.end(), 3) != hie[2].children.end());
+    }
+  }
+
+  // 4. Tina-style +8 PrepHeadPhysics with zero slack and kind=1 +0x6C pointer:
+  //    directory grows into slack with shift == 0 and preserves +0x6C verbatim.
+  {
+    auto base = BuildSyntheticBaseSuit(true, BasePhysKind::kNone, false);
+    while (base.cat.size() % 16 != 0) base.cat.push_back(0);
+    const uint32_t d8_off = static_cast<uint32_t>(base.cat.size());
+    be::Writer pw;
+    pw.U8(1); pw.U8(0); pw.U8(0); pw.U8(0); pw.U32(0x80u);
+    pw.U8(0xFF); pw.Zeros(7);
+    pw.Zeros(0x70);  // zero slack [0x10..0x80)
+    // kind=1 record at +0x80 (size 0x80 -> ends at 0x100)
+    pw.Zeros(0x48);
+    pw.U32(0x100u); pw.U32(0x110u); pw.U32(0x120u); pw.U32(0x130u); pw.U32(0x140u);  // +0x48..+0x58
+    pw.Zeros(0x10);  // +0x5C..+0x6B
+    pw.U32(0x150u);  // +0x6C pointer!
+    pw.Zeros(0x10);  // pad to +0x100
+    for (uint32_t m : {0xA001u, 0xA002u, 0xA003u, 0xA004u, 0xA005u, 0x6C6C6C6Cu}) {
+      pw.U32(m);
+      pw.Zeros(12);
+    }
+    const auto pbytes = pw.Take();
+    base.cat.insert(base.cat.end(), pbytes.begin(), pbytes.end());
+    be::PackIntoU32(base.cat, 8u, d8_off);
+
+    const auto hat = MakeSyntheticAccChunk(acc::Category::kHead, true,
+                                           {{-0.1f, -0.05f, -0.1f}, {0.1f, 0.05f, 0.1f}, {0.0f, 0.0f, 0.0f}}, false);
+    const auto out = acc::SpliceCostume({1, base.tpr, base.cat, 0x1600000u, 0x400000u, {&hat, nullptr, nullptr}, {}});
+    const auto phys = ParseCatPhys(out.cat);
+    CK(phys.raw_entries.size() == 2u);
+    if (phys.raw_entries.size() == 2u) {
+      CK(phys.raw_entries[0].first == 1u && phys.raw_entries[0].second == 0x80u);  // shift == 0!
+      const be::Reader crd(out.cat);
+      const uint32_t rec_at = phys.d8 + 0x80u;
+      const uint32_t p6c = crd.U32(rec_at + 0x6Cu);
+      CK(p6c == 0x150u);
+      CK(crd.U32(phys.d8 + p6c) == 0x6C6C6C6Cu);
+    }
+  }
+}
+
 void TestRealAssetsReviewFocus3() {
   const char* disc = std::getenv("DOA4_SUITCONV_DISC");
   const char* suits_env = std::getenv("DOA4_SUITCONV_X346_DIR");
@@ -1123,12 +1247,12 @@ void TestRealAssetsReviewFocus3() {
 
     const bool is_vco_heaviest = (std::strcmp(scase.girl, "vco") == 0 && scase.sub == nullptr);
     if (is_vco_heaviest) {
-      // Kokoro's vco_cs_j_1.tpr (0xCA0000) splices to ~0xED8090 with max 3-slot (requiring budget_tpr == 0xF00000):
-      // verify strict rejection at a tighter 0xEB0000 cap, 2-slot & rigid hair+feet fit under 0xEB0000,
-      // and valid 3-slot splice under Kokoro's bumped girl->budget_tpr (0xF00000).
-      CK(girl->budget_tpr == 0xF00000u);
+      // Kokoro's vco_cs_j_1.tpr (0xCA0000) splices past 0xF80000 with expanded VBUF max 3-slot
+      // (requiring budget_tpr == 0x1100000): verify strict rejection at a tighter 0xF80000 cap,
+      // 2-slot & rigid hair+feet fit under 0xF80000, and valid 3-slot splice under 0x1100000.
+      CK(girl->budget_tpr == 0x1100000u);
       acc::SpliceInput tight_in = sin;
-      tight_in.budget_tpr = 0xEB0000u;
+      tight_in.budget_tpr = 0xF80000u;
       std::string bmsg;
       CK(ThrowsConvertError([&] { acc::SpliceCostume(tight_in); }, &bmsg));
       CK(bmsg.find("TPR budget exceeded") != std::string::npos);
@@ -1169,6 +1293,45 @@ void TestRealAssetsReviewFocus3() {
       CK(phys.type0[0].bone == 1 && phys.type0[1].bone == 1);
       CK(phys.type0[0].oid < geos.size() && phys.type0[1].oid < geos.size());
     }
+    // Verify SpliceCostume added zero duplicate T2 entries for accessory bones (0x9001/0x9003/0x9009).
+    {
+      uint32_t t2_off = 0;
+      for (const auto& [ty, off] : tp::CatDir(out.cat)) {
+        if (ty == 2u) t2_off = off;
+      }
+      const auto [groups, _] = tp::ParseT2(out.cat, t2_off);
+      CK(!groups.empty());
+      int c9001 = 0, c9003 = 0, c9009 = 0;
+      for (const auto& [ch, oid] : groups[0].items) {
+        if (ch == 0x9001u) ++c9001;
+        if (ch == 0x9003u) ++c9003;
+        if (ch == 0x9009u) ++c9009;
+      }
+      CK(c9001 <= 1 && c9003 <= 1 && c9009 <= 1);
+    }
+    // Verify Tina's +8 PrepHeadPhysics uses existing slack (shift == 0) and rigid hair has zero dup T2.
+    if (std::strcmp(scase.girl, "vtn") == 0) {
+      const auto base_phys = ParseCatPhys(base_cat);
+      CK(!base_phys.raw_entries.empty() && phys.raw_entries.size() == base_phys.raw_entries.size() + 2u);
+      if (!base_phys.raw_entries.empty() && !phys.raw_entries.empty()) {
+        CK(phys.raw_entries[0].second == base_phys.raw_entries[0].second);  // shift == 0!
+      }
+      acc::SpliceInput tina_rigid = sin;
+      tina_rigid.chunks = {&hair_chunk, nullptr, &feet_chunk};
+      const auto tina_rigid_out = acc::SpliceCostume(tina_rigid);
+      uint32_t t2_off = 0;
+      for (const auto& [ty, off] : tp::CatDir(tina_rigid_out.cat)) {
+        if (ty == 2u) t2_off = off;
+      }
+      const auto [groups, _] = tp::ParseT2(tina_rigid_out.cat, t2_off);
+      int c9001 = 0, c9003 = 0, c9009 = 0;
+      for (const auto& [ch, oid] : groups[0].items) {
+        if (ch == 0x9001u) ++c9001;
+        if (ch == 0x9003u) ++c9003;
+        if (ch == 0x9009u) ++c9009;
+      }
+      CK(c9001 == 1 && c9003 == 1 && c9009 == 1);
+    }
     VerifyMergedCatCommon(out.cat, 0x4D505600u, false, be::Reader(base_cat).U32(20) != 0);
     if (scase.sub && (std::strcmp(scase.sub, "vle_sk_h") == 0 || std::strcmp(scase.sub, "vay_sk_d_0") == 0)) {
       const be::Reader brd_base(base_cat);
@@ -1208,6 +1371,7 @@ int main() {
   run_named("TestErrorsAndBudgets", TestErrorsAndBudgets);
   run_named("TestPatchCatWithSheetPostTailAndMppDelta", TestPatchCatWithSheetPostTailAndMppDelta);
   run_named("TestSharedVbufCopyOnWrite", TestSharedVbufCopyOnWrite);
+  run_named("TestGirlSlotAyaneLeifangAndHieParentingAndTinaSlack", TestGirlSlotAyaneLeifangAndHieParentingAndTinaSlack);
   run_named("TestRealAssetsReviewFocus3", TestRealAssetsReviewFocus3);
 
   std::printf("skipped sections: %d\n", g_skipped);

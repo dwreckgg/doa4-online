@@ -43,16 +43,17 @@ static_assert(std::size(kGameEntries) == 21);
 #include "doa4_suitconv_recipe_disc.inc"
 
 // The per-girl table. Reference = hand donor except Tina's hands.
-// budget_tpr includes +0x200000 accessory headroom above the swimsuit-only ceilings.
+// budget_tpr includes accessory headroom for expanded DOA4-native F3/F2 vertex buffers
+// (all ceilings remain <= 0x1600000 < 0x1800000 = kDynamicSlotMaxTpr).
 constexpr GirlRecipe kGirls[] = {
     {"vks", 5, 2,
      {ArcId::kChrone, 51, 8574976, "4a269fd7203f6cf0be1e4ff78ad938f57ae6c88d"}, {ArcId::kChrone, 52, 840240, "5632438e49986549d1e8b54e06ba203b251234a4"},
      {ArcId::kChrone, 51, 8574976, "4a269fd7203f6cf0be1e4ff78ad938f57ae6c88d"}, {ArcId::kChrone, 52, 840240, "5632438e49986549d1e8b54e06ba203b251234a4"},
-     0x1000000, 0x200000, false, false, false, true},
+     0x1200000, 0x200000, false, false, false, true},
     {"vay", 13, 10,
      {ArcId::kChrtwo, 116, 6625280, "43e8ed7c4e27303e70b7b768a2ce6c4cc97497fc"}, {ArcId::kChrtwo, 117, 704096, "bd684cd14799e2f29bce2c26e45756b305ee379b"},
      {ArcId::kChrtwo, 116, 6625280, "43e8ed7c4e27303e70b7b768a2ce6c4cc97497fc"}, {ArcId::kChrtwo, 117, 704096, "bd684cd14799e2f29bce2c26e45756b305ee379b"},
-     0xC00000, 0x200000, false, false, false, false},
+     0xE00000, 0x200000, false, false, false, false},
     {"vht", 21, 16,
      {ArcId::kChrthree, 72, 10311680, "6a6711bcc58a209c4dfdf5ac7a8292da087f7024"}, {ArcId::kChrthree, 73, 850832, "cc96e226f8930173a169e80865ad256198eaede5"},
      {ArcId::kChrthree, 72, 10311680, "6a6711bcc58a209c4dfdf5ac7a8292da087f7024"}, {ArcId::kChrthree, 73, 850832, "cc96e226f8930173a169e80865ad256198eaede5"},
@@ -60,7 +61,7 @@ constexpr GirlRecipe kGirls[] = {
     {"vco", 10, 6,
      {ArcId::kChrtwo, 40, 7481344, "dde5c97bd82900ab8aa1b6bb9af615b99e1eaf7c"}, {ArcId::kChrtwo, 41, 1129760, "5619b013e65fcaf721180232fbbcb18f96f6493c"},
      {ArcId::kChrtwo, 40, 7481344, "dde5c97bd82900ab8aa1b6bb9af615b99e1eaf7c"}, {ArcId::kChrtwo, 41, 1129760, "5619b013e65fcaf721180232fbbcb18f96f6493c"},
-     0xF00000, 0x300000, false, false, false, true},
+     0x1100000, 0x300000, false, false, false, true},
     {"vhe", 7, 4,
      {ArcId::kChrtwo, 20, 15628288, "4f1826ed62453c616c6ccb6abb6d5c8e017a45b3"}, {ArcId::kChrtwo, 21, 706208, "6a2e11883d7acbdf1fc9c4d2931f1b22ff14fef4"},
      {ArcId::kChrtwo, 20, 15628288, "4f1826ed62453c616c6ccb6abb6d5c8e017a45b3"}, {ArcId::kChrtwo, 21, 706208, "6a2e11883d7acbdf1fc9c4d2931f1b22ff14fef4"},
@@ -72,11 +73,11 @@ constexpr GirlRecipe kGirls[] = {
     {"vcr", 20, 14,
      {ArcId::kChrthree, 54, 10745856, "b5c881d02362aba9f623b296a56e33b45c89365f"}, {ArcId::kChrthree, 55, 668384, "a72cc2ab91d36907439a9d87590a206415abd54e"},
      {ArcId::kChrthree, 54, 10745856, "b5c881d02362aba9f623b296a56e33b45c89365f"}, {ArcId::kChrthree, 55, 668384, "a72cc2ab91d36907439a9d87590a206415abd54e"},
-     0x1000000, 0x200000, false, false, false, false},
+     0x1200000, 0x200000, false, false, false, false},
     {"vle", 12, 8,
      {ArcId::kChrtwo, 102, 5240832, "2455e7474f14fc76dd957528830ed32552982ef9"}, {ArcId::kChrtwo, 103, 740736, "391df6b6242f35114fc84d217296c47a380ea8b3"},
      {ArcId::kChrtwo, 102, 5240832, "2455e7474f14fc76dd957528830ed32552982ef9"}, {ArcId::kChrtwo, 103, 740736, "391df6b6242f35114fc84d217296c47a380ea8b3"},
-     0x1000000, 0x200000, true, false, false, true},
+     0x1200000, 0x200000, true, false, false, true},
     {"vtn", 1, 0,
      {ArcId::kChrone, 11, 14624768, "d8dce130e6381f9e4d8d31cb2cd0c019ee931319"}, {ArcId::kChrone, 12, 1053392, "bf6b9f17ab556c5feee87a11284ae89bf190a590"},
      {ArcId::kChrone, 13, 15509504, "4c377f1e74c0411bb85267b82aa74c681fb07b27"}, {ArcId::kChrone, 14, 1056320, "5b820422d0559dbb24563cfaf566a845ac019727"},

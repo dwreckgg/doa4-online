@@ -72,22 +72,23 @@ constexpr bool ValidateCatalogue() {
 static_assert(ValidateCatalogue(), "DOAX2 accessory recipe table failed structural invariant check");
 
 // Per-girl fit baseline table (charId -> (head, eyes, feet) FitTransform defaults).
-// Phase 1 establishes the table shape and identity defaults; empirical per-girl/design tuning lands in Task 4.
+// Head & Eyes offsets equal the exact DOA4-minus-DOAX2 head mesh displacement in 0x9001 bone space
+// (eyeball, nose, and crown landmarks agree to ~0.1 mm for all 9 girls).
 struct GirlFitRow {
   uint8_t character;
   FitTransform defaults[3];
 };
 
 inline constexpr GirlFitRow kGirlFits[] = {
-    {1, {{}, {}, {}}},   // Tina
-    {5, {{}, {}, {}}},   // Kasumi
-    {7, {{}, {}, {}}},   // Helena
-    {10, {{}, {}, {}}},  // Kokoro
-    {12, {{}, {}, {}}},  // Leifang
-    {13, {{}, {}, {}}},  // Ayane
-    {15, {{}, {}, {}}},  // Lisa
-    {20, {{}, {}, {}}},  // Christie
-    {21, {{}, {}, {}}},  // Hitomi
+    {1,  {{0.0f, 0.0762f, 0.0153f, 1.0f},  {0.0f, 0.0762f, 0.0153f, 1.0f},  {}}},  // Tina
+    {5,  {{0.0f, 0.0669f, 0.0178f, 1.0f},  {0.0f, 0.0669f, 0.0178f, 1.0f},  {}}},  // Kasumi
+    {7,  {{0.0f, 0.0824f, 0.0153f, 1.0f},  {0.0f, 0.0824f, 0.0153f, 1.0f},  {}}},  // Helena
+    {10, {{0.0f, 0.0564f, 0.0139f, 1.0f},  {0.0f, 0.0564f, 0.0139f, 1.0f},  {}}},  // Kokoro
+    {12, {{0.0f, 0.0692f, -0.0045f, 1.0f}, {0.0f, 0.0692f, -0.0045f, 1.0f}, {}}},  // Leifang
+    {13, {{0.0f, 0.0669f, 0.0178f, 1.0f},  {0.0f, 0.0669f, 0.0178f, 1.0f},  {}}},  // Ayane
+    {15, {{0.0f, 0.0825f, 0.0153f, 1.0f},  {0.0f, 0.0825f, 0.0153f, 1.0f},  {}}},  // Lisa
+    {20, {{0.0f, 0.0500f, 0.0158f, 1.0f},  {0.0f, 0.0500f, 0.0158f, 1.0f},  {}}},  // Christie
+    {21, {{0.0f, 0.0564f, 0.0138f, 1.0f},  {0.0f, 0.0564f, 0.0138f, 1.0f},  {}}},  // Hitomi
 };
 
 }  // namespace
@@ -126,7 +127,15 @@ FitTransform FitFor(uint8_t character, Category cat, uint8_t design_id) {
   const size_t cat_idx = static_cast<size_t>(cat);
   if (cat_idx >= 3) return {};
   for (const auto& row : kGirlFits) {
-    if (row.character == character) return row.defaults[cat_idx];
+    if (row.character == character) {
+      if (cat == Category::kFeet) {
+        // DOAX2 flat sandals (designs 2..4 = feet_004..006; designs 5..7 = feet_007..009)
+        // are authored ~3.0 cm below DOA4's bare foot sole (-0.090 m) and ~1.5-1.8 cm behind.
+        if (design_id >= 2 && design_id <= 4) return {0.0f, 0.030f, 0.018f, 1.0f};
+        if (design_id >= 5 && design_id <= 7) return {0.0f, 0.030f, 0.015f, 1.0f};
+      }
+      return row.defaults[cat_idx];
+    }
   }
   return {};
 }

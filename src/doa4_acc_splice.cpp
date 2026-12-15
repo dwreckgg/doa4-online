@@ -68,14 +68,22 @@ void PadZeros(std::vector<uint8_t>& buf, uint32_t align) {
 }
 
 uint8_t GirlSlotForCharacter(uint8_t character) {
-  for (const sc::GirlRecipe& g : sc::Girls()) {
-    if (g.character == character) {
-      Require((g.body_index % 2u) == 0u && (g.body_index / 2u) < 9u,
-              "SpliceCostume: invalid girl body_index for character");
-      return static_cast<uint8_t>(g.body_index / 2u);
-    }
+  // Explicit DOAX2 itm.afs type-11 girl_slot order (slots 0..8; slot 9 is Zack).
+  // DOA4's GirlRecipe::body_index orders Leifang (8) before Ayane (10), whereas DOAX2
+  // itm.afs orders Ayane as slot 4 and Leifang as slot 5.
+  switch (character) {
+    case 1u:  return 0u;  // Tina
+    case 5u:  return 1u;  // Kasumi
+    case 7u:  return 2u;  // Helena
+    case 10u: return 3u;  // Kokoro
+    case 13u: return 4u;  // Ayane
+    case 12u: return 5u;  // Leifang
+    case 15u: return 6u;  // Lisa
+    case 20u: return 7u;  // Christie
+    case 21u: return 8u;  // Hitomi
+    default:
+      Fail("SpliceCostume: unknown character ID " + std::to_string(character));
   }
-  Fail("SpliceCostume: unknown character ID " + std::to_string(character));
 }
 
 void ValidateCatHeader(std::span<const uint8_t> cat) {
@@ -504,6 +512,7 @@ std::vector<uint8_t> BuildMergedCat(std::span<const uint8_t> base_cat, std::span
     std::vector<OldPhysEnt> old_ents;
     uint32_t old_body_off = 0;
     std::vector<uint8_t> phys_body;
+    uint32_t min_ref = 0u;
     if (old_d8 != 0u) {
       const auto old_phys = base_cat.subspan(old_d8, old_d8_end - old_d8);
       const be::Reader prd(old_phys);
@@ -516,7 +525,7 @@ std::vector<uint8_t> BuildMergedCat(std::span<const uint8_t> base_cat, std::span
       Require(p + 8u <= old_phys.size() && old_phys[p] == 0xFFu,
               "SpliceCostume: base_cat +8 directory missing 0xFF terminator");
       old_body_off = p + 8u;
-      uint32_t min_ref = static_cast<uint32_t>(old_phys.size());
+      min_ref = static_cast<uint32_t>(old_phys.size());
       for (const OldPhysEnt& e : old_ents) {
         Require(e.rel >= old_body_off && e.rel < old_phys.size(),
                 "SpliceCostume: base_cat +8 entry offset outside body");
@@ -529,18 +538,35 @@ std::vector<uint8_t> BuildMergedCat(std::span<const uint8_t> base_cat, std::span
             const uint32_t ptr = prd.U32(static_cast<int64_t>(e.rel) + f);
             if (ptr != 0u) min_ref = std::min(min_ref, ptr);
           }
+          if (e.kind == 1u && e.rel + 0x70u <= old_phys.size()) {
+            const uint32_t p6c = prd.U32(static_cast<int64_t>(e.rel) + 0x6Cu);
+            if (p6c >= old_body_off && p6c < old_phys.size()) {
+              min_ref = std::min(min_ref, p6c);
+            }
+          }
         }
       }
-      const uint32_t aligned_dir_end = AlUp(old_body_off, 16u);
-      if (!old_ents.empty() && min_ref >= aligned_dir_end && aligned_dir_end <= old_phys.size()) {
-        old_body_off = aligned_dir_end;
-      }
-      phys_body.assign(old_phys.begin() + old_body_off, old_phys.end());
     }
 
     const uint32_t total_ents = static_cast<uint32_t>(old_ents.size() + type0s.size());
     const uint32_t new_dir_end = AlUp((total_ents + 1u) * 8u, 16u);
-    const uint32_t shift = old_ents.empty() ? 0u : (new_dir_end - old_body_off);
+    uint32_t shift = 0u;
+    if (old_d8 != 0u) {
+      const auto old_phys = base_cat.subspan(old_d8, old_d8_end - old_d8);
+      if (!old_ents.empty() && new_dir_end <= min_ref && new_dir_end <= old_phys.size()) {
+        // Grow directory into existing zero slack (e.g. Tina PrepHeadPhysics) with shift == 0
+        // so all internal +8-relative offsets (including kind=1 +0x6C) stay byte-identical.
+        old_body_off = new_dir_end;
+        shift = 0u;
+      } else {
+        const uint32_t aligned_dir_end = AlUp(old_body_off, 16u);
+        if (!old_ents.empty() && min_ref >= aligned_dir_end && aligned_dir_end <= old_phys.size()) {
+          old_body_off = aligned_dir_end;
+        }
+        shift = old_ents.empty() ? 0u : (new_dir_end - old_body_off);
+      }
+      phys_body.assign(old_phys.begin() + old_body_off, old_phys.end());
+    }
 
     // Relocate internal +8-relative offsets in preserved kind=1 and kind=2 physics records.
     if (shift != 0u) {
@@ -552,6 +578,12 @@ std::vector<uint8_t> BuildMergedCat(std::span<const uint8_t> base_cat, std::span
         for (uint32_t f = f_start; f < f_end; f += 4u) {
           const uint32_t ptr = brd.U32(static_cast<int64_t>(local) + f);
           if (ptr != 0u) be::PackIntoU32(phys_body, local + f, ptr + shift);
+        }
+        if (e.kind == 1u && local + 0x70u <= phys_body.size()) {
+          const uint32_t p6c = brd.U32(static_cast<int64_t>(local) + 0x6Cu);
+          if (p6c >= old_body_off && p6c < old_body_off + phys_body.size()) {
+            be::PackIntoU32(phys_body, local + 0x6Cu, p6c + shift);
+          }
         }
       }
     }
@@ -667,6 +699,33 @@ SpliceOutput SpliceCostume(const SpliceInput& in) {
   std::vector<RigidSpec> rigid_specs;
   const std::vector<double> kIdentMat = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
+  // Map existing CAT T2 bone channels -> Hie node index so rigid (ko=0) accessories never
+  // create duplicate T2 channel entries (matching retail DOA4, where secondary objects on
+  // 0x9001/0x9003/0x9009 are identity-matrix Hie children of the T2-bound bone node).
+  std::unordered_map<uint16_t, int32_t> chan_to_hie_idx;
+  {
+    std::unordered_map<uint32_t, int32_t> oid_to_hie_idx;
+    for (size_t hi = 0; hi < all_hie.size(); ++hi) {
+      if (all_hie[hi].id >= 0) oid_to_hie_idx[static_cast<uint32_t>(all_hie[hi].id)] = static_cast<int32_t>(hi);
+    }
+    for (const auto& [ty, val] : tp::CatDir(in.base_cat)) {
+      if (ty == 2u) {
+        Require(val >= 24u && val < in.base_cat.size(), "SpliceCostume: base_cat type-2 map offset out of range");
+        const auto [groups, t2_end] = tp::ParseT2(in.base_cat, val);
+        (void)t2_end;
+        if (!groups.empty() && groups[0].kind == tp::T2Group::Kind::kMain) {
+          for (const auto& [ch, oid] : groups[0].items) {
+            const auto hit = oid_to_hie_idx.find(static_cast<uint32_t>(oid));
+            if (hit != oid_to_hie_idx.end()) {
+              chan_to_hie_idx.emplace(static_cast<uint16_t>(ch), hit->second);
+            }
+          }
+        }
+        break;
+      }
+    }
+  }
+
   for (size_t ci = 0; ci < 3u; ++ci) {
     const AccChunkData* chunk = in.chunks[ci];
     if (!chunk) continue;
@@ -722,9 +781,10 @@ SpliceOutput SpliceCostume(const SpliceInput& in) {
       oi.palette.clear();
       PatchObjInfoBounds(oi, bounds_center, radius, half);
 
-      all_hie.push_back(tp::Node::FromFloats(kIdentMat, static_cast<int32_t>(new_oid), -1, {}));
+      const int32_t new_hie_idx = static_cast<int32_t>(all_hie.size());
 
       if (chunk->knockoff_eligible) {
+        all_hie.push_back(tp::Node::FromFloats(kIdentMat, static_cast<int32_t>(new_oid), -1, {}));
         Require(type0_specs.size() < 255u, "SpliceCostume: too many knock-off type-0 blocks");
         const float p4 = std::max(0.07f, std::max(half[0], half[2]));
         const float p5 = std::max(0.025f, half[1]);
@@ -732,11 +792,20 @@ SpliceOutput SpliceCostume(const SpliceInput& in) {
         type0_specs.push_back({static_cast<uint8_t>(att.bone_id & 0xFFu), thr,
                                {1.0f, 0.3f, 0.0023f, 0.35f, p4, p5}, pivot, static_cast<uint16_t>(new_oid)});
       } else {
-        Require(new_oid <= 255u, "SpliceCostume: rigid object ID exceeds DOA4 CAT type-2 uint8 limit");
         const uint16_t chan =
             (att.bone_id >= 0x9000u) ? static_cast<uint16_t>(att.bone_id)
                                      : static_cast<uint16_t>(0x9000u | (att.bone_id & 0xFFu));
-        rigid_specs.push_back({chan, static_cast<uint8_t>(new_oid)});
+        const auto parent_it = chan_to_hie_idx.find(chan);
+        if (parent_it != chan_to_hie_idx.end()) {
+          const int32_t parent_hi = parent_it->second;
+          all_hie.push_back(tp::Node::FromFloats(kIdentMat, static_cast<int32_t>(new_oid), parent_hi, {}));
+          all_hie[static_cast<size_t>(parent_hi)].children.push_back(new_hie_idx);
+        } else {
+          Require(new_oid <= 255u, "SpliceCostume: rigid object ID exceeds DOA4 CAT type-2 uint8 limit");
+          all_hie.push_back(tp::Node::FromFloats(kIdentMat, static_cast<int32_t>(new_oid), -1, {}));
+          rigid_specs.push_back({chan, static_cast<uint8_t>(new_oid)});
+          chan_to_hie_idx.emplace(chan, new_hie_idx);
+        }
       }
 
       new_chunk_geos.push_back(std::move(og));

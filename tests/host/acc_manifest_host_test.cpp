@@ -54,14 +54,14 @@ void TestArcIdAndGirlsBudget() {
     uint32_t budget_tpr;
   };
   static const ExpectBudget kExpected[] = {
-      {"vks", 0x1000000u},
-      {"vay", 0xC00000u},
+      {"vks", 0x1200000u},
+      {"vay", 0xE00000u},
       {"vht", 0xE00000u},
-      {"vco", 0xF00000u},
+      {"vco", 0x1100000u},
       {"vhe", 0x11A0000u},
       {"vls", 0xE00000u},
-      {"vcr", 0x1000000u},
-      {"vle", 0x1000000u},
+      {"vcr", 0x1200000u},
+      {"vle", 0x1200000u},
       {"vtn", 0x1600000u},
   };
 

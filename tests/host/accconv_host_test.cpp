@@ -599,6 +599,104 @@ void TestConvertAndParseSynthetic() {
     const auto fc3 = tp::TexFc(d.textures[3].blob);
     CK((fc3[1] & 0x3Fu) == 20u && (fc3[2] & 0x1FFFu) + 1 == 64 && ((fc3[2] >> 13) & 0x1FFFu) + 1 == 64);
   }
+  // HEND3N -> F3 and H2 -> F2 expansion check on synthetic VBUF[0] (stride 20 -> 32)
+  if (!d.geos.empty() && !d.geos[0].decls.empty()) {
+    const tp::Decl& dc = d.geos[0].decls[0];
+    CK(dc.Stride() == 32u);
+    CK(dc.elems.size() == 4u);
+    CK(dc.elems[0].c == 0x2A23B9u && dc.elems[0].b == 0u);
+    CK(dc.elems[1].c == 0x2A23B9u && dc.elems[1].b == 12u);
+    CK(dc.elems[2].c == 0x2C23A5u && dc.elems[2].b == 24u);
+    const auto [vb_off, vb_sz] = tp::BufSpan(d.vbufs[dc.Vb()].blob);
+    CK(vb_sz == 3u * 32u && vb_off + vb_sz <= d.geo_data.size());
+    if (vb_off + vb_sz <= d.geo_data.size()) {
+      const be::Reader gr(d.geo_data);
+      const auto [nx, ny, nz] = tp::DecHend3n(0x11223344u);
+      CK(static_cast<float>(gr.F32(vb_off + 12)) == static_cast<float>(nx));
+      CK(static_cast<float>(gr.F32(vb_off + 16)) == static_cast<float>(ny));
+      CK(static_cast<float>(gr.F32(vb_off + 20)) == static_cast<float>(nz));
+      CK(static_cast<float>(gr.F32(vb_off + 24)) == 1.0f && static_cast<float>(gr.F32(vb_off + 28)) == 1.0f);
+    }
+  }
+}
+
+void TestShaderAndVertexNormalization() {
+  const auto syn = BuildSyntheticAccessory();
+  const auto user_idxs = tp::Xpr::Parse(syn.tpr).OfType(tp::MakeFourcc("USER"));
+
+  // Build full DOAX2-sized mesh header (stage_base = 0x50, 20 header words, 16-byte aligned) with shader in w[12].
+  auto make_full_mesh = [](uint32_t shader, std::initializer_list<std::pair<uint32_t, uint32_t>> stages) {
+    be::Writer mw;
+    mw.U32(0);                                         // w0
+    mw.U32(0);                                         // w1
+    mw.U32(0);                                         // w2
+    mw.U32(0);                                         // w3
+    mw.U32(0);                                         // w4
+    mw.U32(3);                                         // w5
+    mw.U32(static_cast<uint32_t>(stages.size()));      // w6 = nst
+    mw.U32(0xD0u);                                     // w7
+    mw.U32(0x80u);                                     // w8
+    mw.U32(0xC0u);                                     // w9
+    mw.U32(0);                                         // w10
+    mw.U32(0);                                         // w11
+    mw.U32(shader);                                    // w12 = shader id
+    mw.U32(1);                                         // w13
+    mw.Zeros(0x18);                                    // w14..w19 -> header size 0x50 (16-byte aligned)
+    uint32_t si = 0;
+    for (const auto& [kind, tx] : stages) {
+      mw.U32(si++);
+      mw.U32(kind);
+      mw.U32(tx);
+      mw.Zeros(0x34);
+    }
+    return mw.Take();
+  };
+
+  // 1. Shader 0x3B (nst=4, stage[3].kind=7) + TEXCOORD3 -> downgraded to 0x34 (nst=3),
+  //    TEXCOORD3 dropped, and stage-3-only texture tx3 pruned.
+  {
+    tp::Xpr x = tp::Xpr::Parse(syn.tpr);
+    auto geos = tp::ParseMdlGeo(x.res[user_idxs[1]].blob);
+    // Add a TEXCOORD3 element (H2 at offset 16) to decl 0 (sharing offset 16 for synthetic test).
+    geos[0].decls[0].elems = {
+        {0, 0, 0x2A23B9u, 0, 0, 0, 0},
+        {0, 12, 0x2A2190u, 0, 3, 0, 0},
+        {0, 16, 0x2C235Fu, 0, 5, 0, 0},
+        {0, 16, 0x2C235Fu, 0, 5, 3, 0},  // TEXCOORD3 (must be stripped)
+        {0xFF, 0, 0xFFFFFFFFu, 0, 0, 0, 0},
+    };
+    geos[0].decls[0].head[4] = 5u;
+    geos[0].meshes = {make_full_mesh(0x3Bu, {{1u, 0u}, {1u, 1u}, {6u, 2u}, {7u, 3u}})};
+    x.res[user_idxs[1]].blob = tp::BuildMdlGeo(geos);
+
+    const auto d = acc::ParseAccChunk(acc::ConvertAccessory(x.Build(4), syn.cat, syn.recipe).bytes);
+    CK(d.textures.size() == 3u);  // tx3 was referenced only by stripped stage 3 -> pruned!
+    CK(!d.geos.empty() && d.geos[0].meshes.size() == 1u);
+    if (!d.geos.empty() && !d.geos[0].meshes.empty()) {
+      const auto w = tp::MeshWords(d.geos[0].meshes[0]);
+      CK(w[6] == 3u && w.size() > 12u && w[12] == 0x34u);
+      const tp::Decl& dc = d.geos[0].decls[0];
+      CK(dc.elems.size() == 4u && dc.head[4] == 4u && dc.Stride() == 32u);
+      for (size_t i = 0; i + 1 < dc.elems.size(); ++i) {
+        CK(!(dc.elems[i].e == 5u && dc.elems[i].f >= 3u));
+      }
+    }
+  }
+
+  // 2. Shader 0x33 (nst=3) -> patched to DOA4-native 0x34.
+  {
+    tp::Xpr x = tp::Xpr::Parse(syn.tpr);
+    auto geos = tp::ParseMdlGeo(x.res[user_idxs[1]].blob);
+    geos[0].meshes = {make_full_mesh(0x33u, {{1u, 0u}, {1u, 1u}, {6u, 2u}})};
+    x.res[user_idxs[1]].blob = tp::BuildMdlGeo(geos);
+
+    const auto d = acc::ParseAccChunk(acc::ConvertAccessory(x.Build(4), syn.cat, syn.recipe).bytes);
+    CK(!d.geos.empty() && d.geos[0].meshes.size() == 1u);
+    if (!d.geos.empty() && !d.geos[0].meshes.empty()) {
+      const auto w = tp::MeshWords(d.geos[0].meshes[0]);
+      CK(w[6] == 3u && w.size() > 12u && w[12] == 0x34u);
+    }
+  }
 }
 
 void TestMalformedInputs() {
@@ -876,6 +974,25 @@ void TestRealDisc() {
       CK(fmt == 18u || fmt == 20u);
     }
 
+    // Verify every real accessory uses only DOA4-native shaders and uncompressed vertex formats.
+    for (const auto& g : parsed.geos) {
+      for (const auto& d : g.decls) {
+        for (size_t ei = 0; ei + 1 < d.elems.size(); ++ei) {
+          CK(d.elems[ei].c != 0x2A2190u);                  // no HEND3N
+          CK(d.elems[ei].c != 0x2C235Fu);                  // no H2
+          CK(!(d.elems[ei].e == 5u && d.elems[ei].f >= 3u));  // no TEXCOORD3+
+        }
+      }
+      for (const auto& m : g.meshes) {
+        const auto w = tp::MeshWords(m);
+        CK(w[6] >= 1u && w[6] <= 3u);
+        if (w.size() > 12u) {
+          const uint32_t sh = w[12];
+          CK(sh == 0x02u || sh == 0x0Cu || sh == 0x20u || sh == 0x34u);
+        }
+      }
+    }
+
     const size_t ci = static_cast<size_t>(r.category);
     if (!checked_sample[ci]) {
       checked_sample[ci] = true;
@@ -901,8 +1018,8 @@ void TestRealDisc() {
       cat_counts[1], static_cast<double>(cat_bytes[1]) / 1048576.0, cat_counts[2],
       static_cast<double>(cat_bytes[2]) / 1048576.0);
 
-  CK(avg_kb <= 550.0);
-  CK(total_bytes <= 65ull * 1024ull * 1024ull);
+  CK(avg_kb <= 700.0);
+  CK(total_bytes <= 95ull * 1024ull * 1024ull);
 }
 
 }  // namespace
@@ -911,6 +1028,7 @@ int main() {
   sc::num::FpEnvGuard fp;
   TestDownscaleSynthetic();
   TestConvertAndParseSynthetic();
+  TestShaderAndVertexNormalization();
   TestMalformedInputs();
   TestMipAndPackedMipsEdgeCases();
   TestHieParentAndPalette();

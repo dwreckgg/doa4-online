@@ -132,6 +132,7 @@
 #include "doa4_random_costume_slot.h"
 #include "doa4_sdk.h"
 #include "doa4_stage_tiers.h"
+#include "doa4_suitconv_recipe.h"
 #include "doa4_suits_bust.h"
 #include "doa4_suits_labels.h"
 #include "doa4_unlocks.h"
@@ -157,6 +158,7 @@ REX_EXTERN(__imp__sub_823701F0);
 REX_EXTERN(__imp__sub_823FE870);
 REX_EXTERN(__imp__sub_823FE9D0);
 REX_EXTERN(__imp__sub_823FE150);
+REX_EXTERN(__imp__sub_82401FE0);
 REX_EXTERN(__imp__sub_82404E20);
 REX_EXTERN(__imp__sub_82791B50);
 REX_EXTERN(__imp__sub_829BB5D0);
@@ -2689,6 +2691,17 @@ REX_HOOK_RAW(sub_82404E20) {
   }
 }
 
+REX_HOOK_RAW(sub_82401FE0) {
+  // sub_823FE150 (loc_823FE580, lr == 0x823FE5A0) computes the head-part .tpr read cap as
+  // hardcoded 0x1400000 - split_tpr. When the accessory runtime enlarges each slot to
+  // kDynamicSlotMaxTpr (0x1800000), add the extra +0x400000 slot room so split-head girls
+  // with enlarged body budgets still have full room for their retail head .tpr parts.
+  if (doa4::acc::RuntimeActive() && ctx.lr == 0x823FE5A0u) {
+    ctx.r6.u64 += (doa4::acc::kDynamicSlotMaxTpr - 0x1400000u);
+  }
+  __imp__sub_82401FE0(ctx, base);
+}
+
 // Keep CRI AFS lookup outputs synchronized with live DynamicMemorySource byte lengths and fixed
 // overlay offsets so dynamically spliced .tpr/.cat swaps never read truncated or shifted data.
 REX_HOOK_RAW(sub_829BB5D0) {
@@ -3029,9 +3042,25 @@ REX_HOOK_RAW(sub_823FE150) {
     PutBe16(base, patch_record_addr, saved_tpr);
     PutBe16(base, patch_record_addr + 2u, saved_cat);
   }
-  if (!room_blocked && status_before == 0u && base[row] == 1u && doa4::acc::RuntimeActive() &&
-      (base[row + 28u] & 2u) == 0u) {
-    PutBe32(base, row + 8u, static_cast<uint32_t>(doa4::acc::kDynamicSlotMaxTpr));
+  if (!room_blocked && status_before == 0u && base[row] == 1u && doa4::acc::RuntimeActive()) {
+    const uint32_t split_tpr =
+        (ch < doa4::costumes::kCharCount) ? Be32(base, doa4::costumes::kSplitTable + 8u * ch) : 0u;
+    if (split_tpr != 0u) {
+      // Split-head character: set body cap (and head load offset) to at least girl->budget_tpr
+      // so expanded-VBUF spliced bodies never truncate or collide with the head part at
+      // slot_ptr + row[8] (head read cap is bumped to 0x1800000 - row[8] in sub_82401FE0).
+      uint32_t body_cap = split_tpr;
+      for (const doa4::suitconv::GirlRecipe& g : doa4::suitconv::Girls()) {
+        if (g.character == ch) {
+          body_cap = std::max(
+              body_cap, static_cast<uint32_t>(std::min<uint64_t>(g.budget_tpr, doa4::acc::kDynamicSlotMaxTpr)));
+          break;
+        }
+      }
+      PutBe32(base, row + 8u, body_cap);
+    } else if ((base[row + 28u] & 2u) == 0u) {
+      PutBe32(base, row + 8u, static_cast<uint32_t>(doa4::acc::kDynamicSlotMaxTpr));
+    }
   }
   if (base[row] > 10u) {
     g_slot_active_dyn[slot].reset();
