@@ -54,6 +54,8 @@
 #include <rex/memory.h>
 #include <rex/ppc/context.h>
 
+#include "doa4_acc_overlay.h"
+#include "doa4_acc_select.h"
 #include "doa4_costume_filter.h"
 #include "doa4_costumes.h"
 #include "doa4_doa2u_select.h"
@@ -74,6 +76,8 @@ namespace {
 namespace sw = doa4::select_window;
 namespace sel = doa4::doa2u_select;
 namespace cf = doa4::costume_filter;
+namespace acc_sel = doa4::acc_select;
+namespace acc_ov = doa4::acc_overlay;
 
 constexpr uint32_t kPosition = 0x8309A2A8;  // the position block: +0 x, +4 y, +24 / +28 its scale (r30 of the body)
 constexpr uint32_t kScaleOn = 0x8204FE70;   // 1.0: the highlighted row's scale (f31 of the body)
@@ -93,6 +97,10 @@ struct Window {
   bool override_highlight = false;  // filtered costume list: highlight uses window.highlight
   uint32_t highlight = 0;           // with `list` or `override_highlight`: the row drawn at alpha 255 / scale 1.0
   uint32_t taken_rows = 0;          // with `list`: bit r set when row r is already committed (mirror_variants)
+  bool acc_open = false;            // Level 3 DOAX2 accessory picker is active for this slot
+  int acc_player = -1;
+  uint32_t acc_seen_mask = 0;
+  acc_ov::PlayerPanel acc_panel{};
 };
 
 // The rows of the open DOA2U list of select struct `select` (R > 1), or 0 when none is open.
@@ -210,6 +218,44 @@ uint32_t Begin(PPCContext& __restrict ctx, uint8_t* base, Window& window) {
   const bool open = rows > 0;
 
   const int player_idx = sel::PlayerIndex(select);
+  if (player_idx >= 0) {
+    const acc_sel::AccPlayerState& acc_st = acc_sel::LivePlayers()[size_t(player_idx)];
+    const bool in_state2 = rex::memory::load_and_swap<uint32_t>(base + select + 0u) == 2u;
+    if (acc_st.open && in_state2) {
+      cf::HideOverlayBadge(player_idx);
+      const float raw_fade = LoadFloat(base, ctx.r31.u32 + 16u);
+      const float fade_alpha = raw_fade > 0.0f ? (raw_fade < 1.0f ? raw_fade : 1.0f) : 0.0f;
+      const float uw_scale = doa4::ultrawide::Active()
+                                 ? std::bit_cast<float>(doa4::ultrawide::Values().scale)
+                                 : 1.0f;
+      const float pos_sx = LoadFloat(base, kPosition + 24);
+      const float pos_sy = LoadFloat(base, kPosition + 28);
+      const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now().time_since_epoch())
+                                 .count();
+      window.first = 0u;
+      window.end = 3u;
+      window.count = count;
+      window.random_slot = false;
+      window.list = false;
+      window.override_highlight = false;
+      window.highlight = 0u;
+      window.taken_rows = 0u;
+      window.acc_open = true;
+      window.acc_player = player_idx;
+      window.acc_seen_mask = 0u;
+      window.acc_panel = acc_ov::BuildPlayerPanel(
+          acc_st, /*x=*/0.0f, now_ms, fade_alpha,
+          pos_sx > 0.0f ? pos_sx : 1.0f,
+          pos_sy > 0.0f ? pos_sy : 1.0f,
+          uw_scale);
+      return window.first;
+    }
+    acc_ov::ClearPanel(player_idx);
+  }
+  window.acc_open = false;
+  window.acc_player = -1;
+  window.acc_seen_mask = 0u;
   const uint32_t character = rex::memory::load<uint8_t>(base + select + sel::kCharacterOffset);
   const uint32_t actual_count =
       random_slot ? doa4::random_costume_slot::ActualCountFromList(count) : count;
@@ -382,9 +428,32 @@ void DrawRandomText(PPCContext& __restrict ctx, uint8_t* base, uint32_t draw, co
 
 // One drawn row, in place of the body's `bl 0x823bb470`: r31 is the costume, r3 the draw struct (r1 + 96), and the
 // body has stored the row's x / y, the id 0x6007B + costume, the scale and the alpha.
-void DrawRow(PPCContext& __restrict ctx, uint8_t* base, const Window& window) {
+void DrawRow(PPCContext& __restrict ctx, uint8_t* base, Window& window) {
   const uint32_t costume = ctx.r31.u32;
   const uint32_t draw = ctx.r3.u32;
+  if (window.acc_open) {
+    if (costume < 3u) {
+      const float x = LoadFloat(base, kPosition + 0);
+      const float y = LoadFloat(base, kPosition + 4);
+      window.acc_panel.rows[size_t(costume)].x = x;
+      window.acc_panel.rows[size_t(costume)].y = y;
+      window.acc_seen_mask |= (1u << costume);
+      if (window.acc_seen_mask == 0x7u) {
+        const float raw_fade = LoadFloat(base, kPosition + 20);
+        const float fade_alpha = raw_fade > 0.0f ? (raw_fade < 1.0f ? raw_fade : 1.0f) : 0.0f;
+        const float pos_sx = LoadFloat(base, kPosition + 24);
+        const float pos_sy = LoadFloat(base, kPosition + 28);
+        window.acc_panel.fade_alpha = fade_alpha;
+        window.acc_panel.pos_sx = pos_sx > 0.0f ? pos_sx : 1.0f;
+        window.acc_panel.pos_sy = pos_sy > 0.0f ? pos_sy : 1.0f;
+        window.acc_panel.timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            std::chrono::steady_clock::now().time_since_epoch())
+                                            .count();
+        acc_ov::PublishPanel(window.acc_player, window.acc_panel);
+      }
+    }
+    return;  // Suppress sheet-6 COS. draws while Level 3 accessory plates are active.
+  }
   if (window.list || window.override_highlight) {  // the list's or filtered view's highlight in place of struct +44
     const bool taken = window.list && costume < 32u && (window.taken_rows & (1u << costume)) != 0u;
     const bool on = !taken && costume == window.highlight;

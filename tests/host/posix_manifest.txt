@@ -36,6 +36,7 @@
 # - np_transport's .bat builds with /std:c++20, and also compiles src/net/np_upnp.cpp alone as a build check; the
 #   Linux line uses -std=c++23 like every other and has no such second compile.
 
+acc_overlay | tests/host/acc_overlay_host_test.cpp src/doa4_acc_overlay.cpp src/doa4_acc_select.cpp src/doa4_acc_recipe.cpp | -D_GLIBCXX_ASSERTIONS -DDOA4_ACC_OVERLAY_HOST_TEST -march=x86-64-v2 -mno-fma -ffp-contract=off -fno-fast-math -fno-math-errno
 acc_select | tests/host/acc_select_host_test.cpp src/doa4_acc_select.cpp src/doa4_acc_recipe.cpp | -march=x86-64-v2 -mno-fma -ffp-contract=off -fno-fast-math -fno-math-errno
 afs_overlay | tests/host/afs_overlay_host_test.cpp src/doa4_afs_overlay.cpp |
 age_sync | tests/host/age_sync_host_test.cpp src/doa4_age_sync.cpp |

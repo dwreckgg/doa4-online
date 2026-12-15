@@ -81,6 +81,7 @@ src/doa4_texture_guard_hooks.cpp
     src/doa4_acc_manifest.cpp
     src/doa4_acc_runtime.cpp
     src/doa4_acc_select.cpp
+    src/doa4_acc_overlay.cpp
     src/doa4_costumes.cpp
     src/doa4_file_rows.cpp
     src/doa4_library.cpp

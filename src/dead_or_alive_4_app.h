@@ -137,6 +137,7 @@
 #include "doa4_colourgen.h"
 #include "doa4_display.h"
 #include "doa4_extras_copies.h"
+#include "doa4_acc_overlay.h"
 #include "doa4_acc_runtime.h"
 #include "doa4_suitconv_job.h"
 #include "doa4_suits.h"
@@ -1247,6 +1248,9 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     hitbox_overlay_.Reset();
     doa4::costume_filter::SetOverlayVisibilityCallback(nullptr);
     costume_filter_overlay_.Reset();
+    doa4::acc_overlay::SetOverlayVisibilityCallback(nullptr);
+    doa4::acc_overlay::ClearAllPanels();
+    acc_overlay_.Reset();
     doa4::freecam::runtime::Shutdown();
     freecam_overlay_.Reset();
     {
@@ -3620,6 +3624,18 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     }
   }
 
+  void SetAccOverlay(bool enabled) {
+    if (!enabled) {
+      acc_overlay_.Reset();
+      return;
+    }
+    if (!guest_ready_ || !HasUIWindow()) return;
+    if (!acc_overlay_) {
+      rex::ui::IUISystem* ui = FindUI();
+      acc_overlay_.Attach(ui, std::make_unique<doa4::acc_overlay::AccOverlayDialog>(ui));
+    }
+  }
+
   void SetHitboxOverlay(bool enabled) {
     if (!enabled) {
       if (hitbox_overlay_) {
@@ -3802,6 +3818,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
   ManagedDialog<doa4::DiagOverlayDialog> diag_overlay_;
   ManagedDialog<doa4::HitboxOverlayDialog> hitbox_overlay_;
   ManagedDialog<doa4::CostumeFilterOverlayDialog> costume_filter_overlay_;
+  ManagedDialog<doa4::acc_overlay::AccOverlayDialog> acc_overlay_;
   ManagedDialog<doa4::FreeCamOverlayDialog> freecam_overlay_;
   bool freecam_was_active_ = false;
   bool freecam_rmb_down_ = false;
@@ -5010,6 +5027,11 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
         if (doa4::costume_filter::AnyFilteredCharacters()) {
           doa4::costume_filter::SetOverlayVisibilityCallback([this](bool want) {
             PostToUI([this, want] { SetCostumeFilterOverlay(want); });
+          });
+        }
+        if (doa4::acc::RuntimeActive()) {
+          doa4::acc_overlay::SetOverlayVisibilityCallback([this](bool want) {
+            PostToUI([this, want] { SetAccOverlay(want); });
           });
         }
       }

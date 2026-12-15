@@ -39,6 +39,7 @@
 
 #include "doa2u_bridge.h"
 #include "doa2u_runtime.h"
+#include "doa4_acc_overlay.h"
 #include "doa4_acc_runtime.h"
 #include "doa4_acc_select.h"
 #include "doa4_costume_filter.h"
@@ -312,6 +313,7 @@ REX_HOOK_RAW(sub_82783700) {
 namespace {
 
 namespace acc = doa4::acc;
+namespace acc_ov = doa4::acc_overlay;
 namespace acc_sel = doa4::acc_select;
 namespace sel = doa4::doa2u_select;
 namespace cf = doa4::costume_filter;
@@ -512,6 +514,7 @@ void StepOpenLevel3(PPCContext& ctx, uint8_t* base, uint32_t s, int player) {
   if (player < 0 || player >= sel::kPlayers) return;
   if (!acc::RuntimeActive()) {
     acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
+    acc_ov::ClearPanel(player);
     g_pending_l3[size_t(player)] = {};
     return;
   }
@@ -531,12 +534,14 @@ void StepOpenLevel3(PPCContext& ctx, uint8_t* base, uint32_t s, int player) {
   if (sr.play_close) PlaySelectSound(ctx, base, sel::kCloseSound);
 
   if (sr.action == acc_sel::Action::kBackToColor || sr.action == acc_sel::Action::kBackToCostume) {
+    acc_ov::ClearPanel(player);
     ApplyPreviewSelection(pending, ctx, base, s, {});
     pending = {};
     return;
   }
 
   if (sr.action == acc_sel::Action::kConfirm) {
+    acc_ov::ClearPanel(player);
     const uint32_t commit_ctx_r3 = pending.context_r3;
     const int commit_variant = pending.variant;
     const bool need_preview_reload = (sr.selection != pending.last_preview_sel);
@@ -875,6 +880,7 @@ REX_HOOK_RAW(sub_825249A0) {
   cf::ResetPlayer(cf::LivePlayers(), player);
   cf::HideOverlayBadge(player);
   acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
+  acc_ov::ClearPanel(player);
   if (player >= 0 && player < sel::kPlayers) g_pending_l3[size_t(player)] = {};
   __imp__sub_825249A0(ctx, base);
   if (acc_active && player >= 0) {
@@ -894,6 +900,7 @@ REX_HOOK_RAW(sub_82524D78) {
   sel::ResetPlayer(sel::LivePlayers(), player);
   cf::HideOverlayBadge(player);
   acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
+  acc_ov::ClearPanel(player);
   if (player >= 0 && player < sel::kPlayers) g_pending_l3[size_t(player)] = {};
   __imp__sub_82524D78(ctx, base);
   if (acc_active && player >= 0) {
@@ -940,7 +947,10 @@ REX_HOOK_RAW(sub_82525848) {
     }
   }
   doa4_rpo_commit_line(base, player);
-  if (player >= 0) cf::HideOverlayBadge(player);
+  if (player >= 0) {
+    cf::HideOverlayBadge(player);
+    acc_ov::ClearPanel(player);
+  }
   int character = -1, costume = -1;
   if (player >= 0) {
     if (sel::AnyOutfitsOrRemote()) {
