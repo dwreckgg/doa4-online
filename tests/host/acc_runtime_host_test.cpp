@@ -984,6 +984,85 @@ void TestPostUnlockRaceInResolveDynamicPair() {
   acc::ClearRuntime();
 }
 
+void TestGuestLoadedSlotReloadChecks() {
+  std::printf("TestGuestLoadedSlotReloadChecks...\n");
+  acc::ClearRuntime();
+  TempDir td("guest_loaded");
+  WriteVerifiedAccFolder(td.path);
+  std::string note;
+  CK(acc::InitializeRuntime(td.path, &note));
+  CK(acc::RuntimeActive());
+
+  const SynthSuit suitA = MakeSynthBaseSuit(0x41u);
+  acc::SetBaseFileResolver([&](uint16_t tf, uint16_t cf, std::vector<uint8_t>* ot, std::vector<uint8_t>* oc) {
+    if (tf != 1640 || cf != 1641) return false;
+    *ot = suitA.tpr;
+    *oc = suitA.cat;
+    return true;
+  });
+
+  // 1. PredictChosenLoadSlot mirrors loc_823FE8A4 for req_slot == 255 and returns req_slot when < 4.
+  std::array<acc::LoadSlotSnap, 4> snaps{};
+  snaps[0] = {0xFFu, 1u, 10u, 20u};
+  snaps[1] = {0xFFu, 0u, 11u, 21u};
+  snaps[2] = {0xFFu, 1u, 0xFFu, 0xFFu};
+  snaps[3] = {0xFFu, 0u, 0xFFu, 0xFFu};
+  CK(acc::PredictChosenLoadSlot(2u, snaps) == 2u);
+  CK(acc::PredictChosenLoadSlot(255u, snaps) == 1u);
+
+  // 2. Preview bare -> accessory forces reload; after ResolveDynamicPair, same accessory does NOT reload.
+  acc::RecordGuestSlotBare(0, 10, 1640, 1641);
+  CK(!acc::GuestSlotHasAccessories(0));
+  CK(!acc::SlotNeedsReloadFor(0, true, -1, 10, acc::MatchFallbackMode::kNone, 1640, 1641));
+
+  const acc::AccessorySelection selH1{1, 0, 0};
+  const acc::AccessorySelection selH2{2, 0, 0};
+  acc::SetPreviewSelection(0, 10, 1640, 1641, selH1);
+  CK(acc::SlotNeedsReloadFor(0, true, -1, 10, acc::MatchFallbackMode::kNone, 1640, 1641));
+
+  // Simulate sub_823FE870 forcing reload + recording pending, then sub_823FE150 resolving selH1.
+  acc::InvalidateGuestLoadedSlot(0);
+  acc::RecordGuestSlotPending(0, true, -1, 10, acc::MatchFallbackMode::kNone, 1640, 1641);
+  CK(acc::GuestSlotHasAccessories(0));
+  CK(!acc::SlotNeedsReloadFor(0, true, -1, 10, acc::MatchFallbackMode::kNone, 1640, 1641));
+  CK(acc::ResolveDynamicPair(0, true, 1640, 1641).has_value());
+  CK(acc::LastResolveError().empty());
+  CK(acc::GuestSlotHasAccessories(0));
+  CK(!acc::SlotNeedsReloadFor(0, true, -1, 10, acc::MatchFallbackMode::kNone, 1640, 1641));
+
+  // 3. Changing preview accessory selH1 -> selH2 forces reload.
+  acc::SetPreviewSelection(0, 10, 1640, 1641, selH2);
+  CK(acc::SlotNeedsReloadFor(0, true, -1, 10, acc::MatchFallbackMode::kNone, 1640, 1641));
+
+  // 4. Match reuse check (sub_823FE9D0 Pass 1):
+  //    Slot 0 still holds selH1 in guest RAM.
+  //    - Fighter 0 wanting selH1 can reuse slot 0 (SlotNeedsReloadFor == false).
+  //    - Fighter 0 wanting selH2 (e.g. pressed A before preview reloaded) MUST NOT reuse slot 0 (== true).
+  //    - Fighter 1 (CPU, no accessories) MUST NOT reuse slot 0 (== true).
+  acc::SetMatchSelection(0, 10, 1640, 1641, selH1);
+  CK(!acc::SlotNeedsReloadFor(0, false, 0, 10, acc::MatchFallbackMode::kNone, 1640, 1641));
+  acc::SetMatchSelection(0, 10, 1640, 1641, selH2);
+  CK(acc::SlotNeedsReloadFor(0, false, 0, 10, acc::MatchFallbackMode::kNone, 1640, 1641));
+  CK(acc::SlotNeedsReloadFor(0, false, 1, 10, acc::MatchFallbackMode::kNone, 1640, 1641));
+
+  // 5. Clearing selections (e.g., entering DOA ONLINE room) retains GuestSlotHasAccessories == true
+  //    so an accessorized offline slot is rejected and reloaded bare.
+  acc::ClearAllSelections();
+  CK(acc::GuestSlotHasAccessories(0));
+  CK(acc::SlotNeedsReloadFor(0, false, 0, 10, acc::MatchFallbackMode::kNone, 1640, 1641));
+  acc::RecordGuestSlotBare(0, 10, 1640, 1641);
+  CK(!acc::GuestSlotHasAccessories(0));
+  CK(!acc::SlotNeedsReloadFor(0, false, 0, 10, acc::MatchFallbackMode::kNone, 1640, 1641));
+
+  // 6. BaseFileResolver failure records a non-empty LastResolveError and marks slot bare.
+  acc::SetPreviewSelection(0, 10, 9998, 9999, selH1);
+  CK(!acc::ResolveDynamicPair(0, true, 9998, 9999).has_value());
+  CK(!acc::LastResolveError().empty());
+  CK(!acc::GuestSlotHasAccessories(0));
+
+  acc::ClearRuntime();
+}
+
 }  // namespace
 
 int main() {
@@ -992,6 +1071,7 @@ int main() {
   TestRuntimeSlotsAndLru();
   TestChosenLoadSlotAndFighterBindings();
   TestPostUnlockRaceInResolveDynamicPair();
+  TestGuestLoadedSlotReloadChecks();
   if (g_failures == 0) {
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);
     return 0;

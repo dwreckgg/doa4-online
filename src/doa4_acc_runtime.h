@@ -66,6 +66,9 @@ enum class MatchFallbackMode : uint8_t {
   kAnyFreeSlot = 2,   // Legacy free-slot fallback: restricted to exact load_slot (never borrows other fighters/teams).
 };
 
+// Predicts which kLoadSlots index [0..3] sub_823FE870 will pick given pre-call snapshots.
+uint8_t PredictChosenLoadSlot(uint32_t req_slot, const std::array<LoadSlotSnap, kMatchSlotCount>& pre);
+
 // Identifies which kLoadSlots index [0..3] sub_823FE870 selected across pre -> post snapshots.
 // When req_slot < kMatchSlotCount, returns req_slot; when req_slot == 255, finds the slot that
 // entered loading state 0, falling back to loc_823FE8A4's free-slot search on pre.
@@ -76,11 +79,35 @@ uint8_t DetectChosenLoadSlot(uint32_t req_slot, const std::array<LoadSlotSnap, k
 // or -1 when unknown as in Tag r5^2 / free-slot callers). Output dynamic buffers remain keyed by load_slot.
 void BindMatchLoadSlot(int load_slot, int fighter_hint, uint8_t character, MatchFallbackMode fallback);
 
+// Returns true when guest RAM slot `load_slot` [0..3] currently holds a different AccessorySelection
+// than what the caller wants for (is_preview, fighter_hint, character, fallback, base_tpr, base_cat).
+// Used by sub_823FE870 (bypass (char, model) early-return) and sub_823FE9D0 (reject stale slot reuse).
+bool SlotNeedsReloadFor(int load_slot, bool is_preview, int fighter_hint, uint8_t character,
+                        MatchFallbackMode fallback, uint16_t base_tpr, uint16_t base_cat);
+
+// Returns true when guest RAM slot `load_slot` [0..3] currently holds (or is loading) non-empty accessories.
+bool GuestSlotHasAccessories(int load_slot);
+
+// Records what AccessorySelection guest RAM slot `load_slot` [0..3] is now loading (called after sub_823FE870
+// starts a load, so concurrent/subsequent sub_823FE9D0 and sub_823FE870 checks see the in-flight target).
+void RecordGuestSlotPending(int load_slot, bool is_preview, int fighter_hint, uint8_t character,
+                            MatchFallbackMode fallback, uint16_t base_tpr, uint16_t base_cat,
+                            bool force_bare = false);
+
+// Records that guest RAM slot `load_slot` [0..3] is loading/loaded bare (no accessories).
+void RecordGuestSlotBare(int load_slot, uint8_t character, uint16_t base_tpr, uint16_t base_cat);
+
+// Clears the tracked guest RAM state for `load_slot` [0..3].
+void InvalidateGuestLoadedSlot(int load_slot);
+
 // Returns std::nullopt when inactive or AccessorySelection is (0, 0, 0) for zero-overhead passthrough.
 // Otherwise ensures the dynamic slot's DynamicMemorySources contain the spliced costume (hitting
 // the LRU cache when available) and returns its dedicated (tpr_file, cat_file) pair.
 std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool is_preview, uint16_t base_tpr,
                                                                 uint16_t base_cat);
+
+// Last error note from ResolveDynamicPair (empty when the last call succeeded or passed through cleanly).
+std::string LastResolveError();
 
 // Host/app wiring & diagnostics:
 void SetBaseFileResolver(BaseFileResolver resolver);

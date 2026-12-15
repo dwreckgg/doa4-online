@@ -155,6 +155,7 @@ extern "C" {
 REX_EXTERN(__imp__sub_82373E50);
 REX_EXTERN(__imp__sub_823701F0);
 REX_EXTERN(__imp__sub_823FE870);
+REX_EXTERN(__imp__sub_823FE9D0);
 REX_EXTERN(__imp__sub_823FE150);
 REX_EXTERN(__imp__sub_82404E20);
 REX_EXTERN(__imp__sub_82791B50);
@@ -2712,6 +2713,62 @@ REX_HOOK_RAW(sub_829BB5D0) {
   }
 }
 
+REX_HOOK_RAW(sub_823FE9D0) {
+  const uint32_t slot = ctx.r3.u32 & 0xFFu;
+  const uint8_t req_char = static_cast<uint8_t>(ctx.r4.u32 & 0xFFu);
+  const uint8_t req_model = static_cast<uint8_t>(ctx.r5.u32 & 0xFFu);
+  const uint32_t lr = static_cast<uint32_t>(ctx.lr);
+  const uint32_t r31_val = ctx.r31.u32;
+  const uint32_t r28_val = ctx.r28.u32;
+  __imp__sub_823FE9D0(ctx, base);
+  if (ctx.r3.u32 == 0u || slot >= doa4::costumes::kLoadSlotCount || !doa4::acc::RuntimeActive()) {
+    return;
+  }
+  const bool room_blocked = doa4_rpo_acc_blocked();
+  if (lr == 0x823E47B4u) {
+    // sub_823E4748 Pass 1: trying to reuse load slot `slot` for fight-plan fighter `fighter_idx`.
+    int fighter_idx = -1;
+    constexpr uint32_t kFightPlanRowBase = 0x830AD08Cu + 3u;
+    if (r31_val >= kFightPlanRowBase) {
+      const uint32_t delta = r31_val - kFightPlanRowBase;
+      if ((delta % 12u) == 0u && (delta / 12u) < doa4::costumes::kLoadSlotCount) {
+        fighter_idx = static_cast<int>(delta / 12u);
+      }
+    }
+    if (fighter_idx < 0) {
+      const uint32_t rem = r28_val & 0xFFu;
+      if (rem >= 1u && rem <= doa4::costumes::kLoadSlotCount) {
+        fighter_idx = static_cast<int>(doa4::costumes::kLoadSlotCount - rem);
+      }
+    }
+    uint16_t base_tpr = 0u, base_cat = 0u;
+    if (req_char < doa4::costumes::kCharCount && req_model != 0xFFu) {
+      const uint32_t ptr = Be32(base, doa4::costumes::kModelTable + 8u * req_char + 4u);
+      if (ptr != 0u) {
+        base_tpr = Be16(base, ptr + 8u * req_model);
+        base_cat = Be16(base, ptr + 8u * req_model + 2u);
+      }
+    }
+    const bool reject = room_blocked
+        ? doa4::acc::GuestSlotHasAccessories(int(slot))
+        : (req_model != 0xFFu &&
+           doa4::acc::SlotNeedsReloadFor(int(slot), /*is_preview=*/false, fighter_idx, req_char,
+                                         doa4::acc::MatchFallbackMode::kNone, base_tpr, base_cat));
+    if (reject) {
+      REXLOG_INFO("[doa4][ACC] sub_823FE9D0 rejecting stale slot {} for fighter {} char={:#x} model={}",
+                  slot, fighter_idx, req_char, req_model);
+      ctx.r3.u64 = 0u;
+    }
+  } else if (lr == 0x823FEF3Cu) {
+    // sub_823FEF10 generic free-slot reuse (CPU / unowned): never reuse an accessorized slot.
+    if (doa4::acc::GuestSlotHasAccessories(int(slot))) {
+      REXLOG_INFO("[doa4][ACC] sub_823FE9D0 rejecting accessorized slot {} for generic loader char={:#x}",
+                  slot, req_char);
+      ctx.r3.u64 = 0u;
+    }
+  }
+}
+
 REX_HOOK_RAW(sub_823FE870) {
   const uint32_t req_slot = ctx.r3.u32 & 0xFFu;
   const uint32_t lr = static_cast<uint32_t>(ctx.lr);
@@ -2760,10 +2817,7 @@ REX_HOOK_RAW(sub_823FE870) {
     }
     return snaps;
   };
-  const auto pre_snaps =
-      (req_slot >= doa4::costumes::kLoadSlotCount)
-          ? read_slot_snaps()
-          : std::array<doa4::acc::LoadSlotSnap, doa4::costumes::kLoadSlotCount>{};
+  const auto pre_snaps = read_slot_snaps();
   if (req_slot < doa4::costumes::kLoadSlotCount) {
     g_slot_is_preview[req_slot].store(is_preview, std::memory_order_release);
   }
@@ -2812,20 +2866,55 @@ REX_HOOK_RAW(sub_823FE870) {
     }
   }
   const uint8_t req_char = static_cast<uint8_t>(ctx.r4.u32 & 0xFFu);
-  __imp__sub_823FE870(ctx, base);
-  const uint8_t chosen_slot =
-      (req_slot < doa4::costumes::kLoadSlotCount)
-          ? static_cast<uint8_t>(req_slot)
-          : doa4::acc::DetectChosenLoadSlot(req_slot, pre_snaps, read_slot_snaps());
+  const uint8_t req_model = static_cast<uint8_t>(ctx.r5.u32 & 0xFFu);
   const bool room_blocked = doa4_rpo_acc_blocked();
   if (room_blocked && doa4::acc::RuntimeActive()) {
     doa4::acc::ClearAllSelections();
   }
+  uint16_t req_base_tpr = 0u, req_base_cat = 0u;
+  if (req_char < doa4::costumes::kCharCount && req_model != 0xFFu) {
+    const uint32_t ptr = Be32(base, doa4::costumes::kModelTable + 8u * req_char + 4u);
+    if (ptr != 0u) {
+      req_base_tpr = Be16(base, ptr + 8u * req_model);
+      req_base_cat = Be16(base, ptr + 8u * req_model + 2u);
+    }
+  }
+  const uint8_t pred_slot = doa4::acc::PredictChosenLoadSlot(req_slot, pre_snaps);
+  if (pred_slot < doa4::costumes::kLoadSlotCount && doa4::acc::RuntimeActive() &&
+      req_char < doa4::costumes::kCharCount && req_model != 0xFFu) {
+    const uint32_t pred_row = doa4::costumes::kLoadSlots + pred_slot * doa4::costumes::kLoadSlotBytes;
+    const bool same_char_model = (base[pred_row + 3u] == req_char && base[pred_row + 4u] == req_model);
+    const bool need_reload = room_blocked
+        ? doa4::acc::GuestSlotHasAccessories(int(pred_slot))
+        : doa4::acc::SlotNeedsReloadFor(int(pred_slot), is_preview, fighter_hint, req_char,
+                                        fallback_mode, req_base_tpr, req_base_cat);
+    if (same_char_model && need_reload) {
+      // Bypass sub_823FE870's (row[3]==char && row[4]==model) early-return so sub_823FE150 reloads
+      // the newly spliced (or cleared) costume into this load slot.
+      DOA4_RB_ANNOUNCE(base + pred_row + 3u, 2);
+      base[pred_row + 3u] = 0xFFu;
+      base[pred_row + 4u] = 0xFFu;
+      doa4::acc::InvalidateGuestLoadedSlot(int(pred_slot));
+      REXLOG_INFO("[doa4][ACC] sub_823FE870 forcing reload on slot {} ({}) char={:#x} model={} base=({},{})",
+                  pred_slot, is_preview ? "preview" : "match", req_char, req_model, req_base_tpr, req_base_cat);
+    }
+  }
+  __imp__sub_823FE870(ctx, base);
+  const auto post_snaps = read_slot_snaps();
+  const uint8_t chosen_slot =
+      (req_slot < doa4::costumes::kLoadSlotCount)
+          ? static_cast<uint8_t>(req_slot)
+          : doa4::acc::DetectChosenLoadSlot(req_slot, pre_snaps, post_snaps);
   if (chosen_slot < doa4::costumes::kLoadSlotCount) {
     g_slot_is_preview[chosen_slot].store(is_preview, std::memory_order_release);
     if (!is_preview && !room_blocked && doa4::acc::RuntimeActive()) {
       doa4::acc::BindMatchLoadSlot(static_cast<int>(chosen_slot), fighter_hint, req_char,
                                    fallback_mode);
+    }
+    if (doa4::acc::RuntimeActive() && post_snaps[chosen_slot].status == 0u &&
+        req_char < doa4::costumes::kCharCount && req_model != 0xFFu) {
+      doa4::acc::RecordGuestSlotPending(int(chosen_slot), is_preview, fighter_hint, req_char,
+                                        fallback_mode, req_base_tpr, req_base_cat, room_blocked);
     }
   }
 }
@@ -2884,6 +2973,10 @@ REX_HOOK_RAW(sub_823FE150) {
     if (room_blocked) {
       if (doa4::acc::RuntimeActive()) {
         doa4::acc::ClearAllSelections();
+        const uint32_t rec_addr = record_addr_for(ch, mdl);
+        const uint16_t base_tpr = rec_addr ? Be16(base, rec_addr) : 0u;
+        const uint16_t base_cat = rec_addr ? Be16(base, rec_addr + 2u) : 0u;
+        doa4::acc::RecordGuestSlotBare(int(slot), ch, base_tpr, base_cat);
       }
       if (g_slot_was_dyn[slot]) {
         PutBe32(base, row + doa4::costumes::kLoadSlotPrevious, 0u);
@@ -2897,6 +2990,19 @@ REX_HOOK_RAW(sub_823FE150) {
         const uint16_t base_tpr = Be16(base, rec_addr);
         const uint16_t base_cat = Be16(base, rec_addr + 2u);
         g_slot_active_dyn[slot] = doa4::acc::ResolveDynamicPair(int(slot), is_preview, base_tpr, base_cat);
+        if (g_slot_active_dyn[slot].has_value()) {
+          REXLOG_INFO("[doa4][ACC] slot {} ({}) char={:#x} model={} base=({},{}) -> dyn=({},{})",
+                      slot, is_preview ? "preview" : "match", ch, mdl, base_tpr, base_cat,
+                      g_slot_active_dyn[slot]->first, g_slot_active_dyn[slot]->second);
+        } else {
+          const std::string err = doa4::acc::LastResolveError();
+          if (!err.empty()) {
+            REXLOG_WARN("[doa4][ACC] slot {} ({}) char={:#x} model={} base=({},{}) resolve failed: {}",
+                        slot, is_preview ? "preview" : "match", ch, mdl, base_tpr, base_cat, err);
+          }
+        }
+      } else {
+        doa4::acc::RecordGuestSlotBare(int(slot), ch, 0u, 0u);
       }
       const uint64_t new_gen = doa4::acc::SlotGeneration(int(slot), is_preview);
       const bool is_dyn = g_slot_active_dyn[slot].has_value();

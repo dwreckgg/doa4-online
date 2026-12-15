@@ -85,14 +85,24 @@ struct MatchLoadBinding {
   MatchFallbackMode fallback = MatchFallbackMode::kNone;
 };
 
+struct GuestLoadedSlot {
+  bool valid = false;
+  uint8_t character = 0xFFu;
+  uint16_t base_tpr = 0;
+  uint16_t base_cat = 0;
+  AccessorySelection sel{};
+};
+
 struct RuntimeState {
   std::mutex mu;
   bool active = false;
   std::string checksum;
+  std::string last_resolve_error;
   std::unordered_map<ChunkKey, std::shared_ptr<const AccChunkData>, ChunkKeyHash> chunks;
   std::array<SlotState, kDynamicSlotCount> slots{};
   std::array<OutputSlotState, kDynamicSlotCount> out_slots{};
   std::array<MatchLoadBinding, kMatchSlotCount> match_bindings{};
+  std::array<GuestLoadedSlot, kMatchSlotCount> guest_loaded{};
   std::list<CacheEntry> lru_list;
   std::unordered_map<CacheKey, std::list<CacheEntry>::iterator, CacheKeyHash> lru_map;
   std::array<std::shared_ptr<afs::DynamicMemorySource>, kDynamicSlotCount * 2> dyn_sources{};
@@ -216,6 +226,36 @@ const SlotState* SelectSlotLocked(const RuntimeState& s, int slot, bool is_previ
   return nullptr;
 }
 
+AccessorySelection WantedSelectionLocked(const RuntimeState& s, int load_slot, bool is_preview, int fighter_hint,
+                                         uint8_t character, MatchFallbackMode fallback, uint16_t base_tpr,
+                                         uint16_t base_cat) {
+  if (!s.active || load_slot < 0 || load_slot >= static_cast<int>(kMatchSlotCount)) return {};
+  auto suit_matches = [&](const SlotState& cand) -> bool {
+    if (!cand.has_selection) return false;
+    if (cand.character != character) return false;
+    return cand.base_tpr == 0u || (cand.base_tpr == base_tpr && cand.base_cat == base_cat);
+  };
+  if (is_preview) {
+    const SlotState& st = s.slots[static_cast<size_t>(load_slot)];
+    return suit_matches(st) ? st.sel : AccessorySelection{};
+  }
+  const size_t ls = static_cast<size_t>(load_slot);
+  if (fighter_hint >= 0 && fighter_hint < static_cast<int>(kMatchSlotCount)) {
+    const SlotState& st = s.slots[kPreviewSlotCount + static_cast<size_t>(fighter_hint)];
+    return suit_matches(st) ? st.sel : AccessorySelection{};
+  }
+  if (fallback == MatchFallbackMode::kTeamParity) {
+    const SlotState& exact = s.slots[kPreviewSlotCount + ls];
+    if (suit_matches(exact)) return exact.sel;
+    const SlotState& twin = s.slots[kPreviewSlotCount + (ls ^ 2u)];
+    if (suit_matches(twin)) return twin.sel;
+  } else if (fallback == MatchFallbackMode::kAnyFreeSlot) {
+    const SlotState& exact = s.slots[kPreviewSlotCount + ls];
+    if (suit_matches(exact)) return exact.sel;
+  }
+  return {};
+}
+
 }  // namespace
 
 bool InitializeRuntime(const fs::path& user_data_root, std::string* note) {
@@ -227,12 +267,14 @@ bool InitializeRuntime(const fs::path& user_data_root, std::string* note) {
     std::lock_guard<std::mutex> lock(s.mu);
     s.active = false;
     s.checksum.clear();
+    s.last_resolve_error.clear();
     s.chunks.clear();
     s.lru_map.clear();
     s.lru_list.clear();
     s.slots = {};
     s.out_slots = {};
     s.match_bindings = {};
+    s.guest_loaded = {};
     s.stats = {};
     ResetDynamicSourcesLocked(s);
   };
@@ -293,12 +335,14 @@ bool InitializeRuntime(const fs::path& user_data_root, std::string* note) {
     std::lock_guard<std::mutex> lock(s.mu);
     s.active = true;
     s.checksum = sum;
+    s.last_resolve_error.clear();
     s.chunks = std::move(loaded_chunks);
     s.lru_map.clear();
     s.lru_list.clear();
     s.slots = {};
     s.out_slots = {};
     s.match_bindings = {};
+    s.guest_loaded = {};
     s.stats = {};
     ResetDynamicSourcesLocked(s);
   }
@@ -332,6 +376,20 @@ void SetMatchSelection(int fighter_slot, uint8_t character, uint16_t base_tpr, u
                    base_cat, sel);
 }
 
+uint8_t PredictChosenLoadSlot(uint32_t req_slot,
+                              const std::array<LoadSlotSnap, kMatchSlotCount>& pre) {
+  if (req_slot < kMatchSlotCount) {
+    return static_cast<uint8_t>(req_slot);
+  }
+  for (uint8_t s = 0; s < static_cast<uint8_t>(kMatchSlotCount); ++s) {
+    if ((pre[s].status == 0xFFu && pre[s].character == 0xFFu && pre[s].model == 0xFFu) ||
+        pre[s].used == 0u) {
+      return s;
+    }
+  }
+  return 0u;
+}
+
 uint8_t DetectChosenLoadSlot(uint32_t req_slot,
                              const std::array<LoadSlotSnap, kMatchSlotCount>& pre,
                              const std::array<LoadSlotSnap, kMatchSlotCount>& post) {
@@ -345,14 +403,7 @@ uint8_t DetectChosenLoadSlot(uint32_t req_slot,
          pre[s].model != post[s].model || (pre[s].used == 0u && post[s].used != 0u));
     if (started) return s;
   }
-  // Exact loc_823FE8A4 selection rule on pre-call kLoadSlots if post matched pre.
-  for (uint8_t s = 0; s < static_cast<uint8_t>(kMatchSlotCount); ++s) {
-    if ((pre[s].status == 0xFFu && pre[s].character == 0xFFu && pre[s].model == 0xFFu) ||
-        pre[s].used == 0u) {
-      return s;
-    }
-  }
-  return 0u;
+  return PredictChosenLoadSlot(req_slot, pre);
 }
 
 void BindMatchLoadSlot(int load_slot, int fighter_hint, uint8_t character,
@@ -369,6 +420,62 @@ void BindMatchLoadSlot(int load_slot, int fighter_hint, uint8_t character,
   b.fallback = fallback;
 }
 
+bool SlotNeedsReloadFor(int load_slot, bool is_preview, int fighter_hint, uint8_t character,
+                        MatchFallbackMode fallback, uint16_t base_tpr, uint16_t base_cat) {
+  if (load_slot < 0 || load_slot >= static_cast<int>(kMatchSlotCount)) return false;
+  RuntimeState& s = State();
+  std::lock_guard<std::mutex> lock(s.mu);
+  const AccessorySelection wanted =
+      WantedSelectionLocked(s, load_slot, is_preview, fighter_hint, character, fallback, base_tpr, base_cat);
+  const GuestLoadedSlot& cur = s.guest_loaded[static_cast<size_t>(load_slot)];
+  if (!cur.valid) {
+    return !wanted.Empty();
+  }
+  if (cur.sel != wanted) return true;
+  if (base_tpr != 0u && base_cat != 0u &&
+      (cur.character != character || cur.base_tpr != base_tpr || cur.base_cat != base_cat)) {
+    return !cur.sel.Empty() || !wanted.Empty();
+  }
+  return false;
+}
+
+bool GuestSlotHasAccessories(int load_slot) {
+  if (load_slot < 0 || load_slot >= static_cast<int>(kMatchSlotCount)) return false;
+  RuntimeState& s = State();
+  std::lock_guard<std::mutex> lock(s.mu);
+  const GuestLoadedSlot& cur = s.guest_loaded[static_cast<size_t>(load_slot)];
+  return cur.valid && !cur.sel.Empty();
+}
+
+void RecordGuestSlotPending(int load_slot, bool is_preview, int fighter_hint, uint8_t character,
+                            MatchFallbackMode fallback, uint16_t base_tpr, uint16_t base_cat,
+                            bool force_bare) {
+  if (load_slot < 0 || load_slot >= static_cast<int>(kMatchSlotCount)) return;
+  RuntimeState& s = State();
+  std::lock_guard<std::mutex> lock(s.mu);
+  const AccessorySelection sel =
+      force_bare ? AccessorySelection{}
+                 : WantedSelectionLocked(s, load_slot, is_preview, fighter_hint, character, fallback,
+                                         base_tpr, base_cat);
+  s.guest_loaded[static_cast<size_t>(load_slot)] =
+      GuestLoadedSlot{true, character, base_tpr, base_cat, sel};
+}
+
+void RecordGuestSlotBare(int load_slot, uint8_t character, uint16_t base_tpr, uint16_t base_cat) {
+  if (load_slot < 0 || load_slot >= static_cast<int>(kMatchSlotCount)) return;
+  RuntimeState& s = State();
+  std::lock_guard<std::mutex> lock(s.mu);
+  s.guest_loaded[static_cast<size_t>(load_slot)] =
+      GuestLoadedSlot{true, character, base_tpr, base_cat, AccessorySelection{}};
+}
+
+void InvalidateGuestLoadedSlot(int load_slot) {
+  if (load_slot < 0 || load_slot >= static_cast<int>(kMatchSlotCount)) return;
+  RuntimeState& s = State();
+  std::lock_guard<std::mutex> lock(s.mu);
+  s.guest_loaded[static_cast<size_t>(load_slot)] = GuestLoadedSlot{};
+}
+
 std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool is_preview,
                                                                 uint16_t base_tpr,
                                                                 uint16_t base_cat) {
@@ -377,31 +484,43 @@ std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool i
 
   RuntimeState& s = State();
   std::unique_lock<std::mutex> lock(s.mu);
+  s.last_resolve_error.clear();
   if (!s.active) return std::nullopt;
   EnsureDynamicSourcesLocked(s);
 
   const size_t out_idx = (is_preview ? 0u : kPreviewSlotCount) + static_cast<size_t>(slot);
-  auto passthrough = [&](bool count_stat) -> std::optional<std::pair<uint16_t, uint16_t>> {
+  auto record_loaded = [&](uint8_t ch, AccessorySelection sel) {
+    s.guest_loaded[static_cast<size_t>(slot)] = GuestLoadedSlot{true, ch, base_tpr, base_cat, sel};
+  };
+  auto fail_bare = [&](uint8_t ch, std::string msg) -> std::optional<std::pair<uint16_t, uint16_t>> {
+    s.last_resolve_error = std::move(msg);
+    record_loaded(ch, {});
+    return std::nullopt;
+  };
+  auto passthrough = [&](bool count_stat, uint8_t ch) -> std::optional<std::pair<uint16_t, uint16_t>> {
     OutputSlotState& out_slot = s.out_slots[out_idx];
     if (count_stat) ++s.stats.passthrough_calls;
     if (out_slot.last_active_was_dynamic) {
       out_slot.last_active_was_dynamic = false;
       ++out_slot.generation;
     }
+    record_loaded(ch, {});
     return std::nullopt;
   };
 
   const SlotState* selected = SelectSlotLocked(s, slot, is_preview, base_tpr, base_cat);
   if (!selected) {
-    return passthrough(false);
+    const uint8_t ch = is_preview ? s.slots[static_cast<size_t>(slot)].character
+                                  : s.match_bindings[static_cast<size_t>(slot)].character;
+    return passthrough(false, ch);
   }
   if (selected->sel.Empty()) {
-    return passthrough(true);
+    return passthrough(true, selected->character);
   }
 
   const SlotState st = *selected;
   const sc::GirlRecipe* girl = FindGirlByChar(st.character);
-  if (!girl) return std::nullopt;
+  if (!girl) return fail_bare(st.character, "character not in Girls()");
 
   const CacheKey key{st.character, base_tpr, base_cat, st.sel.head, st.sel.eyes, st.sel.feet};
   const auto dyn_pair = std::pair<uint16_t, uint16_t>{
@@ -419,6 +538,7 @@ std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool i
       dst.last_swapped_key = key;
       ++dst.generation;
     }
+    record_loaded(st.character, st.sel);
   };
 
   if (const auto hit = s.lru_map.find(key); hit != s.lru_map.end()) {
@@ -436,15 +556,15 @@ std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool i
   for (size_t k = 0; k < 3; ++k) {
     if (ids[k] == 0) continue;
     const AccessoryRecipe* rec = FindAccessory(cats[k], ids[k]);
-    if (!rec) return std::nullopt;
+    if (!rec) return fail_bare(st.character, "accessory recipe not found");
     const auto it = s.chunks.find(ChunkKey{static_cast<uint8_t>(cats[k]), ids[k]});
-    if (it == s.chunks.end()) return std::nullopt;
+    if (it == s.chunks.end()) return fail_bare(st.character, "accessory chunk not loaded");
     chunk_ptrs[k] = it->second;
     fits[k] = FitFor(st.character, cats[k], rec->design_id);
   }
 
   const BaseFileResolver resolver = s.base_resolver;
-  if (!resolver) return std::nullopt;
+  if (!resolver) return fail_bare(st.character, "base_resolver not set");
   const uint8_t target_char = st.character;
   const uint64_t budget_tpr = std::min<uint64_t>(girl->budget_tpr, kDynamicSlotMaxTpr);
   const uint64_t budget_cat = std::min<uint64_t>(girl->budget_cat, kDynamicSlotMaxCat);
@@ -453,10 +573,13 @@ std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool i
   std::vector<uint8_t> in_tpr;
   std::vector<uint8_t> in_cat;
   if (!resolver(base_tpr, base_cat, &in_tpr, &in_cat) || in_tpr.empty() || in_cat.empty()) {
-    return std::nullopt;
+    lock.lock();
+    return fail_bare(target_char, "base_resolver failed for files (" + std::to_string(base_tpr) + ", " +
+                                      std::to_string(base_cat) + ")");
   }
 
   SpliceOutput out;
+  std::string splice_err;
   try {
     const SpliceInput sin{
         target_char,
@@ -468,12 +591,20 @@ std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool i
         fits,
     };
     out = SpliceCostume(sin);
-  } catch (const sc::ConvertError&) {
-    return std::nullopt;
+  } catch (const sc::ConvertError& e) {
+    splice_err = std::string("SpliceCostume ConvertError: ") + e.what();
+  } catch (const std::exception& e) {
+    splice_err = std::string("SpliceCostume exception: ") + e.what();
+  }
+  if (!splice_err.empty()) {
+    lock.lock();
+    return fail_bare(target_char, std::move(splice_err));
   }
   if (out.tpr.empty() || out.cat.empty() || out.tpr.size() > kDynamicSlotMaxTpr ||
       out.cat.size() > kDynamicSlotMaxCat) {
-    return std::nullopt;
+    lock.lock();
+    return fail_bare(target_char, "spliced output out of range (tpr=" + std::to_string(out.tpr.size()) +
+                                      ", cat=" + std::to_string(out.cat.size()) + ")");
   }
 
   auto tpr_sp = std::make_shared<const std::vector<uint8_t>>(std::move(out.tpr));
@@ -504,14 +635,14 @@ std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool i
 
   const SlotState* live = SelectSlotLocked(s, slot, is_preview, base_tpr, base_cat);
   if (!live) {
-    return passthrough(false);
+    return passthrough(false, target_char);
   }
   if (live->sel.Empty()) {
-    return passthrough(true);
+    return passthrough(true, live->character);
   }
   const CacheKey live_key{live->character, base_tpr, base_cat, live->sel.head, live->sel.eyes, live->sel.feet};
   if (!(live_key == key)) {
-    return passthrough(false);
+    return passthrough(false, live->character);
   }
 
   const std::pair<uint16_t, uint16_t> live_pair{
@@ -520,6 +651,12 @@ std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool i
   };
   swap_and_record(final_tpr, final_cat);
   return live_pair;
+}
+
+std::string LastResolveError() {
+  RuntimeState& s = State();
+  std::lock_guard<std::mutex> lock(s.mu);
+  return s.last_resolve_error;
 }
 
 void SetBaseFileResolver(BaseFileResolver resolver) {
@@ -609,10 +746,12 @@ void ClearRuntime() {
   std::lock_guard<std::mutex> lock(s.mu);
   s.active = false;
   s.checksum.clear();
+  s.last_resolve_error.clear();
   s.chunks.clear();
   s.slots = {};
   s.out_slots = {};
   s.match_bindings = {};
+  s.guest_loaded = {};
   s.lru_map.clear();
   s.lru_list.clear();
   s.base_resolver = {};
