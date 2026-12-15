@@ -16,11 +16,11 @@ Players g_players{};
 RemoteDimsFn g_remote_dims;
 RemoteAnyFn g_remote_any;
 
+}  // namespace
+
 bool IsConfirmSite(uint32_t lr) {
   return std::find(kConfirmSites.begin(), kConfirmSites.end(), lr) != kConfirmSites.end();
 }
-
-}  // namespace
 
 std::optional<int> ConfirmButton(uint32_t pressed) {
   for (size_t i = 0; i < kButtonBit.size(); ++i) {
@@ -59,14 +59,22 @@ const Dims* DimsOf(int character, int first_model) {
   return nullptr;
 }
 
-std::optional<int> Variant0Model(const GuestBytes& guest, int character, int costume) {
+std::optional<int> ModelForVariant(const GuestBytes& guest, int character, int costume, int variant) {
   if (character < 0 || character >= int(costumes::kCharCount) || costume < 0) return std::nullopt;
   const costume_lists::Tables t = costume_lists::Read(guest, uint32_t(character));
   if (uint32_t(costume) >= t.maximum || t.list == 0 || t.variants == 0) return std::nullopt;
   uint32_t index = 0;
   for (uint32_t i = 0; i < uint32_t(costume); ++i) index += guest.Read(t.variants + i);
+  const uint32_t var_count = guest.Read(t.variants + uint32_t(costume));
+  const int clamped =
+      (variant <= 0 || var_count == 0u) ? 0 : (uint32_t(variant) >= var_count ? int(var_count) - 1 : variant);
+  index += uint32_t(clamped);
   if (index >= t.length) return std::nullopt;
   return int(guest.Read(t.list + index));
+}
+
+std::optional<int> Variant0Model(const GuestBytes& guest, int character, int costume) {
+  return ModelForVariant(guest, character, costume, 0);
 }
 
 const Dims* DimsAt(const GuestBytes& guest, int character, int costume) {

@@ -28,6 +28,8 @@
 // doa4_doa2u_preview_lookup_args below, called by the one hook in doa4_suits_hooks.cpp. The fix 2b swap lock is also
 // held around the copy in sub_82338668's wrapper.
 
+#include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -37,12 +39,15 @@
 
 #include "doa2u_bridge.h"
 #include "doa2u_runtime.h"
+#include "doa4_acc_runtime.h"
+#include "doa4_acc_select.h"
 #include "doa4_costume_filter.h"
 #include "doa4_doa2u_copies.h"
 #include "doa4_doa2u_select.h"
 #include "doa4_doa2u_swap_lock.h"
 #include "doa4_random_costume_slot.h"
 #include "generated/default/dead_or_alive_4_funcs.h"
+#include "rollback/rb_announce.h"
 
 // doa4_suits_hooks.cpp (real online): the commit's parity line and shared-select remote variant preservation; outside
 // a DOA ONLINE room both do nothing.
@@ -306,8 +311,41 @@ REX_HOOK_RAW(sub_82783700) {
 
 namespace {
 
+namespace acc = doa4::acc;
+namespace acc_sel = doa4::acc_select;
 namespace sel = doa4::doa2u_select;
 namespace cf = doa4::costume_filter;
+
+inline constexpr uint32_t kPreviewSlotBase = 0x831035D4u;
+inline constexpr uint32_t kPreviewSlotStride = 8u;
+
+struct PendingLevel3 {
+  bool active = false;
+  bool from_color_list = false;
+  uint32_t context_r3 = 0;
+  int variant = 0;
+  int character = -1;
+  int costume = -1;
+  uint16_t base_tpr = 0;
+  uint16_t base_cat = 0;
+  int preview_slot = -1;
+  acc::AccessorySelection last_preview_sel{};
+};
+
+std::array<PendingLevel3, sel::kPlayers> g_pending_l3{};
+thread_local bool tls_force_acc_preview_reload = false;
+thread_local bool tls_committing_acc_confirm = false;
+
+struct ScopedBoolFlag {
+  bool& target;
+  bool prev;
+  ScopedBoolFlag(bool& t, bool val) : target(t), prev(t) { target = val; }
+  ~ScopedBoolFlag() { target = prev; }
+};
+
+uint16_t SelectBe16(const uint8_t* base, uint32_t address) {
+  return uint16_t((uint32_t(base[address]) << 8) | uint32_t(base[address + 1]));
+}
 
 uint32_t SelectBe32(const uint8_t* base, uint32_t address) {
   return (uint32_t(base[address]) << 24) | (uint32_t(base[address + 1]) << 16) | (uint32_t(base[address + 2]) << 8) |
@@ -316,6 +354,216 @@ uint32_t SelectBe32(const uint8_t* base, uint32_t address) {
 
 doa4::GuestBytes SelectGuest(uint8_t* base) {
   return doa4::GuestBytes{[base](uint32_t address) { return base[address]; }, {}};
+}
+
+int64_t NowSteadyMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+void QuerySelectTeamAndIdx(PPCContext& ctx, uint8_t* base, uint32_t s, uint8_t* out_team, uint8_t* out_idx) {
+  const PPCContext saved = ctx;
+  ctx.r3.u64 = s;
+  sub_825261B8(ctx, base);
+  *out_team = uint8_t(ctx.r3.u32 & 1u);
+  if (out_idx != nullptr) {
+    ctx.r3.u64 = s;
+    sub_82526430(ctx, base);
+    *out_idx = uint8_t(ctx.r3.u32 & 0xFFu);
+  }
+  ctx = saved;
+}
+
+int ResolvePreviewSlot(PPCContext& ctx, uint8_t* base, uint32_t s) {
+  uint8_t team = 0;
+  QuerySelectTeamAndIdx(ctx, base, s, &team, nullptr);
+  const uint8_t slot = base[kPreviewSlotBase + uint32_t(team) * kPreviewSlotStride];
+  return slot < 4u ? int(slot) : -1;
+}
+
+int ResolveFighterSlot(PPCContext& ctx, uint8_t* base, uint32_t s) {
+  uint8_t team = 0;
+  uint8_t idx = 0;
+  QuerySelectTeamAndIdx(ctx, base, s, &team, &idx);
+  return (team < 2u && idx < 2u) ? int(uint32_t(idx) * 2u + uint32_t(team)) : -1;
+}
+
+void ClearPlayerSlotsOnReset(PPCContext& ctx, uint8_t* base, uint32_t s, bool all_team_fighters) {
+  uint8_t team = 0;
+  uint8_t idx = 0;
+  QuerySelectTeamAndIdx(ctx, base, s, &team, &idx);
+  const uint8_t preview_slot = base[kPreviewSlotBase + uint32_t(team) * kPreviewSlotStride];
+  if (preview_slot < 4u) {
+    acc::SetPreviewSelection(int(preview_slot), 0, 0, 0, {});
+  }
+  if (all_team_fighters) {
+    acc::SetMatchSelection(int(team), 0, 0, 0, {});
+    acc::SetMatchSelection(int(2u + team), 0, 0, 0, {});
+  } else if (team < 2u && idx < 2u) {
+    acc::SetMatchSelection(int(uint32_t(idx) * 2u + uint32_t(team)), 0, 0, 0, {});
+  }
+}
+
+void PlaySelectSound(PPCContext& ctx, uint8_t* base, uint32_t id) {
+  const PPCContext saved = ctx;
+  const uint32_t gain_bits = SelectBe32(base, sel::kSoundGain);
+  float gain = 0.0f;
+  std::memcpy(&gain, &gain_bits, sizeof gain);
+  ctx.r3.u64 = id;
+  ctx.f1.f64 = double(gain);
+  sub_82543010(ctx, base);
+  ctx = saved;
+}
+
+void TriggerPreviewReload(PPCContext& ctx, uint8_t* base, uint32_t s, uint32_t pose_flag, bool force_reload) {
+  const PPCContext saved = ctx;
+  ScopedBoolFlag force_guard(tls_force_acc_preview_reload, force_reload);
+  ctx.r3.u64 = s;
+  ctx.r4.u64 = pose_flag;
+  sub_82526CF0(ctx, base);
+  ctx = saved;
+}
+
+int ReadPadRepeatDir(PPCContext& ctx, uint8_t* base, uint32_t s, bool horizontal) {
+  const PPCContext saved = ctx;
+  ctx.r3.u64 = SelectBe32(base, s + sel::kPadPointerOffset);
+  if (horizontal) {
+    sub_825372E0(ctx, base);
+  } else {
+    sub_82537270(ctx, base);
+  }
+  const int step = int(ctx.r3.s8);
+  ctx = saved;
+  return step;
+}
+
+bool IsLocalDoax2Suit(int character, int costume, const sel::Dims* dims) {
+  if (character < 0 || character >= int(doa4::costumes::kCharCount) || costume < 0) return false;
+  if (cf::LiveCatalog().OwnerOf(character, uint32_t(costume)) == cf::Category::kDoax2) return true;
+  return dims != nullptr && dims->mirror_variants;
+}
+
+bool ResolveBaseTprCat(uint8_t* base, int character, int costume, int variant, uint16_t* out_tpr,
+                       uint16_t* out_cat) {
+  const std::optional<int> model = sel::ModelForVariant(SelectGuest(base), character, costume, variant);
+  if (!model || *model < 0) return false;
+  const uint32_t records = SelectBe32(base, doa4::costumes::kModelTable + 8u * uint32_t(character) + 4u);
+  if (records == 0u) return false;
+  const uint32_t rec_ea = records + 8u * uint32_t(*model);
+  const uint16_t tpr = SelectBe16(base, rec_ea);
+  const uint16_t cat = SelectBe16(base, rec_ea + 2u);
+  if (tpr == 0u || cat == 0u) return false;
+  *out_tpr = tpr;
+  *out_cat = cat;
+  return true;
+}
+
+bool TryEnterLevel3(PPCContext& ctx, uint8_t* base, uint32_t s, int player, uint32_t context_r3, int character,
+                    int costume, int variant, const sel::Dims* dims, bool from_color_list) {
+  if (player < 0 || player >= sel::kPlayers) return false;
+  if (!acc_sel::ShouldOpenAccessories(IsLocalDoax2Suit(character, costume, dims), acc::RuntimeActive())) {
+    return false;
+  }
+  uint16_t base_tpr = 0;
+  uint16_t base_cat = 0;
+  if (!ResolveBaseTprCat(base, character, costume, variant, &base_tpr, &base_cat)) return false;
+
+  const int preview_slot = ResolvePreviewSlot(ctx, base, s);
+  PendingLevel3& pending = g_pending_l3[size_t(player)];
+  pending = PendingLevel3{};
+  pending.active = true;
+  pending.from_color_list = from_color_list;
+  pending.context_r3 = context_r3;
+  pending.variant = variant;
+  pending.character = character;
+  pending.costume = costume;
+  pending.base_tpr = base_tpr;
+  pending.base_cat = base_cat;
+  pending.preview_slot = preview_slot;
+  pending.last_preview_sel = {};
+
+  if (preview_slot >= 0) {
+    acc::SetPreviewSelection(preview_slot, uint8_t(character), base_tpr, base_cat, {});
+  }
+  acc_sel::OpenLevel3(acc_sel::LivePlayers()[size_t(player)], from_color_list);
+  return true;
+}
+
+void ApplyPreviewSelection(PendingLevel3& pending, PPCContext& ctx, uint8_t* base, uint32_t s,
+                           const acc::AccessorySelection& next_sel) {
+  if (pending.preview_slot < 0 || next_sel == pending.last_preview_sel) return;
+  acc::SetPreviewSelection(pending.preview_slot, uint8_t(pending.character), pending.base_tpr, pending.base_cat,
+                           next_sel);
+  TriggerPreviewReload(ctx, base, s, 0u, /*force_reload=*/true);
+  pending.last_preview_sel = next_sel;
+}
+
+void StepOpenLevel3(PPCContext& ctx, uint8_t* base, uint32_t s, int player) {
+  if (player < 0 || player >= sel::kPlayers) return;
+  if (!acc::RuntimeActive()) {
+    acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
+    g_pending_l3[size_t(player)] = {};
+    return;
+  }
+
+  const int vert = ReadPadRepeatDir(ctx, base, s, /*horizontal=*/false);
+  const int horiz = ReadPadRepeatDir(ctx, base, s, /*horizontal=*/true);
+  const uint32_t pad = base[SelectBe32(base, s + sel::kPadPointerOffset)];
+  const uint32_t pressed = SelectBe32(base, sel::kPadRecords + sel::kPadStride * pad + sel::kPressedOffset);
+  const int64_t now_ms = NowSteadyMs();
+
+  acc_sel::AccPlayerState& acc_st = acc_sel::LivePlayers()[size_t(player)];
+  PendingLevel3& pending = g_pending_l3[size_t(player)];
+  const acc_sel::StepResult sr = acc_sel::StepLevel3(acc_st, vert, horiz, pressed, now_ms);
+
+  if (sr.play_move) PlaySelectSound(ctx, base, sel::kMoveSound);
+  if (sr.play_confirm) PlaySelectSound(ctx, base, sel::kConfirmSound);
+  if (sr.play_close) PlaySelectSound(ctx, base, sel::kCloseSound);
+
+  if (sr.action == acc_sel::Action::kBackToColor || sr.action == acc_sel::Action::kBackToCostume) {
+    ApplyPreviewSelection(pending, ctx, base, s, {});
+    pending = {};
+    return;
+  }
+
+  if (sr.action == acc_sel::Action::kConfirm) {
+    const uint32_t commit_ctx_r3 = pending.context_r3;
+    const int commit_variant = pending.variant;
+    const bool need_preview_reload = (sr.selection != pending.last_preview_sel);
+    if (pending.preview_slot >= 0) {
+      acc::SetPreviewSelection(pending.preview_slot, uint8_t(pending.character), pending.base_tpr, pending.base_cat,
+                               sr.selection);
+    }
+    const int fighter_slot = ResolveFighterSlot(ctx, base, s);
+    if (fighter_slot >= 0) {
+      acc::SetMatchSelection(fighter_slot, uint8_t(pending.character), pending.base_tpr, pending.base_cat,
+                             sr.selection);
+    }
+    pending = {};
+
+    const uint64_t saved_lr = ctx.lr;
+    ctx.r3.u64 = commit_ctx_r3;
+    ctx.r4.u64 = s;
+    ctx.r5.u64 = uint64_t(int64_t(commit_variant));
+    {
+      ScopedBoolFlag commit_guard(tls_committing_acc_confirm, true);
+      ScopedBoolFlag reload_guard(tls_force_acc_preview_reload, need_preview_reload);
+      sub_82525848(ctx, base);
+    }
+    ctx.lr = saved_lr;
+    return;
+  }
+
+  if (sr.trigger_preview_now) {
+    ApplyPreviewSelection(pending, ctx, base, s, sr.selection);
+    return;
+  }
+
+  acc::AccessorySelection debounced{};
+  if (acc_sel::PollPreviewDue(acc_st, now_ms, &debounced)) {
+    ApplyPreviewSelection(pending, ctx, base, s, debounced);
+  }
 }
 
 // The costume under select struct `s`'s cursor and its Dims (nullopt for a character outside 0..24: 254/255 = random).
@@ -336,6 +584,22 @@ Cursor CursorOf(uint8_t* base, uint32_t s, int player) {
 
 }  // namespace
 
+// sub_8252BC40(r3 = pose_flag, r4 = panel, r5 = character, r6 = model): preview loader skip guard.
+// Clears settled preview[5] == 2 when an accessory change requests a reload on the same (char, model).
+REX_HOOK_RAW(sub_8252BC40) {
+  if (tls_force_acc_preview_reload) {
+    const uint32_t panel = ctx.r4.u32;
+    if (panel < 2u) {
+      const uint32_t preview_ea = kPreviewSlotBase + panel * kPreviewSlotStride;
+      if (base[preview_ea + 6u] == 0u && base[preview_ea + 5u] == 2u) {
+        DOA4_RB_ANNOUNCE(base + preview_ea + 5u, 1);
+        base[preview_ea + 5u] = 0u;
+      }
+    }
+  }
+  __imp__sub_8252BC40(ctx, base);
+}
+
 // sub_82525200(r4 = context, r5 = select struct): the costume grid's input, state 2 of each of the four structs. While that
 // player's second list is open the generated body is not called (OnOpenList drives the list); a confirm on an outfit with
 // R > 1 (and no direction step in that frame, the original's order) opens the list, plays the confirm sound and redraws
@@ -343,14 +607,21 @@ Cursor CursorOf(uint8_t* base, uint32_t s, int player) {
 REX_HOOK_RAW(sub_82525200) {
   const bool doa2u_active = sel::AnyOutfitsOrRemote();
   const bool filter_active = cf::AnyFilteredCharacters();
-  if (!doa2u_active && !filter_active) return __imp__sub_82525200(ctx, base);
+  const bool acc_active = acc::RuntimeActive();
+  if (!doa2u_active && !filter_active && !acc_active) return __imp__sub_82525200(ctx, base);
   const uint32_t s = ctx.r5.u32;
   const int player = sel::PlayerIndex(s);
   const uint64_t r3 = ctx.r3.u64, r4 = ctx.r4.u64, r5 = ctx.r5.u64;
 
+  // Level 3 DOAX2 accessory picker owns all pad input for that player while open.
+  if (player >= 0 && acc_sel::LivePlayers()[size_t(player)].open) {
+    StepOpenLevel3(ctx, base, s, player);
+    return;
+  }
+
   // Costume Set Filter (Left/Right set switching + Up/Down filtered navigation) when the DOA2U 2nd list is closed.
   if (filter_active && player >= 0 && !sel::LivePlayers()[size_t(player)].open &&
-      doa4_costume_filter_slot_allowed(base, player)) {
+      !acc_sel::LivePlayers()[size_t(player)].open && doa4_costume_filter_slot_allowed(base, player)) {
     const uint32_t character = base[s + sel::kCharacterOffset];
     if (character < doa4::costumes::kCharCount) {
       cf::SyncCharacter(cf::LivePlayers(), player, int(character));
@@ -569,6 +840,11 @@ REX_HOOK_RAW(sub_82525200) {
         ctx.lr = saved_lr;
       },
       [&](int variant) {  // sub_82525848(context at entry, struct, variant); lr left as the hook's entry lr (no site)
+        if (character < doa4::costumes::kCharCount && doa4_costume_filter_slot_allowed(base, frame.player) &&
+            TryEnterLevel3(ctx, base, s, frame.player, uint32_t(r4), int(character), opened_costume, variant,
+                           opened_dims ? &*opened_dims : nullptr, /*from_color_list=*/true)) {
+          return;
+        }
         ctx.r3.u64 = r4;
         ctx.r4.u64 = s;
         ctx.r5.u64 = uint64_t(int64_t(variant));
@@ -582,12 +858,19 @@ REX_HOOK_RAW(sub_82525200) {
 // A second, partial reset only: sub_82521478 skips this loop on offline re-entries of other kinds (r15 = 0,
 // .19:~27040-27060). The guarantee is sub_82524D78's reset below (state 1 is the only way into state 2).
 REX_HOOK_RAW(sub_825249A0) {
-  if (!sel::AnyOutfitsOrRemote() && !cf::AnyFilteredCharacters()) return __imp__sub_825249A0(ctx, base);
-  const int player = sel::PlayerIndex(ctx.r4.u32);
+  const bool acc_active = acc::RuntimeActive();
+  if (!sel::AnyOutfitsOrRemote() && !cf::AnyFilteredCharacters() && !acc_active) return __imp__sub_825249A0(ctx, base);
+  const uint32_t s = ctx.r4.u32;
+  const int player = sel::PlayerIndex(s);
   sel::ResetPlayer(sel::LivePlayers(), player);
   cf::ResetPlayer(cf::LivePlayers(), player);
   cf::HideOverlayBadge(player);
+  acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
+  if (player >= 0 && player < sel::kPlayers) g_pending_l3[size_t(player)] = {};
   __imp__sub_825249A0(ctx, base);
+  if (acc_active && player >= 0) {
+    ClearPlayerSlotsOnReset(ctx, base, s, /*all_team_fighters=*/true);
+  }
 }
 
 // sub_82524D78(r4 = context, r5 = select struct): state 1, character select (Task 8, ruling Q8.3): B, un-ready and the
@@ -595,11 +878,18 @@ REX_HOOK_RAW(sub_825249A0) {
 // Keep cf::LivePlayers() across state 1 so pressing B -> A on the same character restores the last costume set & cursor;
 // sub_825249A0 resets on fresh select screen entry and SyncCharacter resets when picking a different character.
 REX_HOOK_RAW(sub_82524D78) {
-  if (!sel::AnyOutfitsOrRemote() && !cf::AnyFilteredCharacters()) return __imp__sub_82524D78(ctx, base);
-  const int player = sel::PlayerIndex(ctx.r5.u32);
+  const bool acc_active = acc::RuntimeActive();
+  if (!sel::AnyOutfitsOrRemote() && !cf::AnyFilteredCharacters() && !acc_active) return __imp__sub_82524D78(ctx, base);
+  const uint32_t s = ctx.r5.u32;
+  const int player = sel::PlayerIndex(s);
   sel::ResetPlayer(sel::LivePlayers(), player);
   cf::HideOverlayBadge(player);
+  acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
+  if (player >= 0 && player < sel::kPlayers) g_pending_l3[size_t(player)] = {};
   __imp__sub_82524D78(ctx, base);
+  if (acc_active && player >= 0) {
+    ClearPlayerSlotsOnReset(ctx, base, s, /*all_team_fighters=*/false);
+  }
 }
 
 // sub_82525848(r3 = context, r4 = select struct, r5 = variant): the commit. Clears that player's open list on every
@@ -612,6 +902,27 @@ REX_HOOK_RAW(sub_82525848) {
   const int player = sel::PlayerIndex(s);
   const uint32_t lr = uint32_t(ctx.lr);
   const int orig_r5 = int(ctx.r5.s32);
+  const uint32_t context_r3 = ctx.r3.u32;
+  const bool acc_active = acc::RuntimeActive();
+  if (!tls_committing_acc_confirm && acc_active && player >= 0 && sel::IsConfirmSite(lr) &&
+      !sel::LivePlayers()[size_t(player)].open && !acc_sel::LivePlayers()[size_t(player)].open &&
+      doa4_costume_filter_slot_allowed(base, player)) {
+    const uint32_t c = base[s + sel::kCharacterOffset];
+    if (c < doa4::costumes::kCharCount) {
+      const int costume = base[s + sel::kCursorCostumeOffset + c];
+      if (!doa4_random_costume_is_cursor(base, s, int(c), costume)) {
+        const std::optional<sel::Dims> dims = sel::DimsForPlayer(SelectGuest(base), player, int(c), costume);
+        const int effective_variant = sel::ConfirmVariant(lr, orig_r5, dims ? &*dims : nullptr).value_or(orig_r5);
+        if (TryEnterLevel3(ctx, base, s, player, context_r3, int(c), costume, effective_variant,
+                           dims ? &*dims : nullptr, /*from_color_list=*/false)) {
+          return;
+        }
+      }
+    }
+  }
+  if (!tls_committing_acc_confirm && acc_active && player >= 0) {
+    ClearPlayerSlotsOnReset(ctx, base, s, /*all_team_fighters=*/false);
+  }
   doa4_rpo_commit_line(base, player);
   if (player >= 0) cf::HideOverlayBadge(player);
   int character = -1, costume = -1;

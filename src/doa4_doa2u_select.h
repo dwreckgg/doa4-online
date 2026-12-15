@@ -54,6 +54,7 @@ inline constexpr uint32_t kConfirmSound = 60;            // sub_82543010(r3 = 60
 inline constexpr uint32_t kSoundGain = 0x8204FE70;
 // Task 8: the second list's buttons and sounds. B / Back: the original's own test `andi. r10,r11,544` (.19:36169).
 inline constexpr uint32_t kBack = 0x220;
+inline constexpr uint32_t kB = 0x20, kBackBit = 0x200, kLB = 0x4000, kRB = 0x8000;  // verified from kPadRecords
 inline constexpr uint32_t kMoveSound = 9;   // the cursor branch's sound (.19:35771-35801)
 inline constexpr uint32_t kCloseSound = 5;  // B / Back's sound (.19:36161-36196)
 
@@ -84,6 +85,8 @@ const Dims* DimsOf(int character, int first_model);
 // list[c][sum(var[c][0..costume))]); nullopt for a character of 25 or more, a costume at or past her maximum, or an index
 // past her list.
 std::optional<int> Variant0Model(const GuestBytes& guest, int character, int costume);
+// The model of costume `costume`'s `variant` (clamped to [0, var_count - 1], matching sub_82526B78).
+std::optional<int> ModelForVariant(const GuestBytes& guest, int character, int costume, int variant);
 // DimsOf(character, Variant0Model(...)), or null.
 const Dims* DimsAt(const GuestBytes& guest, int character, int costume);
 
@@ -131,6 +134,7 @@ int PlayerIndex(uint32_t select_struct);
 // sub_82525848's r5 for a confirm at return address `lr` with the game's r5 (ruling Q7.4, finding 3): when lr is one of
 // kConfirmSites and dims is non-null with rows == 1, Fold(0, Underwear(kButtonBit[r5 <= 3 ? r5 : 2], U), U) (r5 4-9
 // occur only at Lei's sites and are Y); nullopt (pass through) otherwise.
+bool IsConfirmSite(uint32_t lr);
 std::optional<int> ConfirmVariant(uint32_t lr, int r5, const Dims* dims);
 // The whole sub_82525848 hook decision: clears `open` of `player` (when 0..3) on every call, whatever the return address
 // (finding 9), then ConfirmVariant. It also records the commit for the box (looks ruling LK9): with dims non-null,
