@@ -132,14 +132,10 @@ FitTransform FitFor(uint8_t character, Category cat, uint8_t design_id) {
       if (cat == Category::kHead) {
         const AccessoryRecipe* rec = FindByDesignColor(cat, design_id, 1);
         if (rec && rec->knockoff_eligible) {
-          // Crowns & tiara (designs 29..31) rest on top of the hair rather than wrapping the skull.
-          if (design_id >= 29 && design_id <= 31) {
-            return {base.tx, base.ty + 0.015f, base.tz + 0.005f, 1.05f};
-          }
-          // Full hats, caps, visors, sun hats, and cowboy hats: DOAX2 scales them down for tucked
-          // hat-hair meshes, whereas DOA4 keeps full hairstyles/bangs; widen & lift to clear hair
-          // and match retail DOA4 hat brim heights (e.g. tin00 cowboy hat brim +0.1507 m).
-          return {base.tx, base.ty + 0.014f, base.tz + 0.008f, 1.16f};
+          // Keep native 1.00x scale (matching retail DOA4 tin00 cowboy hat crown width 0.082 m vs
+          // DOAX2 hats 0.083-0.085 m) with a gentle +1.2 cm Y / +0.4 cm Z lift so full hats,
+          // visors, caps, and crowns sit snugly over DOA4 hair without floating or oversizing.
+          return {base.tx, base.ty + 0.012f, base.tz + 0.004f, 1.0f};
         }
         return base;
       }
