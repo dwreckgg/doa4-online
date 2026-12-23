@@ -262,8 +262,8 @@ func TestReporterWhoLeavesFirstIsNotPenalised(t *testing.T) {
 	wantPenalty(t, "the silent one", one(t, "25 s", d.tick(time.Second)), duelB, duelA)
 }
 
-// A claim made only after leaving the room is no excuse, and neither is a
-// claimed win (the rule TestDisconnectAndRoomDeleteEdgeCases pins).
+// A claim made only after leaving the room is no excuse. A result reported
+// before is one while no opponent claims that he left.
 func TestLeaverCannotExcuseHimselfAfterwards(t *testing.T) {
 	d := newDuel(t)
 	d.tbl.OnMemberLeft(d.sid, duelA)
@@ -275,7 +275,7 @@ func TestLeaverCannotExcuseHimselfAfterwards(t *testing.T) {
 	d = newDuel(t)
 	d.report(duelA, 1, wire.MatchOutcomeTeamAWin)
 	d.tbl.OnMemberLeft(d.sid, duelA)
-	wantPenalty(t, "claimed a win and left", one(t, "15 s", d.tick(15*time.Second)), duelA, duelB)
+	wantUntouched(t, "reported a win and left", one(t, "15 s", d.tick(15*time.Second)), duelA, duelB)
 }
 
 // A returned player whose reports can never agree ends the match as a no-op on

@@ -267,6 +267,45 @@ func TestMatchHostRecreatesRoomInGrace(t *testing.T) {
 	}
 }
 
+// leave takes c out of the room by his own request.
+func (f *fight) leave(c *sclient) {
+	f.se.t.Helper()
+	typ, body := uint8(wire.TypeRoomLeave), wire.RoomLeave{Sid: sidA}.Marshal()
+	if c.w.Number == f.a.w.Number {
+		typ, body = wire.TypeRoomDelete, wire.RoomDelete{Sid: sidA}.Marshal()
+	}
+	req := c.send(typ, body)
+	if st := ack(f.se.t, nextType(c, wire.TypeAck), req); st != StatusOk {
+		f.se.t.Fatalf("leaving the room: status %d", st)
+	}
+}
+
+// The joiner's result is lost with a short drop at the end of the fight. Both
+// stay a while, then one of them leaves the lobby as everybody does.
+func TestMatchLeaveAfterALostResultIsFree(t *testing.T) {
+	for _, hostLeaves := range []bool{true, false} {
+		f := newFight(t, nil)
+		f.pass(30)
+		f.result(f.a, 1, wire.MatchOutcomeTeamAWin)
+		f.drop(f.b)
+		f.pass(2)
+		b2 := f.se.signIn("HAYATE", 0x21, signOpt{player: f.b.player})
+		f.pass(40)
+		if hostLeaves {
+			f.leave(f.a)
+		} else {
+			f.leave(b2)
+		}
+		f.pass(30)
+		f.wantForfeits("left the lobby 40 s after the match", 0)
+		for _, c := range []*sclient{f.a, f.b} {
+			if gp, _ := f.gp(c); gp != 10_000 {
+				t.Fatalf("host leaves %v: %s holds %d GP, want 10000", hostLeaves, c.srvEnd.name, gp)
+			}
+		}
+	}
+}
+
 // B2 over the wire: the joiner's result is lost with his connection, the two
 // play again, and the rematch counts; the first match ends without touching
 // what they hold.

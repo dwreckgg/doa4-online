@@ -246,49 +246,62 @@ type departure struct {
 	left bool      // he left the room himself; false: his connection or his seat was lost
 }
 
-// mayPay reports whether x is gone and can be charged for it once his grace is
-// over. Someone who reported that the other one left, and only then left the
-// room, is never charged: his fight had ended.
-func (m *activeMatch) mayPay(x uint64) bool {
-	_, gone := m.departed[x]
-	return gone && !m.excused[x]
-}
-
-func (m *activeMatch) anyMayPay() bool {
-	for x := range m.departed {
-		if m.mayPay(x) {
+// pays reports whether x is gone and is charged for it, by what is known now.
+// An opponent who reports that the other one left settles it. Without that,
+// anybody's result says that the fight had ended before x went, and he owes
+// nothing. Someone who himself reported that the other one left, and only then
+// left the room, is never charged.
+func (m *activeMatch) pays(x uint64) bool {
+	if _, gone := m.departed[x]; !gone || m.excused[x] {
+		return false
+	}
+	for _, y := range m.opponents(x) {
+		if m.reports[y] == wire.MatchOutcomeForfeitByOther {
 			return true
 		}
 	}
-	return false
+	for _, o := range m.reports {
+		if o != wire.MatchOutcomeForfeitByOther {
+			return false
+		}
+	}
+	return true
 }
 
-// leavers are the participants who left the room themselves and can be charged.
+func (m *activeMatch) opponents(x uint64) []uint64 {
+	if slices.Contains(m.teamA, x) {
+		return m.teamB
+	}
+	return m.teamA
+}
+
+// leavers are the participants who left the room themselves and are charged.
 func (m *activeMatch) leavers() map[uint64]bool {
 	out := make(map[uint64]bool)
 	for x, d := range m.departed {
-		if d.left && m.mayPay(x) {
+		if d.left && m.pays(x) {
 			out[x] = true
 		}
 	}
 	return out
 }
 
-// graceOver splits the departures whose grace is over at now: payers are
-// charged, excused tells that one who cannot be charged is among them.
-func (m *activeMatch) graceOver(now time.Time) (payers map[uint64]bool, excused bool) {
+// judge looks at the departures at now. payers are charged: their grace is
+// over. pending tells that somebody's grace still runs who may have to pay
+// then, free that somebody's is over who does not.
+func (m *activeMatch) judge(now time.Time) (payers map[uint64]bool, pending, free bool) {
 	payers = make(map[uint64]bool)
 	for x, d := range m.departed {
-		if now.Before(d.at.Add(postDisconnectGrace)) {
-			continue
-		}
-		if m.mayPay(x) {
+		switch {
+		case now.Before(d.at.Add(postDisconnectGrace)):
+			pending = pending || !m.excused[x]
+		case m.pays(x):
 			payers[x] = true
-		} else {
-			excused = true
+		default:
+			free = true
 		}
 	}
-	return payers, excused
+	return payers, pending, free
 }
 
 // contradicted reports whether the reports held can never agree: both sides
@@ -732,7 +745,7 @@ func (t *Table) forfeitClaimLocked(m *activeMatch, sender uint64) (*Settlement, 
 			return &s, false
 		}
 	}
-	if !m.anyMayPay() && m.contradicted() {
+	if payers, pending, _ := m.judge(t.now()); len(payers) == 0 && !pending && m.contradicted() {
 		s := t.settleNoOpLocked(m, wire.MatchStatusConflict)
 		t.removeMatchLocked(m)
 		return &s, true
@@ -910,7 +923,7 @@ func (t *Table) Tick(now time.Time) []Settlement {
 			continue
 		}
 
-		payers, excused := m.graceOver(now)
+		payers, pending, free := m.judge(now)
 		switch {
 		case len(payers) > 0:
 			out = append(out, t.settleForfeitLocked(m, payers))
@@ -918,10 +931,10 @@ func (t *Table) Tick(now time.Time) []Settlement {
 		case m.hasTagWin && !now.Before(m.tagAt):
 			out = append(out, t.settleNormalLocked(m, m.agreedOut))
 			t.removeMatchLocked(m)
-		case !m.anyMayPay() && m.contradicted():
+		case !pending && m.contradicted():
 			out = append(out, t.settleNoOpLocked(m, wire.MatchStatusConflict))
 			t.removeMatchLocked(m)
-		case (excused || m.superseded) && !m.anyMayPay(),
+		case (free || m.superseded) && !pending,
 			m.hasRmDead && !now.Before(m.rmDeadline),
 			!now.Before(m.timeoutAt):
 			out = append(out, t.settleNoOpLocked(m, wire.MatchStatusTimeout))
