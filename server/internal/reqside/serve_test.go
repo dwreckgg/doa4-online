@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1081,6 +1082,33 @@ func TestRoomListCutToOneFrame(t *testing.T) {
 	}
 	if rl := se.srv.roomList(1, small); len(rl.Rooms) != 25 {
 		t.Fatalf("small rooms: %d kept, want all 25", len(rl.Rooms))
+	}
+}
+
+// B7: rooms too big for what is left of the frame are skipped, not the end of
+// the list: a few oversized rooms, oldest first, hid every newer one.
+func TestRoomListSkipsWhatDoesNotFit(t *testing.T) {
+	se := newServeEnv(t, nil)
+	var ls []rooms.Listing
+	for i := 0; i < 25; i++ {
+		l := rooms.Listing{Sid: [8]byte{byte(i)}, HostNumber: uint32(i + 1), Record: []byte("r")}
+		if i < 10 {
+			l.Record, l.Qos = make([]byte, 8192), make([]byte, 4096)
+		}
+		ls = append(ls, l)
+	}
+	rl := se.srv.roomList(1, ls)
+	b, err := marshal(rl)
+	if err != nil || len(b) > wire.MaxFrameBody {
+		t.Fatalf("body %d bytes, %v; at most %d", len(b), err, wire.MaxFrameBody)
+	}
+	var got []int
+	for _, r := range rl.Rooms {
+		got = append(got, int(r.Sid[0]))
+	}
+	want := []int{0, 1, 2, 3, 4, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}
+	if !slices.Equal(got, want) {
+		t.Fatalf("rooms %v listed, want %v", got, want)
 	}
 }
 

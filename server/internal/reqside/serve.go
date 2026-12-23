@@ -1886,17 +1886,20 @@ func roomEntrySize(l rooms.Listing) int {
 }
 
 // roomList builds ROOM_LIST: host_rtt_ms is the host's latest RTT_REPORT (0
-// when none; ledger R21), and the list is cut at the last room that fits one
-// frame (25 rooms with the largest record and qos would not).
+// when none; ledger R21). A room that does not fit what is left of the one
+// frame is skipped (25 rooms with the largest record and qos do not fit), and
+// the list goes on with the next.
 func (s *Server) roomList(req uint32, ls []rooms.Listing) wire.RoomList {
 	out := wire.RoomList{Req: req}
 	size := 4 + 1
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, l := range ls {
-		if size += roomEntrySize(l); size > wire.MaxFrameBody {
-			break
+		n := roomEntrySize(l)
+		if size+n > wire.MaxFrameBody {
+			continue
 		}
+		size += n
 		out.Rooms = append(out.Rooms, wire.RoomEntry{Sid: l.Sid, HostNumber: l.HostNumber, Filled: l.Filled, Total: l.Total,
 			HostRttMs: s.rtt[l.HostNumber], Verdict: l.Verdict, Record: l.Record, Qos: l.Qos})
 	}
