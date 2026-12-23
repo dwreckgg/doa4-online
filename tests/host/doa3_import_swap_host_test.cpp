@@ -7,6 +7,7 @@
 // Prints "PASSED: N checks, 0 failures" (or FAILED) as its last line.
 
 #include "../../src/doa4_doa3_import_swap.h"
+#include "../../src/doa4_gamefiles.h"  // Sha1Hex, for the marker of a manifest made here
 
 #include <chrono>
 #include <cstdio>
@@ -129,6 +130,27 @@ imp::SwapSeams Fixed() {
   imp::SwapSeams s;
   s.stamp = [] { return kStamp; };
   return s;
+}
+
+// 0.4.46 review B4 (LibraryProblem's own rows are in the DOA2U suite).
+void TestDamagedLibrary() {
+  Group("a finished library with a damaged file is not put in place");
+  const Paths p(Row("damaged"));
+  const std::string manifest = "doa4-costumes 2\nfile a.tpr 3 " + kAbcHex + "\noutfit 1 a 1 none\nbody a.tpr a.tpr\n";
+  WriteAll(p.N / "manifest.txt", manifest);
+  WriteAll(p.N / "a.tpr", std::string(3, '\0'));
+  WriteAll(p.M, doa4::gamefiles::Sha1Hex(manifest.data(), manifest.size()) + "\n");
+  MakeC(p);
+  const auto before = Snap(p.ud);
+  Log log;
+  CHECK(imp::CompleteSwapAtStart(p.ud, log.Fn(), Fixed()) ==
+        "The new DOA3 costumes are damaged (a.tpr does not hold what the import wrote) and were not put in place; the "
+        "previous ones stay in use. Import them again");
+  CHECK(Snap(p.ud) == before);
+  WriteAll(p.N / "a.tpr", "abc");
+  CHECK(imp::CompleteSwapAtStart(p.ud, log.Fn(), Fixed()).empty());
+  CHECK(ReadAll(p.C / "a.tpr") == "abc");
+  CHECK(ReadAll(p.old / ("doa3-" + kStamp) / "old.txt") == "the old DOA3 library");
 }
 
 void TestNWithMatchingMNoC() {
@@ -570,6 +592,7 @@ int main() {
     std::printf("FAILED: %d checks, %d failures\n", g_checks, 1);
     return 1;
   }
+  TestDamagedLibrary();
   TestNWithMatchingMNoC();
   TestNWithMatchingMAndC();
   TestMWithoutN();

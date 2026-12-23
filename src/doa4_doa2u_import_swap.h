@@ -3,6 +3,8 @@
 // lobby process, outside a session, before InstallLobbyCostumes opens C. Same meaning as importer.py's swap (step 10)
 // and its leftover rule for M; this module shares no code with the Python, so the host test pins each row.
 //
+// The DOA3 import's swap (doa4_doa3_import_swap.h) is this code with "doa3" for "doa2u" in every name.
+//
 // Names (importer.py's docstring, step 3 and step 10), under <ud> = user_data:
 //   N = <ud>/costumes_work/doa2u.new        the finished library, not yet in place
 //   M = <ud>/costumes_work/doa2u.ready      the marker: SHA-1 hex of N/manifest.txt + LF
@@ -10,13 +12,18 @@
 //   the archive = <ud>/costumes_old/doa2u-<stamp>[-n], <stamp> local time YYYYMMDD-HHMMSS, -1, -2, ... on a clash
 //
 // | State                                   | Action                                                                  |
-// | N with M matching                       | costumes/ and costumes_old/ made when absent; C, if any, to the archive; |
+// | N with M matching, its files whole      | costumes/ and costumes_old/ made when absent; C, if any, to the archive; |
 // |                                         | N renamed to C; M removed                                               |
+// | N with M matching, a file damaged       | nothing moved; a text for the player at every start until the next      |
+// |                                         | import, whose leftover rule moves N to costumes_old                     |
 // | M without N                             | M removed                                                               |
 // | N without a matching M                  | left alone (logged): the next import's leftover rule handles it         |
 // | anything else                           | nothing                                                                 |
 // "M matching" is importer.py's rule, byte for byte: M's first 200 bytes, up to the first LF, equal the lowercase hex
 // SHA-1 of N/manifest.txt (no LF at all counts as the whole 200 bytes); a missing manifest.txt never matches.
+// "Files whole" is LibraryProblem: M proves only the manifest, and a power cut soon after an import can leave the other
+// files short or filled with zeros. It reads the whole new library once, at the start after an import: about 1.2 s for
+// 671 MB in the file cache on a busy PC (measured 2026-12-23), more from a slow disk.
 // A non-folder N or C, or a folder M, moves nothing and returns a text naming the path. A failed rename keeps the state
 // as it was: when N cannot be renamed to C after C went to the archive, the archive is moved back to C, and when that
 // fails too the text says where C now is. Nothing else is touched: not doa2u.ready.tmp* files, not costumes_old's
@@ -35,6 +42,13 @@ namespace doa4::doa2u_import {
 // A rename that never replaces: false and *why (an OS error text) when `to` exists or the move fails.
 using RenameFn = std::function<bool(const std::filesystem::path& from, const std::filesystem::path& to, std::string* why)>;
 
+// Whose costumes: the folder names' first part, and the name in the texts.
+struct SwapGame {
+  const char* id;
+  const char* title;
+};
+inline constexpr SwapGame kSwapGame = {"doa2u", "DOA2U"};
+
 struct SwapSeams {
   RenameFn rename;                     // empty: RenameNoReplace
   std::function<std::string()> stamp;  // empty: LocalStamp
@@ -45,6 +59,14 @@ struct SwapSeams {
 std::string CompleteSwapAtStart(const std::filesystem::path& user_data, std::function<void(const std::string&)> log);
 std::string CompleteSwapAtStart(const std::filesystem::path& user_data, std::function<void(const std::string&)> log,
                                 const SwapSeams& seams);
+std::string CompleteSwapAtStartFor(const SwapGame& game, const std::filesystem::path& user_data,
+                                   std::function<void(const std::string&)> log, const SwapSeams& seams);
+
+// A library folder against its own manifest.txt: every file a `file <name> <size> <sha1>` line names is there at that
+// size (all sizes first), then has that SHA-1. "" when they do, else the first file that does not and why. Lines it does
+// not understand are not checked, so a manifest without `file` lines (format 1) passes. *checked, when given: the
+// number of files checked.
+std::string LibraryProblem(const std::filesystem::path& folder, int* checked = nullptr);
 
 // importer.py's M check (leftovers, step 3): see above.
 bool MarkerMatches(const std::filesystem::path& marker, const std::filesystem::path& new_folder);

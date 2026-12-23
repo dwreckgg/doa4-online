@@ -8,6 +8,7 @@
 // "FAIL <file>:<line>: <expr>". Prints "PASSED: N checks, 0 failures" (or FAILED) as its last line.
 
 #include "../../src/doa4_doa2u_import_swap.h"
+#include "../../src/doa4_gamefiles.h"  // Sha1Hex, for the marker of a manifest made here
 
 #include <chrono>
 #include <cstdio>
@@ -199,6 +200,105 @@ void TestCountCostumes() {
   CHECK(count("doa4-costumes 2\n") == 0);
   CHECK(count("") == 0);
   CHECK(!imp::CountCostumes(row / "no_such_folder"));
+}
+
+// ---- the library's files against its manifest (0.4.46 review B4) ---------------------------------------------------
+
+// A library of two files whose SHA-1 is known from outside: a.tpr holds "abc", b.cat 1,000,000 times "a" (FIPS 180).
+const std::string kMillionHex = "34aa973cd4c4daa4f61eeb2bdbad27316534016f";
+const std::string kMillion(1000000, 'a');
+std::string GoodManifest() {
+  return "doa4-costumes 2\n# made by a test\nfile a.tpr 3 " + kAbcHex + "\nfile b.cat 1000000 " + kMillionHex +
+         "\noutfit 1 a 1 none\nbody a.tpr b.cat\n";
+}
+void MakeLibrary(const fs::path& folder) {
+  WriteAll(folder / "a.tpr", "abc");
+  WriteAll(folder / "b.cat", kMillion);
+  WriteAll(folder / "manifest.txt", GoodManifest());
+}
+
+void TestLibraryProblem() {
+  Group("LibraryProblem: every file line's size, then its SHA-1");
+  const fs::path lib = Row("library");
+  int checked = -1;
+  MakeLibrary(lib);
+  CHECK(imp::LibraryProblem(lib, &checked).empty());
+  CHECK(checked == 2);
+  CHECK(imp::LibraryProblem(lib).empty());
+  // a power cut's usual results: the right size filled with zeros, a short file, an empty file, no file
+  WriteAll(lib / "a.tpr", std::string(3, '\0'));
+  CHECK(Has(imp::LibraryProblem(lib), "a.tpr"));
+  WriteAll(lib / "a.tpr", "ab");
+  CHECK(imp::LibraryProblem(lib) == "a.tpr has 2 bytes, not 3");
+  WriteAll(lib / "a.tpr", "");
+  CHECK(imp::LibraryProblem(lib) == "a.tpr has 0 bytes, not 3");
+  fs::remove(lib / "a.tpr");
+  CHECK(imp::LibraryProblem(lib) == "a.tpr is missing");
+  fs::create_directories(lib / "a.tpr");
+  CHECK(imp::LibraryProblem(lib) == "a.tpr is missing");  // a folder by that name is not the file
+  fs::remove(lib / "a.tpr");
+  WriteAll(lib / "a.tpr", "abc");
+  std::string last_zero = kMillion;
+  last_zero.back() = '\0';
+  WriteAll(lib / "b.cat", last_zero);  // one byte, the last
+  CHECK(Has(imp::LibraryProblem(lib), "b.cat"));
+  // the sizes are compared before anything is hashed: the short file is named, though a damaged one comes first
+  WriteAll(lib / "a.tpr", "xyz");
+  WriteAll(lib / "b.cat", "short");
+  CHECK(imp::LibraryProblem(lib) == "b.cat has 5 bytes, not 1000000");
+  // what cannot be checked is not a problem: an older library without file lines, lines it does not understand
+  WriteAll(lib / "manifest.txt", "doa4-costumes 1\ncostume 1 0 a a.tpr 9 " + kAbcHex + " b.cat 9 " + kAbcHex + "\n");
+  CHECK(imp::LibraryProblem(lib, &checked).empty());
+  CHECK(checked == 0);
+  WriteAll(lib / "manifest.txt", "abc");
+  CHECK(imp::LibraryProblem(lib, &checked).empty());
+  CHECK(checked == 0);
+  WriteAll(lib / "a.tpr", "abc");
+  WriteAll(lib / "manifest.txt", "doa4-costumes 3\nfile gone.tpr\nfile gone.tpr 3x " + kAbcHex + "\nfile gone.tpr 3 12\n" +
+                                     "file ../gone.tpr 3 " + kAbcHex + "\nfile a.tpr 3 " + kAbcHex + "\n");
+  CHECK(imp::LibraryProblem(lib, &checked).empty());
+  CHECK(checked == 1);
+  // CRLF and no last line end
+  WriteAll(lib / "manifest.txt", "doa4-costumes 2\r\nfile a.tpr 3 " + kAbcHex + "\r\nfile b.cat 5 " + kAbcHex);
+  CHECK(imp::LibraryProblem(lib, &checked) == "b.cat does not hold what the import wrote");
+  CHECK(!imp::LibraryProblem(lib / "none").empty());  // no manifest.txt to read
+}
+
+void TestDamagedLibrary() {
+  Group("a finished library with a damaged file is not put in place");
+  {
+    const Paths p(Row("damaged"));
+    MakeLibrary(p.N);
+    WriteAll(p.M, doa4::gamefiles::Sha1Hex(GoodManifest().data(), GoodManifest().size()) + "\n");
+    WriteAll(p.N / "a.tpr", std::string(3, '\0'));
+    MakeC(p);
+    const auto before = Snap(p.ud);
+    Log log;
+    const std::string why = imp::CompleteSwapAtStart(p.ud, log.Fn(), Fixed());
+    CHECK(why ==
+          "The new DOA2U costumes are damaged (a.tpr does not hold what the import wrote) and were not put in place; the "
+          "previous ones stay in use. Import them again");
+    CHECK(Snap(p.ud) == before);  // the good library is where it was, nothing else moved or made
+    CHECK(log.Any("doa2u.new"));
+    CHECK(imp::CompleteSwapAtStart(p.ud, nullptr, Fixed()) == why);  // the next start says it again
+    // a file that only could not be read right that once: the next start puts the library in place
+    WriteAll(p.N / "a.tpr", "abc");
+    Log again;
+    CHECK(imp::CompleteSwapAtStart(p.ud, again.Fn(), Fixed()).empty());
+    CHECK(ReadAll(p.C / "a.tpr") == "abc");
+    CHECK(ReadAll(p.old / ("doa2u-" + kStamp) / "old.txt") == "the old library");
+    CHECK(!fs::exists(p.N) && !fs::exists(p.M));
+    CHECK(again.Any("2 files"));
+  }
+  {
+    const Paths p(Row("damaged_first"));  // no library before it
+    MakeLibrary(p.N);
+    WriteAll(p.M, doa4::gamefiles::Sha1Hex(GoodManifest().data(), GoodManifest().size()) + "\n");
+    fs::remove(p.N / "b.cat");
+    const std::string why = imp::CompleteSwapAtStart(p.ud, nullptr, Fixed());
+    CHECK(why == "The new DOA2U costumes are damaged (b.cat is missing) and were not put in place. Import them again");
+    CHECK(!fs::exists(p.costumes));
+  }
 }
 
 // ---- the swap table ----------------------------------------------------------------------------------------------
@@ -727,6 +827,8 @@ int main() {
   }
   TestMarkerTable();
   TestCountCostumes();
+  TestLibraryProblem();
+  TestDamagedLibrary();
   TestNWithMatchingMNoC();
   TestNWithMatchingMAndC();
   TestMWithoutN();
