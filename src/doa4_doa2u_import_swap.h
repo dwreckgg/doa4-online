@@ -20,6 +20,8 @@
 // |                                         | N renamed to C; M removed                                               |
 // | N with M matching, a file damaged       | nothing moved; a text for the player at every start until the next      |
 // |                                         | import, whose leftover rule moves N to costumes_old                     |
+// |  and there is no C and no whole F       | put in place all the same, with a text: the game leaves out only the    |
+// |                                         | outfits whose files are bad (library::Load). An F as well               |
 // |  and there is an F                      | first F to costumes_old/doa2u.new-<stamp>[-n], then FM removed: N is    |
 // |                                         | newer (an F that cannot be moved only loses FM)                         |
 // | no N to put in place (none, unfinished  | F, when FM matches it and its files are whole, is put in place as N     |
@@ -62,7 +64,8 @@ struct SwapSeams {
   std::function<std::string()> stamp;  // empty: LocalStamp
 };
 
-// "" on success or when there is nothing to do, else a problem text (UTF-8) for the Extras note. log gets one line per
+// "" on success or when there is nothing to do, else a text for the player (UTF-8, the Extras note): what went wrong, or
+// that the library put in place is damaged. log gets one line per
 // action or decision (may be empty).
 std::string CompleteSwapAtStart(const std::filesystem::path& user_data, std::function<void(const std::string&)> log);
 std::string CompleteSwapAtStart(const std::filesystem::path& user_data, std::function<void(const std::string&)> log,

@@ -4548,13 +4548,13 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       const std::string why = doa4::doa2u_import::CompleteSwapAtStart(
           UserData(), [](const std::string& line) { REXLOG_INFO("[doa4][DOA2U] {}", line); });
       if (!why.empty()) {
-        REXLOG_WARN("[doa4][DOA2U] the finished import could not be put in place: {}", why);
+        REXLOG_WARN("[doa4][DOA2U] the finished import: {}", why);
         doa2u_swap_problem_ = why;  // Task 5 shows it in the Extras note
       }
       const std::string doa3_why = doa4::doa3_import::CompleteSwapAtStart(
           UserData(), [](const std::string& line) { REXLOG_INFO("[doa4][DOA3] {}", line); });
       if (!doa3_why.empty()) {
-        REXLOG_WARN("[doa4][DOA3] the finished import could not be put in place: {}", doa3_why);
+        REXLOG_WARN("[doa4][DOA3] the finished import: {}", doa3_why);
         doa3_swap_problem_ = doa3_why;
       }
     }

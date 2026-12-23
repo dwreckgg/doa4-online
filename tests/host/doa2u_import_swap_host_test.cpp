@@ -304,13 +304,18 @@ void TestDamagedLibrary() {
     CHECK(again.Any("2 files"));
   }
   {
-    const Paths p(Row("damaged_first"));  // no library before it
+    // No library before it: in place, damaged as it is (the game leaves out only the costumes whose files are bad).
+    const Paths p(Row("damaged_first"));
     MakeLibrary(p.N);
     WriteAll(p.M, doa4::gamefiles::Sha1Hex(GoodManifest().data(), GoodManifest().size()) + "\n");
     fs::remove(p.N / "b.cat");
     const std::string why = imp::CompleteSwapAtStart(p.ud, nullptr, Fixed());
-    CHECK(why == "The new DOA2U costumes are damaged (b.cat is missing) and were not put in place. Import them again");
-    CHECK(!fs::exists(p.costumes));
+    CHECK(why ==
+          "The new DOA2U costumes are in place, but a file is damaged (b.cat is missing), so some of them are left out. "
+          "Import them again");
+    CHECK(ReadAll(p.C / "manifest.txt") == GoodManifest() && ReadAll(p.C / "a.tpr") == "abc");
+    CHECK(!fs::exists(p.N) && !fs::exists(p.M));
+    CHECK(imp::CompleteSwapAtStart(p.ud, nullptr, Fixed()).empty());  // said once
   }
 }
 
@@ -497,6 +502,25 @@ void TestFinishedAtStart() {
           "The new DOA2U costumes are damaged (a.tpr has 3 bytes, not 5) and were not put in place; the previous ones "
           "stay in use. Import them again");
     CHECK(Snap(p.ud) == before);
+  }
+  {
+    const Aside p(Row("f_damaged_first"));  // damaged, and there is nothing else
+    MakeFinished(p.F, p.FM, "first");
+    WriteAll(p.F / "a.tpr", "fir");
+    CHECK(Has(start(p), "are in place, but a file is damaged (a.tpr has 3 bytes, not 5)"));
+    CHECK(Which(p.C) == "fir");
+    CHECK(Snap(p.work).empty());
+  }
+  {
+    const Aside p(Row("both_damaged_first"));  // both damaged, and there is nothing else: the newer one
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    WriteAll(p.F / "a.tpr", "fir");
+    WriteAll(p.N / "a.tpr", "sec");
+    CHECK(Has(start(p), "are in place, but a file is damaged (a.tpr has 3 bytes, not 6)"));
+    CHECK(Which(p.C) == "sec");
+    CHECK(Which(p.old / ("doa2u.new-" + kStamp)) == "fir");
+    CHECK(Snap(p.work).empty());
   }
   {
     const Aside p(Row("f_unmarked"));  // no marker, or another library's: never put in place

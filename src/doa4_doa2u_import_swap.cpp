@@ -337,24 +337,25 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
   // F, the library SetFinishedAside kept from the import before the last one.
   const bool f = fs::is_directory(F, ec) && MarkerMatches(FM, F);
 
-  // A finished library's files, before the library in use is touched: "" when they are whole, else the player's text.
-  const auto damage = [&](const fs::path& from, bool previous) -> std::string {
+  // A finished library's files, before the library in use is touched: "" when they are whole, else what is wrong.
+  const auto check = [&](const fs::path& from) -> std::string {
     int files = 0;
     const auto start = std::chrono::steady_clock::now();
     const std::string problem = LibraryProblem(from, &files);
     const auto ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
     if (!problem.empty()) {
-      say(Utf8(from) + " left alone: " + problem);
-      return "The new " + title + " costumes are damaged (" + problem + ") and were not put in place" +
-             (previous ? "; the previous ones stay in use" : "") + ". Import them again";
-    }
-    if (files > 0) {
+      say(Utf8(from) + " is damaged: " + problem);
+    } else if (files > 0) {
       say(Utf8(from) + ": " + std::to_string(files) + " files are whole (checked in " + std::to_string(ms) + " ms)");
     } else {
       say(Utf8(from) + ": its manifest.txt lists no file to check");
     }
-    return std::string();
+    return problem;
+  };
+  const auto refused = [&](const std::string& problem) {
+    return "The new " + title + " costumes are damaged (" + problem +
+           ") and were not put in place; the previous ones stay in use. Import them again";
   };
 
   // Puts a finished library in place: "" or the player's text.
@@ -401,11 +402,26 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
     say(Utf8(marker) + " removed");
     return std::string();
   };
+  // A damaged library when there is no other one: better than nothing, since library::Load leaves out only the outfits
+  // whose files are bad.
+  const auto place_damaged = [&](const fs::path& from, const fs::path& marker, const std::string& problem) {
+    const std::string why = place(from, marker);
+    if (!why.empty()) return why;
+    return "The new " + title + " costumes are in place, but a file is damaged (" + problem +
+           "), so some of them are left out. Import them again";
+  };
 
+  std::optional<std::string> f_problem;  // check(F), made when first asked for
+  const auto f_whole = [&] {
+    if (f && !f_problem) f_problem = check(F);
+    return f && f_problem->empty();
+  };
   std::string text;  // about N or M, for the player
   if (n && m && MarkerMatches(M, N)) {
-    text = damage(N, c || f);
-    if (text.empty()) {
+    const std::string problem = check(N);
+    if (!problem.empty() && (c || f_whole())) {
+      text = refused(problem);
+    } else {
       // N is newer than F, so F must not be what a later start finds: moved away or without its marker, one is enough.
       std::string why;
       if (!ArchiveAside(F, FM, old, id, stamp(), rename, say, &why)) {
@@ -417,7 +433,7 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
         }
         say(Utf8(FM) + " removed (a newer import takes its place)");
       }
-      return place(N, M);
+      return problem.empty() ? place(N, M) : place_damaged(N, M, problem);
     }
   } else if (n) {
     say(Utf8(N) + " left alone: " + (m ? "its marker " + Utf8(M) + " does not match it" : "it has no marker") +
@@ -433,8 +449,7 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
   }
 
   if (f) {
-    std::string placed = damage(F, c);
-    if (placed.empty()) placed = place(F, FM);
+    const std::string placed = f_whole() ? place(F, FM) : c ? refused(*f_problem) : place_damaged(F, FM, *f_problem);
     return text.empty() ? placed : text;
   }
   if (LExists(F)) {
