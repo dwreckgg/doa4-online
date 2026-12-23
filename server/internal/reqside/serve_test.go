@@ -4239,6 +4239,7 @@ func TestRoomJoinPingBypassTOCTOURace(t *testing.T) {
 	se.srv.hookAfterProbeTarget = func(gotSid [8]byte, joiner uint32) {
 		if gotSid == sid && joiner == c.w.Number && !fired {
 			fired = true
+			se.settle(0) // a write whose stall timer is still armed would close its connection
 			se.clk.Advance(rooms.InviteTTL)
 		}
 	}
