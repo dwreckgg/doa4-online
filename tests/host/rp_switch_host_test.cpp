@@ -497,6 +497,51 @@ static void ParseDropEndAcksByBuild() {
   CHECK(Refused(Run(Online({{"DOA4_RPO_SIM_DROP_END_ACKS", "1"}, {"DOA4_RPO_UDP_PORT", "x"}})), "DOA4_RPO_UDP_PORT"));
 }
 
+// ---- DOA4_RPO_SIM_REFUSE_LOADS=every,tries, read as the three above ----
+static void RefuseLoadsIgnoredWhenNotAllowed() {
+  for (const char* v : {"4,3", "x"}) {
+    std::vector<std::string> problems, asked;
+    const Switch s = RunOnline({{"DOA4_RPO_SIM_REFUSE_LOADS", v}}, false, &problems, &asked);
+    CHECK(s.rpo_sim_refuse_every == 0 && s.rpo_sim_refuse_tries == 0 && problems.empty());
+    CHECK(!Asked(asked, "DOA4_RPO_SIM_REFUSE_LOADS") && Asked(asked, "DOA4_RPO_SERVER"));
+  }
+}
+
+static void RefuseLoadsParsedWhenAllowed() {
+  struct Good { const char* v; uint32_t every, tries; };
+  for (const Good& g : {Good{"4,3", 4, 3}, Good{"1,0", 1, 0}, Good{"999,999", 999, 999}}) {
+    std::vector<std::string> problems, asked;
+    const Switch s = RunOnline({{"DOA4_RPO_SIM_REFUSE_LOADS", g.v}}, true, &problems, &asked);
+    CHECK(s.rpo_sim_refuse_every == g.every && s.rpo_sim_refuse_tries == g.tries && problems.empty());
+  }
+  for (const Env& env : {Env{}, Env{{"DOA4_RPO_SIM_REFUSE_LOADS", ""}}}) {  // empty is unset
+    std::vector<std::string> problems, asked;
+    const Switch s = RunOnline(env, true, &problems, &asked);
+    CHECK(s.rpo_sim_refuse_every == 0 && s.rpo_sim_refuse_tries == 0 && problems.empty());
+  }
+  for (const char* v : {"0,1", "1000,1", "1,1000", "4", "4,", ",3", "4,3,2", "04,3", "4, 3", "-1,2", "x"}) {
+    std::vector<std::string> problems, asked;
+    const Switch s = RunOnline({{"DOA4_RPO_SIM_REFUSE_LOADS", v}}, true, &problems, &asked);
+    CHECK(s.rpo_sim_refuse_every == 0 && s.rpo_sim_refuse_tries == 0);
+    CHECK(problems.size() == 1 && problems[0] == "DOA4_RPO_SIM_REFUSE_LOADS=" + std::string(v) +
+                                                     " is not every,tries (1-999,0-999)");
+  }
+}
+
+static void ParseRefuseLoadsByBuild() {
+  std::vector<std::string> asked;
+  const Switch s = RunAsked(Online({{"DOA4_RPO_SIM_REFUSE_LOADS", "4,3"}}), &asked);
+  const Switch bad = Run(Online({{"DOA4_RPO_SIM_REFUSE_LOADS", "x"}}));
+  CHECK(s.mode == Mode::kOnline && s.problem.empty());
+#ifdef DOA4_RPO_RELEASE
+  CHECK(s.rpo_sim_refuse_every == 0 && !Asked(asked, "DOA4_RPO_SIM_REFUSE_LOADS"));
+  CHECK(bad.mode == Mode::kOnline && bad.problem.empty());
+#else
+  CHECK(s.rpo_sim_refuse_every == 4 && s.rpo_sim_refuse_tries == 3 && Asked(asked, "DOA4_RPO_SIM_REFUSE_LOADS"));
+  CHECK(Refused(bad, "DOA4_RPO_SIM_REFUSE_LOADS"));
+#endif
+}
+
 // Through Parse: the production call passes allow_sim false in the release build only.
 static void ParsePassesAllowSimByBuild() {
   std::vector<std::string> asked;
@@ -519,6 +564,9 @@ int main(int argc, char** argv) {
   DropEndAcksIgnoredWhenNotAllowed();
   DropEndAcksParsedWhenAllowed();
   ParseDropEndAcksByBuild();
+  RefuseLoadsIgnoredWhenNotAllowed();
+  RefuseLoadsParsedWhenAllowed();
+  ParseRefuseLoadsByBuild();
   namespace fs = std::filesystem;
   std::error_code ec;
   const fs::path root = fs::temp_directory_path(ec) / ("doa4_rp_switch_test_" + std::to_string(RP_GETPID()));

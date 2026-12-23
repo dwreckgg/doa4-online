@@ -218,6 +218,7 @@ SWITCH_PROBLEMS = ("[doa4][RP] switch refused: ", "[doa4][RP] live_calls.log not
 # Task 8b: and the end-ack drop (--drop-end-acks, the same way).
 RPO_PASS = ("DOA4_RPO_SERVER", "DOA4_RPO_KEY", "DOA4_RPO_UDP_PORT", "DOA4_RPO_ALLOW_PRIVATE", "DOA4_RPO_BLOCK_DIRECT",
             "DOA4_RPO_BOARD_TEST", "DOA4_RPO_SIM", "DOA4_RPO_SIM_SEED", "DOA4_RPO_SIM_DROP_END_ACKS",
+            "DOA4_RPO_SIM_REFUSE_LOADS",
             "DOA4_RPO_ROLLBACK", "DOA4_RPO_ROLLBACK_WINDOW")
 # The mode line, printed once live_calls.log is open: "[doa4][RP] DOA4_RP=log: Live calls logged, nothing answered" or
 # "[doa4][RP] DOA4_RP=on: copy <i> name <NAME> dir <dir> ping <ms> poke <frame|none> stats <keep|empty> answers <file|none>".
@@ -1223,6 +1224,16 @@ def match_problems(a, running):
             p.append(f"--sim-seed {seed!r} is not a number (0-999999999)")
     if getattr(a, "drop_end_acks", False) and not online:
         p.append("--drop-end-acks works only with --rp online")
+    for n in (1, 2):
+        value = getattr(a, f"refuse_loads_{n}", None)
+        if value is None:
+            continue
+        if not online:
+            p.append(f"--refuse-loads-{n} works only with --rp online")
+        elif n not in running:
+            p.append(f"--refuse-loads-{n}: copy {n} does not run under --solo")
+        elif not re.fullmatch(r"[1-9][0-9]{0,2},(0|[1-9][0-9]{0,2})", value):
+            p.append(f"--refuse-loads-{n} {value!r} is not every,tries (1-999,0-999)")
     for opt, _, top, text in MATCH_OPTIONS:
         value = getattr(a, opt, None)
         if value is None:
@@ -2052,6 +2063,8 @@ class Run:
                 env["DOA4_RPO_SIM_SEED"] = a.sim_seed
             if getattr(a, "drop_end_acks", False):  # Task 8b
                 env["DOA4_RPO_SIM_DROP_END_ACKS"] = "1"
+            if getattr(a, f"refuse_loads_{c.n}", None) is not None:
+                env["DOA4_RPO_SIM_REFUSE_LOADS"] = getattr(a, f"refuse_loads_{c.n}")
             if getattr(a, "rpo_rollback", None) is not None:
                 env["DOA4_RPO_ROLLBACK"] = a.rpo_rollback
             if getattr(a, "rpo_rollback_window", None) is not None:
@@ -2821,6 +2834,10 @@ def build_parser():
     ap.add_argument("--drop-end-acks", action="store_true",
                     help="every copy's DOA4_RPO_SIM_DROP_END_ACKS=1: each copy loses the first end acknowledgement it sends at "
                          "each match end (--rp online; a release exe ignores it)")
+    for n in (1, 2):
+        ap.add_argument(f"--refuse-loads-{n}", metavar="EVERY,TRIES",
+                        help=f"copy {n}'s DOA4_RPO_SIM_REFUSE_LOADS: its every EVERY-th rollback has its first TRIES savestate "
+                             "loads refused (TRIES 0: the savestate is lost; --rp online; a release exe ignores it)")
     ap.add_argument("--match-wait-ms", help="--rpo_match_wait_ms=N for every copy (0 to 16; --rp online)")
     ap.add_argument("--match-repeats", help="--rpo_match_repeats=N for every copy (0 to 4; --rp online)")
     ap.add_argument("--match-scope", help="--rpo_match_scope=N for every copy (0 or 1; --rp online)")

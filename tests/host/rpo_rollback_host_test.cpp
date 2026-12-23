@@ -1064,6 +1064,46 @@ void TestRefusedLoadHoldEndsWithTheMatch() {
   }
 }
 
+// DOA4_RPO_SIM_REFUSE_LOADS=every,tries: which load attempts are refused.
+void TestLoadRefuserPicksAttempts() {
+  using Act = LoadRefuser::Act;
+  {  // Off: nothing, and a rollback seen while off is not counted.
+    LoadRefuser r;
+    for (int i = 0; i < 5; ++i) CHECK(r.Next(0u, 3u, false) == Act::kNone);
+    CHECK(r.Next(2u, 1u, false) == Act::kNone);
+    CHECK(r.Next(2u, 1u, false) == Act::kRefuse);
+  }
+  {  // Every 3rd rollback, 2 attempts: the third attempt of that rollback goes through.
+    LoadRefuser r;
+    for (int round = 0; round < 2; ++round) {
+      CHECK(r.Next(3u, 2u, false) == Act::kNone);
+      CHECK(r.Next(3u, 2u, false) == Act::kNone);
+      CHECK(r.Next(3u, 2u, false) == Act::kRefuse);
+      CHECK(r.Next(3u, 2u, true) == Act::kRefuse);
+      CHECK(r.Next(3u, 2u, true) == Act::kNone);
+    }
+  }
+  {  // A real refusal's retry is no new rollback, and is not refused by the switch.
+    LoadRefuser r;
+    CHECK(r.Next(2u, 1u, false) == Act::kNone);
+    CHECK(r.Next(2u, 1u, true) == Act::kNone);
+    CHECK(r.Next(2u, 1u, false) == Act::kRefuse);
+  }
+  {  // Refusals left from a rollback that was given up do not reach the next one.
+    LoadRefuser r;
+    CHECK(r.Next(2u, 9u, false) == Act::kNone);
+    CHECK(r.Next(2u, 9u, false) == Act::kRefuse);
+    CHECK(r.Next(2u, 9u, false) == Act::kNone);
+    CHECK(r.Next(2u, 9u, true) == Act::kNone);
+  }
+  {  // tries 0: the cut is lost instead, once.
+    LoadRefuser r;
+    CHECK(r.Next(2u, 0u, false) == Act::kNone);
+    CHECK(r.Next(2u, 0u, false) == Act::kLoseCut);
+    CHECK(r.Next(2u, 0u, true) == Act::kNone);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1091,6 +1131,7 @@ int main() {
   TestRefusedLoadLimitIsNotExtended();
   TestLostCutGivesUpAtOnce();
   TestRefusedLoadHoldEndsWithTheMatch();
+  TestLoadRefuserPicksAttempts();
   if (g_failures == 0) {
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);
     return 0;

@@ -117,8 +117,12 @@ Eight options, each with --rp online only ("--sim-1 works only with --rp online"
       or the first) and logs "test: end ack dropped" (game.log: after "[doa4][RPO] "; rpo.log: after "rpo "). Without it a
       copy gets the caller's value (without --server-run-dir) or none. The match-end lines are "match-end resend to=<n>
       id=<16 hex>", "match-end left state 2 after <n> resends" and "match-end resend gave up after 75".
-Nothing in the verdict proves that the game applied the simulator, the drop or the cvars (a release exe ignores the three
-simulator variables, the drop's among them): that is read by the caller from the game's own "[doa4][RPO]" match lines (the
+  --refuse-loads-1 EVERY,TRIES, --refuse-loads-2 EVERY,TRIES  copy N alone gets DOA4_RPO_SIM_REFUSE_LOADS=EVERY,TRIES: its
+      every EVERY-th lobby rollback has its first TRIES savestate loads refused by the driver (EVERY 1 to 999, TRIES 0 to
+      999); TRIES 0 loses the savestate instead, so no retry can work. game.log then has "rb load refused ... holding the
+      tick and retrying", "rb load ok on a retry" or "rb load given up". There is no --refuse-loads-3.
+Nothing in the verdict proves that the game applied the simulator, the drop or the cvars (a release exe ignores the
+simulator variables, the drop's and the refused loads' among them): that is read by the caller from the game's own "[doa4][RPO]" match lines (the
 role, give-up, match-meter and match-end lines) in game.log (rpo.log has none of them) and the drop's line in both; no line names the
 simulator, only its effect shows (the stats, the meter).
 room_match_wait.scn (MW-17; not run by the task that wrote it) is the pair for these options: copy 1 creates a room, copy 2

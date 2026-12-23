@@ -7483,6 +7483,7 @@ def test_rp_pair_sim_args_reach_env(root):
     # tells the caller's value from the option's).
     caller = dict(DOA4_RPO_SIM="1,1,1", DOA4_RPO_SIM_SEED="5")
     drop, kept = {"DOA4_RPO_SIM_DROP_END_ACKS": "1"}, {"DOA4_RPO_SIM_DROP_END_ACKS": "0"}
+    refs = {"DOA4_RPO_SIM_REFUSE_LOADS": "9,9"}  # --refuse-loads-N: copy N alone, over the caller's value
     base = {"DOA4_RP": "online"}
     for name, args, env, want_1, want_2 in (
             ("small", ("--sim-1", "30,0,10", "--sim-2", "40,5,0", "--sim-seed", "77"), caller,
@@ -7490,7 +7491,10 @@ def test_rp_pair_sim_args_reach_env(root):
             ("smpass", (), caller, caller, caller),
             ("sm2", ("--sim-2", "40,5,0"), {}, {}, {"DOA4_RPO_SIM": "40,5,0"}),
             ("smmix", ("--sim-1", "30,0,10"), caller, {"DOA4_RPO_SIM": "30,0,10", "DOA4_RPO_SIM_SEED": "5"}, caller),
-            ("smdrop", ("--drop-end-acks",), kept, drop, drop), ("smdcall", (), kept, kept, kept)):
+            ("smdrop", ("--drop-end-acks",), kept, drop, drop), ("smdcall", (), kept, kept, kept),
+            ("smref", ("--refuse-loads-2", "4,3"), refs, refs, {"DOA4_RPO_SIM_REFUSE_LOADS": "4,3"}),
+            ("smref2", ("--refuse-loads-1", "5,0", "--refuse-loads-2", "4,3"), {}, {"DOA4_RPO_SIM_REFUSE_LOADS": "5,0"},
+             {"DOA4_RPO_SIM_REFUSE_LOADS": "4,3"})):
         code, out, runs = rp_run(root, name, "both quit\n", "--rp", "online", *args, **env)
         v = rp_verdict(runs, name)
         check(code == 0 and rp_first(v) == "verdict ok", f"rp_pair sim {name}: the run is ok: exit {code}\n{v}\n{out}")
@@ -7504,9 +7508,10 @@ def test_rp_pair_sim_args_reach_env(root):
             ("smsrv", ("--sim-1", "30,0,10", "--sim-2", "40,5,0", "--sim-seed", "0", "--copies", "3"), ("30,0,10", "40,5,0", None)),
             ("smseed", ("--sim-seed", "999999999"), (None, None)),
             ("smdsrv", ("--drop-end-acks", "--copies", "3"), (None, None, None)),
+            ("smrsrv", ("--refuse-loads-2", "4,3", "--copies", "3"), (None, None, None)),
             ("smnone", (), (None, None))):
         (code, out, runs), d = rp_srv_run(root, name, "all quit\n", "--rp", "online", "--server-counts-wait", "10", *args,
-                                          server_dir=os.path.join(root, "np_runs", name), **caller, **kept)
+                                          server_dir=os.path.join(root, "np_runs", name), **caller, **kept, **refs)
         v = rp_verdict(runs, name)
         pub = rp_text(os.path.join(d, "server.pub")).strip()
         check(code == 0 and rp_first(v) == "verdict ok" and pub != "", f"rp_pair sim {name}: the run is ok: exit {code}\n{v}\n{out}")
@@ -7518,6 +7523,8 @@ def test_rp_pair_sim_args_reach_env(root):
                 want["DOA4_RPO_SIM_SEED"] = args[args.index("--sim-seed") + 1]
             if "--drop-end-acks" in args:
                 want.update(drop)
+            if "--refuse-loads-2" in args and n == 2:
+                want["DOA4_RPO_SIM_REFUSE_LOADS"] = "4,3"
             got = rp_rpo_env(runs, name, n)
             check(got == want, f"rp_pair sim {name}, local server: copy {n}'s DOA4_RP* values: {got}, want {want}")
 
@@ -7675,7 +7682,11 @@ def test_rp_pair_sim_and_match_refusals(root):
             ("mr15", (*online, "--freeze-2", "1,5"), "--freeze-2: FOR_S 5 is not below --take-timeout 5"),
             ("mr16", (*online, "--solo", "--sim-2", "1,1,1"), "--sim-2: copy 2 does not run under --solo"),
             ("mr17", (*online, "--solo", "--freeze-2", "1,1"), "--freeze-2: copy 2 does not run under --solo"),
-            ("mr18", ("--drop-end-acks",), "--drop-end-acks works only with --rp online")):
+            ("mr18", ("--drop-end-acks",), "--drop-end-acks works only with --rp online"),
+            ("mr19", ("--refuse-loads-1", "4,3"), "--refuse-loads-1 works only with --rp online"),
+            ("mr20", (*online, "--solo", "--refuse-loads-2", "4,3"), "--refuse-loads-2: copy 2 does not run under --solo"),
+            ("mr21", (*online, "--refuse-loads-2", "0,3"), "--refuse-loads-2 '0,3' is not every,tries (1-999,0-999)"),
+            ("mr22", (*online, "--refuse-loads-1", "4,1000"), "--refuse-loads-1 '4,1000' is not every,tries (1-999,0-999)")):
         code, out, made = rp_refused(root, name, "1 quit\n", *args)
         lines = out.splitlines()
         check(code == 2 and f"verdict refused: {want}" in lines and "nothing was created or started" in lines

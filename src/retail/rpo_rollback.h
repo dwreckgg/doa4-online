@@ -54,6 +54,28 @@ enum class StepDecision : uint8_t {
 inline constexpr int64_t kLoadRetryLimitUs = 500000;
 enum class LoadRefusal : uint8_t { kRetry = 0, kGaveUp = 1 };
 
+// The test switch DOA4_RPO_SIM_REFUSE_LOADS=every,tries (rp_switch.h): what to do to one load attempt. Every `every`-th
+// rollback has its first `tries` attempts refused; tries 0 loses its cut instead. `retry`: an attempt of the same rollback.
+class LoadRefuser {
+ public:
+  enum class Act : uint8_t { kNone, kRefuse, kLoseCut };
+  Act Next(uint32_t every, uint32_t tries, bool retry) {
+    if (every == 0) return Act::kNone;
+    if (!retry) {
+      const bool chosen = ++rollbacks_ % every == 0;
+      if (chosen && tries == 0) return Act::kLoseCut;
+      left_ = chosen ? tries : 0;
+    }
+    if (left_ == 0) return Act::kNone;
+    --left_;
+    return Act::kRefuse;
+  }
+
+ private:
+  uint32_t rollbacks_ = 0;
+  uint32_t left_ = 0;
+};
+
 struct RollbackPlan {
   uint32_t load_cut_tick = 0;
   uint32_t first_resim_tick = 0;

@@ -735,7 +735,7 @@ bool RpoLoadCanRetry(int64_t target_cut_key, RbLoad refused) {
 }
 
 RbLoad LoadRpoCut(::PPCContext& ctx, uint8_t* base, int64_t target_cut_key, int64_t current_cut_key, bool discard_gpu,
-                  std::string* why) {
+                  std::string* why, bool refuse_for_test) {
   if (!CanRollbackToRpoCut(target_cut_key, why)) {
     return RbLoad::kNotLoadable;
   }
@@ -776,7 +776,8 @@ RbLoad LoadRpoCut(::PPCContext& ctx, uint8_t* base, int64_t target_cut_key, int6
     }
     return true;
   };
-  const RbLoad r = TheDriver().LoadCut(&ctx, sizeof ctx, snap.save_frame, apply_fn, &apply);
+  const uint32_t frame = refuse_for_test ? 0u : snap.save_frame;  // 0: no frame (SaveOfNpFrame)
+  const RbLoad r = TheDriver().LoadCut(&ctx, sizeof ctx, frame, apply_fn, &apply);
   if (r == RbLoad::kOk && base != nullptr) {
     const uint32_t post_load_adxf =
         rex::memory::load_and_swap<uint32_t>(base + doa4::np::rules::kAsyncReaderHandleAddr);

@@ -506,8 +506,9 @@ bool CanRollbackToRpoCut(int64_t target_cut_key, std::string* why = nullptr);
 // After LoadRpoCut refused target_cut_key: can the same load work later if no cut is taken until then? False once the
 // driver is off or the cut is lost (out of the ring, marked not loadable, or the window changed since the last cut).
 bool RpoLoadCanRetry(int64_t target_cut_key, RbLoad refused);
+// refuse_for_test: the driver is asked for a frame it never has, so its own refusal path runs (a test switch's).
 RbLoad LoadRpoCut(::PPCContext& ctx, uint8_t* base, int64_t target_cut_key, int64_t current_cut_key, bool discard_gpu,
-                  std::string* why = nullptr);
+                  std::string* why = nullptr, bool refuse_for_test = false);
 // The close sequence (K3, P6): the rollback exe's window listener (dead_or_alive_4_app.h RbCloseListener, put ahead of
 // rex::ReXApp's OnClosing and its TerminateTitle; R216) and OnShutdown's first rollback step. UI thread only; idempotent.
 void Close();

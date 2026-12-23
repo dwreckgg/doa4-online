@@ -29,10 +29,12 @@
 #include "../net/np_rules.h"
 #include "../net/np_session.h"
 #include "../rollback/rb_announce.h"
+#include "../rollback/rb_changed.h"
 #include "../rollback/rb_driver.h"
 #include "../rollback/rb_list.h"
 #include "../rollback/rb_sfx.h"
 #include "rp_hash.h"
+#include "rp_switch.h"
 #include "rpo_addr.h"
 #include "rpo_carrier.h"
 #include "rpo_chat_hooks.h"
@@ -104,6 +106,7 @@ struct RuntimeState {
   uint32_t last_fight_state = 0;
   uint64_t no_pred_async = 0;
   uint64_t no_pred_cut = 0;
+  rb_core::LoadRefuser refuser;  // DOA4_RPO_SIM_REFUSE_LOADS
 };
 
 RuntimeState& St() {
@@ -595,9 +598,17 @@ FrameHeadAction OnFrameHead(::PPCContext& ctx, uint8_t* base) {
     const bool discard_gpu = true;
     const KeepaliveSnapshot keepalive_snap = CaptureRoomKeepalive(base);
     const doa4::online_chat::ChatRollbackSnapshot chat_snap = doa4::rpo::chat::CaptureForRollback(base);
+    rb_core::LoadRefuser::Act sim = rb_core::LoadRefuser::Act::kNone;
+    {
+      const doa4::rp::Switch& sw = doa4::rp::Get();
+      std::lock_guard<std::mutex> lk(s.mu);
+      sim = s.refuser.Next(sw.rpo_sim_refuse_every, sw.rpo_sim_refuse_tries, s.eng.LoadHeld());
+    }
+    if (sim == rb_core::LoadRefuser::Act::kLoseCut) doa4::rb::NoteWindowChanged();
     const int64_t ld0 = NowUs();
     std::string why;
-    const doa4::rb::RbLoad lr = doa4::rb::LoadRpoCut(ctx, base, target_key, current_key, discard_gpu, &why);
+    const doa4::rb::RbLoad lr = doa4::rb::LoadRpoCut(ctx, base, target_key, current_key, discard_gpu, &why,
+                                                     sim == rb_core::LoadRefuser::Act::kRefuse);
     const double ld_us = static_cast<double>(NowUs() - ld0);
     if (lr == doa4::rb::RbLoad::kOk) {
       RestoreRoomKeepalive(base, keepalive_snap);

@@ -177,7 +177,7 @@ bool SimText(std::string_view text) {
 void ParseOnline(const std::function<std::string(const char*)>& env, Switch& s, std::vector<std::string>& problems,
                  bool allow_sim) {
   // Task 5 (MW-13): the network simulator's test switches (Task 8b: the third one); with allow_sim false (the release
-  // build) none of the three variables is asked for, so none is listed or refused
+  // build) none of these variables is asked for, so none is listed or refused
   if (allow_sim) {
     if (const std::string v = env("DOA4_RPO_SIM"); !v.empty()) {
       if (SimText(v)) {
@@ -199,6 +199,17 @@ void ParseOnline(const std::function<std::string(const char*)>& env, Switch& s, 
         s.rpo_sim_drop_end_acks = true;
       } else {
         problems.push_back("DOA4_RPO_SIM_DROP_END_ACKS=" + Printable(v) + " is not 1");
+      }
+    }
+    if (const std::string v = env("DOA4_RPO_SIM_REFUSE_LOADS"); !v.empty()) {
+      const size_t comma = v.find(',');
+      const std::optional<uint32_t> every = Number(v.substr(0, comma));
+      const std::optional<uint32_t> tries = comma == std::string::npos ? std::nullopt : Number(v.substr(comma + 1));
+      if (every && tries && *every >= 1 && *every <= 999 && *tries <= 999) {
+        s.rpo_sim_refuse_every = *every;
+        s.rpo_sim_refuse_tries = *tries;
+      } else {
+        problems.push_back("DOA4_RPO_SIM_REFUSE_LOADS=" + Printable(v) + " is not every,tries (1-999,0-999)");
       }
     }
   }
