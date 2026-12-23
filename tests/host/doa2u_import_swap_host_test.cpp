@@ -444,6 +444,38 @@ void TestSetAside() {
     CHECK(imp::CompleteSwapAtStart(p.ud, nullptr, Fixed()).empty());
     CHECK(Which(p.C) == "first");
   }
+  for (const bool marked : {true, false}) {  // N cannot be renamed after F was moved: F comes back as it was
+    const Aside p(Row(marked ? "aside_second_held" : "aside_second_held_unmarked"));
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    if (!marked) fs::remove(p.FM);
+    const auto before = Snap(p.work);
+    Log log;
+    CHECK(Has(set(p, &log, holding(p.N)), "held"));
+    CHECK(Snap(p.work) == before);
+    CHECK(Snap(p.old).empty());
+    CHECK(log.Any("moved back"));
+    fs::rename(p.N, p.old / "doa2u.new-x");  // the importer's leftover rule, then a cancel
+    fs::remove(p.M);
+    CHECK(imp::CompleteSwapAtStart(p.ud, nullptr, Fixed()).empty());
+    CHECK(marked ? Which(p.C) == "first" : !fs::exists(p.C));
+  }
+  {
+    const Aside p(Row("aside_second_held_no_way_back"));  // and F cannot be moved back either: said, nothing lost
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    imp::SwapSeams seams = Fixed();
+    seams.rename = [&](const fs::path& from, const fs::path& to, std::string* why) {
+      if (from == p.F) return imp::RenameNoReplace(from, to, why);
+      *why = "held";
+      return false;
+    };
+    Log log;
+    CHECK(Has(set(p, &log, seams), "held"));
+    CHECK(log.Any("could not be moved back"));
+    CHECK(Which(p.old / ("doa2u.new-" + kStamp)) == "first");
+    CHECK(Which(p.N) == "second" && fs::exists(p.M) && !fs::exists(p.FM));
+  }
   {
     const Aside p(Row("aside_damaged"));  // N is damaged: it does not push the whole F away
     MakeFinished(p.F, p.FM, "first");

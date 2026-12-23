@@ -83,7 +83,7 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const std::filesystem::
 // renamed and M is removed last, so a crash between any two steps leaves a state the table above puts in place. An F
 // already there is older and goes to costumes_old/doa2u.new-<stamp>[-n], unless N is not whole and F is not damaged: then
 // N is not set aside. "" when done or when there is nothing to set aside, else why not (N, M, F and FM are then as they
-// were).
+// were: an F that was moved before N could not be renamed is moved back).
 std::string SetFinishedAside(const SwapGame& game, const std::filesystem::path& user_data,
                              std::function<void(const std::string&)> log, const SwapSeams& seams = {});
 

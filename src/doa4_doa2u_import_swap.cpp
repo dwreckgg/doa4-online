@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -105,10 +106,11 @@ int LooksOf(const std::string& line) {
 
 // A library that waits (N or F) out of the way: to costumes_old/<id>.new-<stamp>[-n] (importer.py's name for a library
 // it moves away), then its marker removed. False with *why when it could not be moved; the marker then stays, so the
-// library is not lost. `reason` is for the log.
+// library is not lost. `reason` is for the log. *moved_to, when given: where it is now.
 bool ArchiveAside(const fs::path& from, const fs::path& marker, const fs::path& old, const std::string& id,
                   const std::string& stamp, const RenameFn& rename, const char* reason,
-                  const std::function<void(const std::string&)>& say, std::string* why) {
+                  const std::function<void(const std::string&)>& say, std::string* why,
+                  fs::path* moved_to = nullptr) {
   if (LExists(from)) {
     std::error_code mk;
     fs::create_directories(old, mk);
@@ -117,6 +119,7 @@ bool ArchiveAside(const fs::path& from, const fs::path& marker, const fs::path& 
     say(Utf8(from) + (moved ? " moved to " + Utf8(dest) + " (" + reason + ")"
                             : " could not be moved to " + Utf8(dest) + " (" + *why + ")"));
     if (!moved) return false;
+    if (moved_to) *moved_to = dest;
   }
   std::error_code rm;
   fs::remove(marker, rm);
@@ -175,7 +178,8 @@ std::string SetFinishedAside(const SwapGame& game, const fs::path& user_data,
   const fs::path F = work / (id + ".finished"), FM = work / (id + ".finished.ready");
   std::error_code ec;
   if (!fs::is_directory(N, ec) || !MarkerMatches(M, N)) return std::string();
-  std::string why;
+  std::string why, f_marker;
+  fs::path archived;  // where F went
   if (LExists(F)) {  // an earlier one still; renaming N needs the name free, so F itself must go
     if (MarkerMatches(FM, F)) {
       LibraryState n_state, f_state = LibraryState::kDamaged;
@@ -185,16 +189,33 @@ std::string SetFinishedAside(const SwapGame& game, const fs::path& user_data,
         return Utf8(N) + (n_state == LibraryState::kDamaged ? " is damaged (" : " was not set aside (") + problem + ")";
       }
     }
+    std::ifstream in(FM, std::ios::binary);
+    f_marker.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    in.close();
     const std::string stamp = seams.stamp ? seams.stamp() : LocalStamp();
-    if (!ArchiveAside(F, FM, user_data / "costumes_old", id, stamp, rename, kNewer, say, &why)) {
+    if (!ArchiveAside(F, FM, user_data / "costumes_old", id, stamp, rename, kNewer, say, &why, &archived)) {
       return Utf8(F) + " could not be moved away (" + why + ")";
     }
   }
+  // N does not become F after all: the earlier F comes back with its marker, or a cancel would leave neither of them.
+  const auto give_back = [&] {
+    fs::remove(FM, ec);
+    if (archived.empty()) return;
+    std::string back_why;
+    if (!rename(archived, F, &back_why)) {
+      say(Utf8(archived) + " could not be moved back to " + Utf8(F) + " (" + back_why + ")");
+      return;
+    }
+    if (!f_marker.empty()) std::ofstream(FM, std::ios::binary) << f_marker;
+    say(Utf8(archived) + " moved back to " + Utf8(F));
+  };
   if (!fs::copy_file(M, FM, fs::copy_options::overwrite_existing, ec) || ec) {
-    return Utf8(FM) + " could not be written (" + ec.message() + ")";
+    why = Utf8(FM) + " could not be written (" + ec.message() + ")";
+    give_back();
+    return why;
   }
   if (!rename(N, F, &why)) {
-    fs::remove(FM, ec);
+    give_back();
     return Utf8(N) + " could not be renamed to " + Utf8(F) + " (" + why + ")";
   }
   if (!fs::remove(M, ec) || ec) say(Utf8(M) + " could not be removed (" + ec.message() + ")");  // names no library now
