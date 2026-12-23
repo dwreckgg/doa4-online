@@ -1665,6 +1665,36 @@ static void TestUnreadableFileChangesNothing() {
   up::ResetForTest();
 }
 
+// The repair could read every file at first. Then it cannot replace the exe, and by now another program has opened a file so
+// that it cannot be read, though it could be renamed: nobody knows what it is, so nothing is undone either.
+static void TestNoUndoWhileAFileCannotBeRead() {
+  static fs::path d;
+  static std::vector<std::unique_ptr<Held>> held;
+  up::ResetForTest();
+  up::SetReadPatienceForTest(100);
+  d = NewDir("undo_unread");
+  MakeCut(d);
+  CutAt(d, "rename SDL3.dll");
+  doa4::durable::SetTraceForTest([](const char* s, const fs::path& p) {
+    if (std::string(s) != "rename" || p != d / "rexapp.dll" || !held.empty()) return;
+    held.push_back(std::make_unique<Held>(d / "dead_or_alive_4.exe", FILE_SHARE_READ));
+    held.push_back(std::make_unique<Held>(d / "SDL3.dll", FILE_SHARE_WRITE | FILE_SHARE_DELETE));
+  });
+  const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+  doa4::durable::SetTraceForTest(nullptr);
+  CHECK(held.size() == 2);
+  held.clear();
+  CHECK(r.later && r.complete && !r.relaunch);
+  CHECK(Holds(d / "SDL3.dll", "new sdl") && Holds(d / "SDL3.dll.old", "old sdl"));
+  CHECK(Exists(d / "update_swap.txt") && Exists(CutStaging(d) / up::kSumsName));
+  up::SetReadPatienceForTest(3000);
+  const up::StartCleanUp next = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+  CHECK(next.relaunch);
+  ExpectOneSet("undo while unread", 0, d, ".old", next);
+  CHECK_EQ(WhichSet(d), "new");
+  up::ResetForTest();
+}
+
 // The undo puts the exe back last. When a file before it cannot be put back, the exe stays the new one: an old exe up to
 // 0.4.46 would delete the .old files at its start, and with them the only way back.
 static void TestUndoStopsAtTheFirstFailure() {
@@ -1883,6 +1913,7 @@ int main(int argc, char** argv) {
   TestNoteFromBeforeAnotherOlderSwap();
 #if defined(_WIN32)
   TestUnreadableFileChangesNothing();
+  TestNoUndoWhileAFileCannotBeRead();
   TestUndoStopsAtTheFirstFailure();
   TestNoteHeldForAMoment();
 #endif
