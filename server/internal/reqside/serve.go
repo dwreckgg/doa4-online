@@ -1312,23 +1312,13 @@ func (s *Server) dispatch(c *conn, f wire.Frame) bool {
 		if st != rooms.StatusDone {
 			return s.reply(c, wire.TypeRoomProbeGrant, wire.RoomProbeGrant{Req: f.Seq, Status: st})
 		}
-		var hostIp [4]byte
-		var hostPort uint16
-		if hostNum != 0 {
-			if p := s.ep.Load(); p != nil {
-				if ap, ok := (*p)(hostNum); ok && ap.Addr().Unmap().Is4() {
-					hostIp, hostPort = ap.Addr().Unmap().As4(), ap.Port()
-				}
-			}
-		}
 		if bypass {
+			// No probe is needed, so the host's address stays private: the game
+			// joins at max_ping_ms 0 and reads no other field.
 			return s.reply(c, wire.TypeRoomProbeGrant, wire.RoomProbeGrant{
 				Req:        f.Seq,
 				Status:     rooms.StatusDone,
-				MaxPingMs:  0,
 				HostNumber: hostNum,
-				HostIp:     hostIp,
-				HostPort:   hostPort,
 			})
 		}
 		ps := s.preProbeStore()
@@ -1338,6 +1328,13 @@ func (s *Server) dispatch(c *conn, f wire.Frame) bool {
 		tok, ok := ps.IssuePreProbePermit(m.Sid, n, hostNum, maxPingMs)
 		if !ok {
 			return s.reply(c, wire.TypeRoomProbeGrant, wire.RoomProbeGrant{Req: f.Seq, Status: rooms.StatusRefused})
+		}
+		var hostIp [4]byte
+		var hostPort uint16
+		if p := s.ep.Load(); p != nil {
+			if ap, ok := (*p)(hostNum); ok && ap.Addr().Unmap().Is4() {
+				hostIp, hostPort = ap.Addr().Unmap().As4(), ap.Port()
+			}
 		}
 		return s.reply(c, wire.TypeRoomProbeGrant, wire.RoomProbeGrant{
 			Req:        f.Seq,
