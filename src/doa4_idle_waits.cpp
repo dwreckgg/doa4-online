@@ -123,8 +123,7 @@ REX_HOOK_RAW(sub_8275A0B8) {
       rex::gpu::IXenosTitleControl* const stats_cp = g_cp.load(std::memory_order_relaxed);
       rex::pace_stats::GpuTimingStats stats{};
       if (stats_cp && stats_cp->GetGpuTimingStats(&stats)) {
-        const auto gtr = t_lls_guard.RecordGpuStats(active_rate, stats.gpu_timestamps_valid, stats.guest_swap_count,
-                                                    stats.window_frames, stats.gpu_frame_ms, stats.gpu_thread_cpu_ms);
+        const auto gtr = t_lls_guard.RecordGpuStats(active_rate, stats);
         if (gtr == iw::LowLatencySyncGuard::Transition::kStoodDownGpu) {
           REXLOG_INFO(
               "[doa4][SYNC] low-latency sync stood down to 2-slot (gpu={:.2f} ms, gpu_thread={:.2f} ms at {} fps)",

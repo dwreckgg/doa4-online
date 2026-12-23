@@ -9,8 +9,10 @@
 
 #pragma once
 
+#include <bit>
 #include <chrono>
 #include <cstdint>
+#include <initializer_list>
 
 namespace doa4::idle_wait {
 
@@ -36,6 +38,10 @@ inline constexpr int64_t kLlsOverrunMaxUs = 42000;     // <= 42 ms excludes 50 m
 inline constexpr int64_t kLlsOverrunMinWaitUs = 4000;  // >= 4 ms fence wait excludes pure CPU/network stalls
 inline constexpr uint32_t kLlsOverrunWindow = 60;      // 1 s sliding swap window
 inline constexpr uint32_t kLlsOverrunLimit = 12;       // >= 12 overruns in 60 swaps -> stand down
+inline constexpr int64_t kLlsNominalSwapUs = 16667;    // one guest frame at 60 Hz (the guest runs at 60 at every host rate)
+inline constexpr int64_t kLlsSlowMeanUs = 17000;       // a block averaging more is too slow (58.8 fps; a 59 Hz display is 16949)
+inline constexpr uint32_t kLlsSlowBlockSwaps = 300;    // 5 s; the slowest healthy block recorded averaged 16758 us
+inline constexpr uint32_t kLlsSlowBlocks = 2;          // consecutive slow blocks before stand-down (one hitch is one block)
 inline constexpr uint32_t kLlsOverrunCooldownSwaps = 3600;  // 60 s before one retry after overrun stand-down
 inline constexpr uint32_t kLlsMaxOverrunTrips = 2;     // latch off for session after 2 overrun trips (no oscillation)
 
@@ -144,8 +150,9 @@ class LowLatencySyncGuard {
     win_[win_pos_] = is_overrun;
     overruns_ += is_overrun;
     win_pos_ = (win_pos_ + 1u) % kLlsOverrunWindow;
+    const bool too_slow = RecordRate(dt_return_us, wait_us);
 
-    if (overruns_ >= kLlsOverrunLimit) {
+    if (overruns_ >= kLlsOverrunLimit || too_slow) {
       stood_down_ = true;
       reason_ = StanddownReason::kFrameOverrun;
       ++overrun_trips_;
@@ -156,15 +163,28 @@ class LowLatencySyncGuard {
     return Transition::kNone;
   }
 
-  // Called periodically with the latest IXenosTitleControl::GetGpuTimingStats snapshot.
-  // snapshot_swap_count deduplicates repeated reads of the same harvested GPU timing window.
-  Transition RecordGpuStats(int32_t active_rate, bool timestamps_valid, uint64_t snapshot_swap_count,
-                            uint64_t window_frames, double gpu_frame_ms, double gpu_thread_cpu_ms) {
+  // Called periodically with what IXenosTitleControl::GetGpuTimingStats answered (rex::pace_stats::GpuTimingStats; a
+  // template because this header has no SDK include). Its running totals (guest_swap_count, command_submissions) are
+  // live and move on every read, so the window is told apart by its own measurements. The Vulkan backend never sets
+  // gpu_timestamps_valid: there RecordSwap is the only rule.
+  template <class Stats>
+  Transition RecordGpuStats(int32_t active_rate, const Stats& s) {
+    uint64_t window_id = s.window_submissions;
+    for (const double measured : {s.window_seconds, s.gpu_frame_ms, s.gpu_thread_cpu_ms}) {
+      window_id = window_id * 0x100000001B3u ^ std::bit_cast<uint64_t>(measured);
+    }
+    return RecordGpuStats(active_rate, s.gpu_timestamps_valid, window_id, s.window_frames, s.gpu_frame_ms,
+                          s.gpu_thread_cpu_ms);
+  }
+
+  // window_id: the same for every read of one harvested GPU timing window, so each window counts once.
+  Transition RecordGpuStats(int32_t active_rate, bool timestamps_valid, uint64_t window_id, uint64_t window_frames,
+                            double gpu_frame_ms, double gpu_thread_cpu_ms) {
     if (!timestamps_valid || window_frames < kLlsGpuMinFrames || !RateSupported(active_rate)) {
       return Transition::kNone;
     }
-    if (snapshot_swap_count == last_stats_swap_) return Transition::kNone;
-    last_stats_swap_ = snapshot_swap_count;
+    if (window_id == last_window_id_) return Transition::kNone;
+    last_window_id_ = window_id;
 
     // At 120 fps, gpu_thread_cpu_ms includes post-present MakePredicted and high-res SlotTarget waits (~5-7 ms on fast
     // PCs) that run after the real frame is already on screen; gate 120 fps tightly on hardware gpu_frame_ms (5.5/4.0 ms)
@@ -212,6 +232,24 @@ class LowLatencySyncGuard {
     for (uint8_t& slot : win_) slot = 0;
     win_pos_ = 0;
     overruns_ = 0;
+    block_us_ = 0;
+    block_swaps_ = 0;
+    slow_blocks_ = 0;
+  }
+
+  // The average swap interval, in blocks: a PC held at 55 or 58 fps misses every frame by less than kLlsOverrunMinUs.
+  // Every swap counts, so a late frame and its catch-up frame cancel out; a swap held up outside the fence wait (a peer,
+  // the online pacer) counts as on time, and slow motion and loads (> kLlsOverrunMaxUs) do not count at all. True when
+  // the last kLlsSlowBlocks blocks were all too slow.
+  bool RecordRate(int64_t dt_return_us, int64_t wait_us) {
+    if (dt_return_us > kLlsOverrunMaxUs) return false;
+    const bool held_elsewhere = dt_return_us > kLlsNominalSwapUs && wait_us < kLlsOverrunMinWaitUs;
+    block_us_ += held_elsewhere ? kLlsNominalSwapUs : dt_return_us;
+    if (++block_swaps_ < kLlsSlowBlockSwaps) return false;
+    slow_blocks_ = block_us_ > kLlsSlowMeanUs * kLlsSlowBlockSwaps ? slow_blocks_ + 1 : 0;
+    block_us_ = 0;
+    block_swaps_ = 0;
+    return slow_blocks_ >= kLlsSlowBlocks;
   }
 
   bool stood_down_ = false;
@@ -223,7 +261,10 @@ class LowLatencySyncGuard {
   uint32_t cooldown_swaps_ = 0;
   uint32_t hot_windows_ = 0;
   uint32_t cool_windows_ = 0;
-  uint64_t last_stats_swap_ = 0;
+  uint64_t last_window_id_ = 0;
+  int64_t block_us_ = 0;
+  uint32_t block_swaps_ = 0;
+  uint32_t slow_blocks_ = 0;
 };
 
 }  // namespace doa4::idle_wait
