@@ -1597,7 +1597,13 @@ static void TestInstalledFiles() {
       {"installed_busy", 4, true, "", "costumes/doa3/a.tpr", Outcome::kKeptInstalled,
        "fewer costumes (4) than the ones you have (5)."},
       {"installed_busy_manifest", 6, true, "", "costumes/doa3/manifest.txt", Outcome::kKeptInstalled,
-       "fewer costumes or hairstyles than the ones you have."},
+       "1 costume could not be converted, and this import could not be compared with the costumes you have. The ones you "
+       "have stay in use."},
+      {"new_busy_manifest", 1, true, "", "costumes_work/doa3.new/manifest.txt", Outcome::kKeptInstalled,
+       "1 costume could not be converted, and this import could not be compared with the costumes you have. The ones you "
+       "have stay in use."},
+      {"new_busy_repairs", 1, true, "a.tpr", "costumes_work/doa3.new/manifest.txt", Outcome::kReady,
+       "Importing again after the restart may fix it."},
 #endif
   };
   const std::string file_line = "file a.tpr 3 a9993e364706816aba3e25717850c26c9cd0d89d\n";  // "abc"

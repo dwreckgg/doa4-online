@@ -325,7 +325,7 @@ struct FlowBridge {
   }
 
   // As the DOA2U flow's: some costumes failed and the new library has fewer costumes or looks than the installed one ->
-  // kKeptInstalled.
+  // kKeptInstalled; also when either manifest cannot be read now.
   static void CheckFailures(const std::shared_ptr<Run>& run, Result& r) {
     const std::optional<ImportFailures> failures = ReadFailures(r.report);
     if (!failures) {
@@ -340,13 +340,18 @@ struct FlowBridge {
         doa2u_import::CountCostumes(run->user_data / "costumes_work" / "doa3.new");
     const std::optional<LibrarySize> have = doa2u_import::CountInstalled(
         kSwapGame, run->user_data, [&run](const std::string& line) { PostLog(run, line); });
-    if (!made || !have || !made->Less(*have)) return;
+    if (!have || (made && !made->Less(*have))) return;
+    r.outcome = Outcome::kKeptInstalled;
+    if (!made || have->unread) {
+      PostLog(run, std::string("the ") + (made ? "installed" : "new") + " library's manifest.txt cannot be read, so the "
+                       "two cannot be compared: the installed one stays");
+      return;
+    }
     PostLog(run, "the new library has " + std::to_string(made->costumes) + " costumes and " +
                      std::to_string(made->looks) + " looks, the installed one " + std::to_string(have->costumes) +
                      " and " + std::to_string(have->looks) + ": the installed one stays");
     r.new_costumes = made->costumes;
     r.kept_costumes = have->costumes;
-    r.outcome = Outcome::kKeptInstalled;
   }
 
   // True when no ready marker is left.
@@ -455,11 +460,13 @@ std::vector<std::string> ResultLinesFor(const Result& r, const fs::path& user_da
       }
       break;
     case Outcome::kKeptInstalled:
-      lines.push_back(FailedText(r.failures) + ", so this import has fewer costumes " +
-                      (r.new_costumes < r.kept_costumes
-                           ? "(" + std::to_string(r.new_costumes) + ") than the ones you have (" +
-                                 std::to_string(r.kept_costumes) + ")"
-                           : std::string("or hairstyles than the ones you have")) +
+      lines.push_back(FailedText(r.failures) +
+                      (r.kept_costumes == 0
+                           ? std::string(", and this import could not be compared with the costumes you have")
+                       : r.new_costumes < r.kept_costumes
+                           ? ", so this import has fewer costumes (" + std::to_string(r.new_costumes) +
+                                 ") than the ones you have (" + std::to_string(r.kept_costumes) + ")"
+                           : std::string(", so this import has fewer costumes or hairstyles than the ones you have")) +
                       ". The ones you have stay in use.");
       lines.emplace_back("Importing again may fix it.");
       if (!r.log.empty()) lines.push_back("Log: " + Utf8(r.log));

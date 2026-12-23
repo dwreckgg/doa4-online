@@ -374,7 +374,7 @@ struct FlowBridge {
   // report into r.failures; when some failed and the new library has fewer costumes or fewer looks than the installed
   // one (a model that fails often costs its outfits hairstyles, not the outfits), r becomes kKeptInstalled. Without a
   // readable report nothing is known: r stays as it is, with a log line. An installed library with a damaged file never
-  // stops the import that repairs it.
+  // stops the import that repairs it. When either manifest cannot be read now, the installed library stays.
   static void CheckFailures(const std::shared_ptr<Run>& run, Result& r) {
     const std::optional<ImportFailures> failures = ReadFailures(r.report);
     if (!failures) {
@@ -387,13 +387,18 @@ struct FlowBridge {
     const std::optional<LibrarySize> made = CountCostumes(run->user_data / "costumes_work" / "doa2u.new");
     const std::optional<LibrarySize> have =
         CountInstalled(kSwapGame, run->user_data, [&run](const std::string& line) { PostLog(run, line); });
-    if (!made || !have || !made->Less(*have)) return;
+    if (!have || (made && !made->Less(*have))) return;
+    r.outcome = Outcome::kKeptInstalled;
+    if (!made || have->unread) {
+      PostLog(run, std::string("the ") + (made ? "installed" : "new") + " library's manifest.txt cannot be read, so the "
+                       "two cannot be compared: the installed one stays");
+      return;
+    }
     PostLog(run, "the new library has " + std::to_string(made->costumes) + " costumes and " +
                      std::to_string(made->looks) + " looks, the installed one " + std::to_string(have->costumes) +
                      " and " + std::to_string(have->looks) + ": the installed one stays");
     r.new_costumes = made->costumes;
     r.kept_costumes = have->costumes;
-    r.outcome = Outcome::kKeptInstalled;
   }
 
   // OP-SDD39 (final review A, I-1). importer.py writes M (version file, then M) before its sweep and its "@result
@@ -646,11 +651,13 @@ std::vector<std::string> ResultLinesFor(const Result& r, const fs::path& user_da
       }
       break;
     case Outcome::kKeptInstalled:
-      lines.push_back(FailedText(r.failures) + ", so this import has fewer costumes " +
-                      (r.new_costumes < r.kept_costumes
-                           ? "(" + std::to_string(r.new_costumes) + ") than the ones you have (" +
-                                 std::to_string(r.kept_costumes) + ")"
-                           : std::string("or hairstyles than the ones you have")) +
+      lines.push_back(FailedText(r.failures) +
+                      (r.kept_costumes == 0
+                           ? std::string(", and this import could not be compared with the costumes you have")
+                       : r.new_costumes < r.kept_costumes
+                           ? ", so this import has fewer costumes (" + std::to_string(r.new_costumes) +
+                                 ") than the ones you have (" + std::to_string(r.kept_costumes) + ")"
+                           : std::string(", so this import has fewer costumes or hairstyles than the ones you have")) +
                       ". The ones you have stay in use.");
       lines.emplace_back("Importing again may fix it.");
       if (!r.log.empty()) lines.push_back("Log: " + Utf8(r.log));

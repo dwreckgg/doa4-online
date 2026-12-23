@@ -2169,6 +2169,8 @@ struct FailedRun {
   std::unique_ptr<Flow> flow;
   fs::path N, M, C;
   std::string made_rows = "none";
+  fs::path busy;  // a file that nothing else can read while the import is judged
+  std::FILE* alone = nullptr;
   FailedRun(const std::string& what, int made, int have, const std::string& report, bool image = false,
             const std::string& have_rows = "none") {
     e = MakeEnv(what);
@@ -2186,6 +2188,13 @@ struct FailedRun {
       WriteFile(M, "marker of the new library\n");
       if (!report.empty()) WriteFile(report_path, report);
       if (hold_marker) held.open(M, std::ios::binary);
+#if defined(_WIN32)
+      for (int i = 0; i < 100 && !busy.empty() && !alone; ++i) {  // the PC's own scanner may hold a file just written
+        if (i > 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        alone = _fsopen(busy.string().c_str(), "rb", _SH_DENYRW);
+      }
+      CHECK(busy.empty() || alone != nullptr);
+#endif
     };
     if (image) WriteFile(e.root / "d.iso", "x");
     source = image ? e.root / "d.iso" : e.src;
@@ -2198,6 +2207,8 @@ struct FailedRun {
     flow->SetSource(source);
     CHECK(flow->Start(e.game, e.ud, e.exe));
     CHECK(flow->result().has_value());
+    if (alone) std::fclose(alone);
+    alone = nullptr;
   }
   bool Is(Outcome o) const { return flow->result() && flow->result()->outcome == o; }
 };
@@ -2269,19 +2280,34 @@ static void TestFailedCostumes() {
   for (const char* name : {"outfit.tpr", "manifest.txt"}) {
     g_row = name[0] == 'o' ? "failed_installed_busy" : "failed_installed_busy_manifest";
     FailedRun x("failed_busy", 4, 5, ReportText(true, false));
-    std::FILE* held = nullptr;
-    for (int i = 0; i < 100 && !held; ++i) {  // the PC's own scanner may hold a file just written
-      if (i > 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
-      held = _fsopen((x.C / name).string().c_str(), "rb", _SH_DENYRW);
-    }
-    CHECK(held != nullptr);
+    x.busy = x.C / name;
     x.Go();
-    if (held) std::fclose(held);
     CHECK(x.Is(Outcome::kKeptInstalled));
     CHECK(!fs::exists(x.M));
     CHECK(AnyHas(x.flow->ResultLines(), name[0] == 'o' ? "fewer costumes (4) than the ones you have (5)."
-                                                       : "fewer costumes or hairstyles than the ones you have."));
+                                                       : "could not be compared with the costumes you have."));
     CHECK(AnyHas(x.f.logs, std::string(name) + " cannot be read right now"));
+  }
+  // The new library's manifest cannot be read just now, so its size is not known: with failures the installed one stays.
+  g_row = "failed_new_busy";
+  {
+    FailedRun x("failed_new_busy", 1, 20, ReportText(true, false));
+    x.busy = x.N / "manifest.txt";
+    x.Go();
+    CHECK(x.Is(Outcome::kKeptInstalled));
+    CHECK(!fs::exists(x.M));
+    CHECK_LINES(x.flow->ResultLines(),
+                (Lines{"2 costumes could not be converted, and this import could not be compared with the costumes you "
+                       "have. The ones you have stay in use.",
+                       "Importing again may fix it.", "Log: " + doa4::Utf8(LogOf(x.e))}));
+  }
+  g_row = "failed_new_busy_first";  // nothing installed: ready, as ever
+  {
+    FailedRun x("failed_new_busy_first", 1, -1, ReportText(true, false));
+    x.busy = x.N / "manifest.txt";
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(fs::exists(x.M));
   }
 #endif
   g_row = "failed_nothing_installed";

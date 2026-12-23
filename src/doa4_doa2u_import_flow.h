@@ -140,7 +140,8 @@ struct Result {
   // kDownloadFailed / kUnpackFailed: GetResult::cause, copied by the worker; picks ResultLinesFor's advice sentence
   doa2u_importer::FailCause cause = doa2u_importer::FailCause::kNone;
   ImportFailures failures;                  // kReady and kKeptInstalled: what the report says failed
-  int new_costumes = 0, kept_costumes = 0;  // kKeptInstalled: this import's costumes, and those of the library kept
+  // kKeptInstalled: this import's costumes, and those of the library kept; both 0 when they could not be compared
+  int new_costumes = 0, kept_costumes = 0;
 };
 
 // What the worker shows while it runs. step kImporter carries the importer's last @phase word and @progress numbers
