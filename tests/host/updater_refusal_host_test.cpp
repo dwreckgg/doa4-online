@@ -1445,6 +1445,8 @@ static std::map<std::string, std::string> PlayersFiles(const fs::path& d) {
 static void ExpectLeftAlone(const char* what, const fs::path& d, const std::map<std::string, std::string>& before) {
   const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
   CHECK(r.complete && !r.relaunch && !r.later);
+  CHECK(r.notes.size() == 1 && r.notes[0].find("if the game does not work, install it again from the GitHub Releases page") !=
+                                   std::string::npos);
   const auto after = PlayersFiles(d);
   CHECK(after == before);
   if (after != before)

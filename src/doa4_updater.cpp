@@ -1505,10 +1505,10 @@ StartCleanUp RepairSwap(const fs::path& dir, Platform platform) {
   (void)PatientText(s.source / kSumsName, until, &sums);
   if (!all(is_new) && !all(is_old)) {
     if (by_hand || !half_way) {
-      r.notes.push_back(by_hand ? "An update was cut off, and the game's files were replaced by others since then: they stay "
-                                  "as they are."
-                                : "The new version was installed, but a file of it is missing since then: if the game does "
-                                  "not work, install it again from the GitHub Releases page.");
+      r.notes.push_back(std::string(by_hand ? "An update was cut off, and the game's files were replaced by others since "
+                                              "then. They stay as they are"
+                                            : "The new version was installed, but a file of it is missing since then") +
+                        ": if the game does not work, install it again from the GitHub Releases page.");
       EndSwap(dir);
       return r;
     }
