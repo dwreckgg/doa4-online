@@ -1848,9 +1848,15 @@ static void TestNoteStaysWhenTheUndoFails() {
 }
 #endif
 
+// The repository's root: works whether __FILE__ is absolute (Windows .bat) or repo-relative (POSIX runner, cwd tests/host).
+static fs::path RepoRoot() {
+  const fs::path file(__FILE__);
+  return file.is_absolute() ? file.parent_path().parent_path().parent_path() : fs::path("..") / "..";
+}
+
 // The app side, read from the source: the repair comes before anything else at start, and the title deletes the .old files.
 static void TestAppRepairsFirst() {
-  const std::string app = OrNothing(fs::path(__FILE__).parent_path().parent_path().parent_path() / "src" / "dead_or_alive_4_app.h");
+  const std::string app = OrNothing(RepoRoot() / "src" / "dead_or_alive_4_app.h");
   const size_t configure = app.find("OnConfigure(rex::SettingsRegistry& settings) override {");
   const size_t wait = app.find("doa4_wait_for_previous_instance();", configure);
   const size_t clean = app.find("doa4::updater::CleanUpAtStart(", configure);

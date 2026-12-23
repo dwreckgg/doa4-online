@@ -1467,10 +1467,16 @@ static void TestNoteOfAnotherKind() {
   CHECK(ReadFileBytes(pc.exe_dir() / "user" / "save.dat") == "REAL");
 }
 
+// The repository's root: works whether __FILE__ is absolute (Windows .bat) or repo-relative (POSIX runner, cwd tests/host).
+static fs::path RepoRoot() {
+  const fs::path file(__FILE__);
+  return file.is_absolute() ? file.parent_path().parent_path().parent_path() : fs::path("..") / "..";
+}
+
 // The app side, read from the source: the recovery runs between the first read of the settings and the choice of the
 // folder, and the dialog moves by MoveItem with a commit.
 static void TestAppFinishesTheMoveBeforeItChooses() {
-  const fs::path src = fs::path(__FILE__).parent_path().parent_path().parent_path() / "src";
+  const fs::path src = RepoRoot() / "src";
   const std::string app = ReadFileBytes(src / "dead_or_alive_4_app.h");
   const size_t clean = app.find("doa4::portable::CleanUpMigratingAtStart(");
   const size_t read = app.find("doa4::sdk::LoadLocalCvarsFromToml(ConfigPath())");

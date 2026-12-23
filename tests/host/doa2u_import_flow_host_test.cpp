@@ -2579,6 +2579,12 @@ static void TestReimportNotePin() {
   CHECK(ReimportNote(ud, exe, 4).empty());  // nothing installed
 }
 
+// The repository's root: works whether __FILE__ is absolute (Windows .bat) or repo-relative (POSIX runner, cwd tests/host).
+static fs::path RepoRoot() {
+  const fs::path file(__FILE__);
+  return file.is_absolute() ? file.parent_path().parent_path().parent_path() : fs::path("..") / "..";
+}
+
 // 0.4.46 review B2: the note compares conversion_version too (a fix of the converted models raises only that number).
 static void TestReimportNoteConversion() {
   const auto versions = [](int conversion, int library) {
@@ -2630,7 +2636,7 @@ static void TestReimportNoteConversion() {
   // nobody sees a new note, before the importer download or after it.
   g_row = "doa2u_today_no_new_note";
   {
-    const fs::path tree = fs::path(__FILE__).parent_path().parent_path().parent_path();
+    const fs::path tree = RepoRoot();
     const fs::path ours = tree / "tools" / "doa2u_importer" / "data" / "version.json";
     const std::optional<int> conversion = ReadConversionVersion(ours), library = ReadLibraryVersion(ours);
     CHECK(conversion == 1);  // when this fails, a model fix raised it: players do get the note then, and this row goes

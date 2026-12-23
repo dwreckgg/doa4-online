@@ -677,6 +677,12 @@ static void TestLibraryVersion() {
 
 static std::string ReadAll(const fs::path& p);  // below
 
+// The repository's root: works whether __FILE__ is absolute (Windows .bat) or repo-relative (POSIX runner, cwd tests/host).
+static fs::path RepoRoot() {
+  const fs::path file(__FILE__);
+  return file.is_absolute() ? file.parent_path().parent_path().parent_path() : fs::path("..") / "..";
+}
+
 // 0.4.46 review B2: DOA3's library_version was 1 from its first release on while its conversion_version went up with
 // every model fix, so a library with old models never got the note.
 static void TestReimportNoteConversion() {
@@ -684,7 +690,7 @@ static void TestReimportNoteConversion() {
   const auto versions = [](int conversion) {
     return "{\"conversion_version\": " + std::to_string(conversion) + ", \"library_version\": 1}\n";
   };
-  const fs::path tree = fs::path(__FILE__).parent_path().parent_path().parent_path();
+  const fs::path tree = RepoRoot();
   const fs::path ours = tree / "tools" / "doa3_importer" / "data" / "version.json";
   const int now = ReadConversionVersion(ours).value_or(0);
   dl::Pin pin;
