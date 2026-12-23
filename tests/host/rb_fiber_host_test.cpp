@@ -19,7 +19,9 @@
 //       its saved bounds: each exits 3 (abort) with the guard's ERROR line, reason "frame"; a flow another thread is
 //       on (fix 1, K1): exits 3 with reason "running"; a valid switch exits 0 (the route's own control); an entry that
 //       returns exits 3 with FlowStart's line; an access violation on a flow reaches the process's top-level filter
-//       (FlowStart's __except, as a Win32 fiber's start routine has one) and exits 0xC0000005;
+//       (FlowStart's __except, as a Win32 fiber's start routine has one) and exits 0xC0000005; a thread stop thrown on
+//       a flow ends the process with 0xE06D7363 when nothing catches it there (control "stop_raw"), and with
+//       doa4::FiberBodyStopped it reaches the initial flow, which throws it again on the thread's own stack ("stop");
 //   (k) FlowDelete and the free list: a suspended flow goes on the list and FlowCreate takes it back (same block);
 //       refusals (initial, running, already free); a failed allocation returns null and counts nothing;
 //   (d) SaveFibers, run on, LoadFibers, switch: it resumes from the saved point with the saved values; three hops
@@ -38,6 +40,7 @@
 //   (s) GetFiberStats: counts and the headroom (lowest saved rsp minus limit) after the groups above.
 // A watchdog ends the program with a FAIL line and the FAILED summary when it runs over 120 s.
 
+#include "../../src/doa4_fiber_stop.h"
 #include "../../src/rollback/rb_fiber.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -55,6 +58,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -447,6 +451,45 @@ void AvEntry(void*) {
   *p = 1;
 }
 void ReturnEntry(void*) {}
+
+// Children "stop_raw" and "stop": the SDK's way to end a thread (a throw caught at the thread's entry) met on a flow.
+// GuestStop stands for rex::ThreadStop; StopGuest for a guest body whose kernel call throws, two frames down.
+struct GuestStop {
+  int exit_code = 0;
+};
+std::atomic<bool> g_stop_pending{false};
+int g_stop_code = 0;
+std::atomic<int> g_stop_unwound{0};
+struct CountUnwind {
+  ~CountUnwind() { g_stop_unwound.fetch_add(1); }
+};
+__declspec(noinline) void StopKernelCall() { throw GuestStop{7}; }
+__declspec(noinline) void StopGuest() {
+  CountUnwind frame;
+  StopKernelCall();
+}
+void StopRawEntry(void*) { StopGuest(); }
+void StopEntry(void* arg) {
+  int code = 0;
+  if (doa4::FiberBodyStopped<GuestStop>([] { StopGuest(); }, &code)) {
+    g_stop_code = code;
+    g_stop_pending.store(true);
+  }
+  for (;;) doa4::rb::SwitchTo(static_cast<FlowStack*>(arg));  // the park loop of GuestFiberProc
+}
+// The thread's entry: runs the "title" on the initial flow, which switches to the flow that is stopped.
+int ChildStop(FlowStack* f) {
+  try {
+    doa4::rb::SwitchTo(f);
+    if (g_stop_pending.load()) throw GuestStop{g_stop_code};  // DoFiberSwap, after its switch
+  } catch (const GuestStop& stop) {
+    std::printf("child stop: caught at the thread's entry, code %d, %d frame unwound, in flight %d\n", stop.exit_code,
+                g_stop_unwound.load(), std::uncaught_exceptions());
+  }
+  std::printf("child stop back on the initial flow\n");
+  std::fflush(stdout);
+  return 0;
+}
 void CorruptInitialEntry(void* arg) {
   FlowStack* init = static_cast<FlowStack*>(arg);
   init->rsp = init->limit - 4096;  // below the initial flow's saved bounds
@@ -516,10 +559,12 @@ int ChildMain(const char* scenario) {
     return 20;
   }
   const std::string s = scenario;
-  if (s == "av") SetUnhandledExceptionFilter(&MarkerFilter);
+  if (s == "av" || s == "stop" || s == "stop_raw") SetUnhandledExceptionFilter(&MarkerFilter);
   FlowStack* f = doa4::rb::FlowCreate(s == "av"       ? &AvEntry
                                       : s == "return" ? &ReturnEntry
                                       : s == "init"   ? &CorruptInitialEntry
+                                      : s == "stop"   ? &StopEntry
+                                      : s == "stop_raw" ? &StopRawEntry
                                                       : &BackEntry,
                                       init);
   if (f == nullptr) {
@@ -529,6 +574,7 @@ int ChildMain(const char* scenario) {
   if (s == "low") f->rsp = f->limit - 64;
   if (s == "high") f->rsp = f->base - kSavedSize + 8;
   if (s == "ret") *reinterpret_cast<uint64_t*>(f->rsp + kSavedReturn) = 0;
+  if (s == "stop") return ChildStop(f);
   doa4::rb::SwitchTo(f);
   if (s == "ok") doa4::rb::SwitchTo(f);  // twice: a resumed flow, not only a first run
   std::printf("child %s back on the initial flow\n", scenario);
@@ -786,6 +832,20 @@ void TestChildren() {
   CheckChild("running", 3, "cannot be resumed (running)");
   CheckChild("return", 3, "[rb] fiber entry returned");
   CheckChild("av", 0xC0000005u, "child: top-level filter ran, code C0000005");
+  CheckChild("stop_raw", 0xE06D7363u, "child: top-level filter ran, code E06D7363");
+  CheckChild("stop", 0, "child stop: caught at the thread's entry, code 7, 1 frame unwound, in flight 0");
+  {  // only the stop is taken: a real failure on a fiber goes on as before, never swallowed
+    struct Other {};
+    int code = -1;
+    bool passed_on = false;
+    try {
+      doa4::FiberBodyStopped<GuestStop>([] { throw Other{}; }, &code);
+    } catch (const Other&) {
+      passed_on = true;
+    }
+    Check("(b) another exception passes through", passed_on && code == -1);
+    Check("(b) a body that returns is no stop", !doa4::FiberBodyStopped<GuestStop>([] {}, &code) && code == -1);
+  }
 }
 
 void TestFreeList() {

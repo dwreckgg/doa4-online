@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/kernel/object/kernel_thread.h>
 #include <rex/kernel/thread_state.h>
 #include <rex/logging/log_category.h>
 #include <rex/memory.h>
@@ -25,6 +26,7 @@
 #include <rex/ppc/hook.h>
 
 #include "doa2u_runtime.h"
+#include "doa4_fiber_stop.h"
 #include "doa4_intro_skip.h"
 #include "doa4_lobby_tv.h"
 #include "doa4_online_chat.h"
@@ -590,6 +592,9 @@ void EnsureInitialFiber(uint32_t out_buf, uint8_t* base, PPCContext* ctx) {
   }
 }
 
+// Set by GuestFiberProc once a thread stop (window closed, or the guest thread ended itself) unwound a guest fiber.
+std::atomic<bool> g_stop_met_on_fiber{false};
+
 void DoFiberSwap(PPCContext& ctx, uint8_t* base) {
   uint32_t dst_buf = (uint32_t)ctx.r3.u64;
   if (!dst_buf) {
@@ -652,6 +657,11 @@ void DoFiberSwap(PPCContext& ctx, uint8_t* base) {
   // When some other fiber later switches back to us, SwitchToFiber resumes
   // here with ctx already loaded by that swapper to our state.
   HostFiberSwitch(dst->host_fiber);
+
+  // A stop met on another fiber (GuestFiberProc) goes on here, on the thread's first fiber: thrown again, it reaches the
+  // SDK's catch at the thread's entry. On any other fiber it ends that fiber's body the same way. The flag keeps the
+  // swap as cheap as it was: it is false until a thread is being stopped.
+  if (g_stop_met_on_fiber.load(std::memory_order_acquire)) rex::kernel::KernelThread::CheckStop();
 }
 
 static void DOA4_FIBER_PROC GuestFiberProc(void* param) {
@@ -686,10 +696,15 @@ static void DOA4_FIBER_PROC GuestFiberProc(void* param) {
                             // recreates it instead of resuming this chain.
 #endif
 
-    REX_CALL_INDIRECT_FUNC(ctx.ctr.u32);
-
-    REXLOG_ERROR("[doa4][Fiber] buf={:#x} body returned (entry={:#x} arg={:#x}); parking",
-                 fs->buf, entry, arg);
+    int stop_code = 0;
+    if (doa4::FiberBodyStopped<rex::ThreadStop>([&] { REX_CALL_INDIRECT_FUNC(ctx.ctr.u32); }, &stop_code)) {
+      REXLOG_INFO("[doa4][Fiber] buf={:#x} the thread is stopping (code {}); the first fiber ends it", fs->buf, stop_code);
+      rex::kernel::KernelThread::GetCallingThread()->RequestStop(stop_code);
+      g_stop_met_on_fiber.store(true, std::memory_order_release);
+    } else {
+      REXLOG_ERROR("[doa4][Fiber] buf={:#x} body returned (entry={:#x} arg={:#x}); parking",
+                   fs->buf, entry, arg);
+    }
   } else {
     REXLOG_ERROR("[doa4][Fiber] buf={:#x} GuestFiberProc on non-fresh fiber (lr={:#x}); parking",
                  fs->buf, (uint32_t)ctx.lr);
