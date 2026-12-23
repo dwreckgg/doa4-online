@@ -47,6 +47,9 @@ void RegisterSettingsAndAliases();
 // Loads DOA4-owned local cvars (doa4_*, netplay_*, rpo_*, window_client_size, fullscreen_exclusive_mode)
 // plus legacy synthetic keys (resolution_scale, audio_volume) from dead_or_alive_4.toml.
 void LoadLocalCvarsFromToml(const std::filesystem::path& path);
+// The same from the text of a settings file, plus the SDK's own settings in it, as SettingsRegistry::Load applies them:
+// for the start whose dead_or_alive_4.toml holds a mistake and cannot be repaired on the disk.
+void LoadAllSettingsFromText(const std::string& text);
 
 // Returns true if `name` is a DOA4-owned local cvar (or legacy synthetic key) managed outside SettingsRegistry.
 bool IsLocalCvar(std::string_view name);

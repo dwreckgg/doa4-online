@@ -984,9 +984,16 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     }
 #endif
     portable_cleanup_notes_ = doa4::portable::CleanUpMigratingAtStart(ExeFolder());
+    // A mistake in dead_or_alive_4.toml is repaired BEFORE anything reads the file: App::Init loads it right after this
+    // function returns (SDK app.cpp), and one mistake makes it drop every setting (doa4_config.h, RepairConfigAtStart).
+    config_repair_ = doa4::RepairConfigAtStart(ConfigPath());
     // Register v0.8 -> v0.13 setting aliases and DOA4 local cvars BEFORE App::Init loads dead_or_alive_4.toml and CLI.
     doa4::sdk::RegisterSettingsAndAliases();
-    doa4::sdk::LoadLocalCvarsFromToml(ConfigPath());
+    if (config_repair_.use_text) {
+      doa4::sdk::LoadAllSettingsFromText(config_repair_.text);  // the file could not be repaired and will be ignored
+    } else {
+      doa4::sdk::LoadLocalCvarsFromToml(ConfigPath());
+    }
     for (const rex::CLIOption& opt : GetCommandLine().GetOptions()) {
       if (doa4::sdk::IsLocalCvar(opt.name)) {
         rex::cvar::SetFlagByName(opt.name, opt.value ? *opt.value : "true");
@@ -1130,6 +1137,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     }
 
     SetUpUiAndHotkeys();
+    TellAboutConfigRepair();
     FinalizeStartPaths();
     return {};
   }
@@ -1331,6 +1339,15 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     if (gfx_test_thread_.joinable()) gfx_test_thread_.join();
     if (extras_thread_.joinable()) extras_thread_.join();
     TitleApp::OnStop();
+  }
+
+  // The one message about a repaired settings file. It waits for the player's OK, except on the way into an online session,
+  // where the other player is waiting: there the log has it.
+  void TellAboutConfigRepair() {
+    if (config_repair_.message.empty()) return;
+    REXLOG_WARN("[doa4][SETUP] {}: {}", config_repair_.heading, config_repair_.message);
+    if (had_handoff_ || !HasUIWindow()) return;
+    FindUI()->ShowMessage(rex::MessageType::kWarning, config_repair_.heading, config_repair_.message);
   }
 
  public:
@@ -4218,6 +4235,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
   ManagedDialog<doa4::SetupDialog> setup_;
   ManagedDialog<doa4::PortableDialog> portable_dialog_;
   bool used_legacy_fallback_ = false;
+  doa4::ConfigRepair config_repair_;
   std::vector<std::string> portable_cleanup_notes_;
   std::unique_ptr<doa4::suits_import::Flow> suits_flow_;
   std::thread suits_worker_;

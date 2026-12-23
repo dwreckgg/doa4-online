@@ -9,10 +9,12 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -388,6 +390,321 @@ static void TestVanillaKeySave() {
   std::filesystem::remove_all(dir);
 }
 
+// ---- the player's settings file holds a mistake (RepairConfigAtStart) ----
+
+// What the game then starts with, read the way the SDK reads it (toml++, the whole file or nothing).
+struct Started {
+  doa4::ConfigRepair repair;
+  bool loads = false;
+  toml::table settings;
+  std::string Text(const char* key) const { return settings[key].value_or(std::string("(none)")); }
+};
+static Started StartGame(const std::filesystem::path& path) {
+  Started s;
+  s.repair = doa4::RepairConfigAtStart(path);
+  try {
+    if (s.repair.use_text) {
+      s.settings = toml::parse(s.repair.text);
+    } else if (std::filesystem::exists(path)) {
+      s.settings = toml::parse_file(path.u8string());
+    }
+    s.loads = true;
+  } catch (const toml::parse_error&) {
+  }
+  return s;
+}
+
+constexpr auto kAnyWrite =
+    std::filesystem::perms::owner_write | std::filesystem::perms::group_write | std::filesystem::perms::others_write;
+
+struct RepairDir {
+  std::filesystem::path dir = std::filesystem::temp_directory_path() / "doa4_toml_repair_test_data";
+  std::filesystem::path file = dir / "dead_or_alive_4.toml";
+  std::filesystem::path good = dir / "dead_or_alive_4.toml.last-good";
+  std::filesystem::path broken = dir / "dead_or_alive_4.broken.toml";
+  std::filesystem::path broken2 = dir / "dead_or_alive_4.broken-2.toml";
+  RepairDir() {
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+  }
+  ~RepairDir() {
+    std::error_code ec;
+    if (std::filesystem::exists(file, ec)) {
+      std::filesystem::permissions(file, kAnyWrite, std::filesystem::perm_options::add, ec);
+    }
+    std::filesystem::remove_all(dir, ec);
+  }
+  void Put(const std::filesystem::path& p, std::string_view text) const {
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out << text;
+  }
+  size_t Files() const {
+    size_t n = 0;
+    for ([[maybe_unused]] const auto& e : std::filesystem::directory_iterator(dir)) ++n;
+    return n;
+  }
+};
+static bool Has(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
+
+static const std::string kGoodFile = "fullscreen = true\ndoa4_user_data = \"D:/saves\"\nresolution_scale = 2\n";
+// the hand edit the CHANGELOG asks for, with a folder pasted from the Explorer: \U and \m are no TOML escapes
+static const std::string kTypoFile = "fullscreen = false\nresolution_scale = 3\ndoa4_user_data = \"C:\\Users\\me\"\nvsync = true\n";
+
+static void TestTypoKeepsTheLastSettings() {
+  RepairDir d;
+  d.Put(d.file, kGoodFile);
+  Started s = StartGame(d.file);  // a normal start: silent, and the good copy exists from here on
+  CHECK(s.loads && s.repair.message.empty() && s.Text("doa4_user_data") == "D:/saves");
+  CHECK(ReadAll(d.good) == kGoodFile);
+  d.Put(d.file, kTypoFile);
+  s = StartGame(d.file);
+  CHECK(s.loads && !s.repair.use_text);
+  CHECK(s.Text("doa4_user_data") == "D:/saves");
+  CHECK(s.settings["resolution_scale"].value_or(0) == 2);
+  CHECK(ReadAll(d.broken) == kTypoFile);  // the player's own file, byte for byte
+  CHECK(Has(s.repair.message, "line 3"));
+  CHECK(Has(s.repair.message, doa4::Utf8(d.broken)));
+  CHECK(Has(s.repair.message, "/ instead of \\"));  // what the commonest mistake needs
+  CHECK(!s.repair.heading.empty());
+  // saving works again, and the next start has nothing to say
+  CHECK(doa4::SaveTomlKey(d.file, "vsync", "true").empty());
+  s = StartGame(d.file);
+  CHECK(s.loads && s.repair.message.empty() && s.Text("doa4_user_data") == "D:/saves");
+  // a second mistake: its own copy, the first one untouched
+  const std::string second = kGoodFile + "vsync = maybe\n";
+  d.Put(d.file, second);
+  s = StartGame(d.file);
+  CHECK(s.loads && s.settings["vsync"].value_or(false));
+  CHECK(Has(s.repair.message, "line 4") && Has(s.repair.message, doa4::Utf8(d.broken2)));
+  CHECK(!Has(s.repair.message, "instead of \\"));  // no backslash in that line: no hint about one
+  CHECK(ReadAll(d.broken) == kTypoFile);
+  CHECK(ReadAll(d.broken2) == second);
+  // the same broken file once more is already kept: no third copy
+  d.Put(d.file, kTypoFile);
+  s = StartGame(d.file);
+  CHECK(s.loads && Has(s.repair.message, doa4::Utf8(d.broken)));
+  CHECK(d.Files() == 4);  // the settings, the good copy, two broken ones
+}
+
+static void TestGoodCopyIsWrittenOnlyWhenItChanged() {
+  RepairDir d;
+  d.Put(d.file, kGoodFile);
+  g_steps.clear();
+  doa4::durable::SetTraceForTest(NoteStep);
+  StartGame(d.file);
+  const size_t first = g_steps.size();
+  g_steps.clear();
+  StartGame(d.file);
+  const size_t second = g_steps.size();
+  // a change by hand, or by an older version of the game, that loads: the copy follows it
+  const std::string changed = kGoodFile + "vsync = true\n";
+  d.Put(d.file, changed);
+  g_steps.clear();
+  StartGame(d.file);
+  const size_t third = g_steps.size();
+  doa4::durable::SetTraceForTest(nullptr);
+  CHECK(first >= 3);
+  CHECK(second == 0);
+  CHECK(third >= 3);
+  CHECK(ReadAll(d.good) == changed);
+}
+
+static void TestGoodCopyHoldsTheMenusSaves() {
+  RepairDir d;  // the first run: the setup saves the game's folder, then the player edits the file by hand
+  CHECK(doa4::SaveTomlKey(d.file, "doa4_game_files", TomlString("D:/doa4")).empty());
+  CHECK(ReadAll(d.good) == "doa4_game_files = \"D:/doa4\"\n");
+  d.Put(d.file, ReadAll(d.file) + "vsync = tru\n");
+  const Started s = StartGame(d.file);
+  CHECK(s.loads && s.Text("doa4_game_files") == "D:/doa4");
+  // a save that is refused leaves the good copy alone
+  d.Put(d.file, "a = \n");
+  const std::string before = ReadAll(d.good);
+  CHECK(!doa4::SaveTomlKey(d.file, "b", "1").empty());
+  CHECK(ReadAll(d.good) == before);
+  doa4::KeepLastGood(d.file, "a = \n");  // nor does a text with a mistake ever get there
+  CHECK(ReadAll(d.good) == before);
+}
+
+static void TestTypoWithoutAGoodCopy() {
+  {  // the first start of this version finds a file that is already broken: every other line still counts
+    RepairDir d;
+    d.Put(d.file, kTypoFile);
+    const Started s = StartGame(d.file);
+    CHECK(s.loads && !s.repair.use_text);
+    CHECK(s.settings["resolution_scale"].value_or(0) == 3 && s.settings["vsync"].value_or(false));
+    CHECK(s.Text("doa4_user_data") == "(none)");
+    CHECK(ReadAll(d.broken) == kTypoFile);
+    CHECK(Has(s.repair.message, "line 3") && Has(s.repair.message, doa4::Utf8(d.broken)));
+    CHECK(ReadAll(d.good) == ReadAll(d.file));
+  }
+  {  // the good copy is broken too: the same, and the good copy is a good one afterwards
+    RepairDir d;
+    d.Put(d.file, kTypoFile);
+    d.Put(d.good, "fullscreen = = 1\n");
+    const Started s = StartGame(d.file);
+    CHECK(s.loads && s.settings["resolution_scale"].value_or(0) == 3);
+    CHECK(ReadAll(d.broken) == kTypoFile);
+    CHECK(ReadAll(d.good) == ReadAll(d.file));
+  }
+  {  // two lines with mistakes: both are left out, the message names the first
+    RepairDir d;
+    d.Put(d.file, "a = 1\nb = = 2\nc = 3\nd = \nresolution_scale = 2\n");
+    const Started s = StartGame(d.file);
+    CHECK(s.loads && s.settings["a"].value_or(0) == 1 && s.settings["c"].value_or(0) == 3 &&
+          s.settings["resolution_scale"].value_or(0) == 2);
+    CHECK(s.settings.size() == 3);
+    CHECK(Has(s.repair.message, "line 2") && Has(s.repair.message, "1 more"));
+  }
+  {  // nothing in it can be used (the zeros an older version left after a power cut): defaults, the file is kept
+    RepairDir d;
+    const std::string zeros(64, '\0');
+    d.Put(d.file, zeros);
+    const Started s = StartGame(d.file);
+    CHECK(s.loads && s.settings.empty());
+    CHECK(ReadAll(d.broken) == zeros);
+    CHECK(Has(s.repair.message, "default settings"));
+    CHECK(doa4::SaveTomlKey(d.file, "a", "1").empty());
+    CHECK(StartGame(d.file).repair.message.empty());
+  }
+  {  // the same zeros with a good copy
+    RepairDir d;
+    d.Put(d.good, kGoodFile);
+    d.Put(d.file, std::string(64, '\0'));
+    CHECK(StartGame(d.file).Text("doa4_user_data") == "D:/saves");
+  }
+}
+
+static void TestTypoInAReadOnlyPlace() {
+  {  // a read-only settings file: it cannot be replaced, so this start takes the good settings from memory
+    RepairDir d;
+    d.Put(d.good, kGoodFile);
+    d.Put(d.file, kTypoFile);
+#if defined(_WIN32)
+    std::filesystem::permissions(d.file, kAnyWrite, std::filesystem::perm_options::remove);
+    CHECK(!std::ofstream(d.file, std::ios::binary | std::ios::app));  // it is read-only
+    for (int start = 0; start < 2; ++start) {
+      const Started s = StartGame(d.file);
+      CHECK(s.loads && s.repair.use_text && s.Text("doa4_user_data") == "D:/saves");
+      CHECK(ReadAll(d.file) == kTypoFile);
+      CHECK(Has(s.repair.message, "line 3") && Has(s.repair.message, "could not"));
+    }
+    CHECK(d.Files() == 3);  // the second start found its broken copy
+#endif
+  }
+  {  // no file can be made in the folder (a folder stands where the copy's .tmp goes): the player's file is the only
+     // one that holds the edit, so it must stay
+    RepairDir d;
+    d.Put(d.good, kGoodFile);
+    d.Put(d.file, kTypoFile);
+    std::filesystem::create_directories(d.dir / "dead_or_alive_4.broken.toml.tmp" / "x");
+    const Started s = StartGame(d.file);
+    CHECK(s.loads && s.repair.use_text && s.Text("doa4_user_data") == "D:/saves");
+    CHECK(ReadAll(d.file) == kTypoFile);
+    CHECK(Has(s.repair.message, "line 3"));
+  }
+  {  // the same with no good copy
+    RepairDir d;
+    d.Put(d.file, kTypoFile);
+    std::filesystem::create_directories(d.dir / "dead_or_alive_4.broken.toml.tmp" / "x");
+    const Started s = StartGame(d.file);
+    CHECK(s.loads && s.repair.use_text && s.settings["resolution_scale"].value_or(0) == 3);
+    CHECK(ReadAll(d.file) == kTypoFile);
+  }
+}
+
+static void TestBlankMissingAndMarkedFiles() {
+  const std::string bom = "\xEF\xBB\xBF";
+  for (const std::string& blank : {std::string(), bom, std::string("\r\n \n")}) {
+    RepairDir d;
+    d.Put(d.file, blank);
+    Started s = StartGame(d.file);  // nothing to put back: a valid file without settings
+    CHECK(s.loads && s.repair.message.empty() && s.settings.empty());
+    CHECK(d.Files() == 1);
+    d.Put(d.good, kGoodFile);
+    s = StartGame(d.file);
+    CHECK(s.loads && s.Text("doa4_user_data") == "D:/saves");
+    CHECK(Has(s.repair.message, "empty") && !Has(s.repair.message, "broken"));
+    CHECK(d.Files() == 2);  // a blank file is not worth a copy
+  }
+  {  // only comments: a file the player wrote, not a blank one
+    RepairDir d;
+    d.Put(d.good, kGoodFile);
+    d.Put(d.file, "# nothing yet\n");
+    const Started s = StartGame(d.file);
+    CHECK(s.repair.message.empty() && s.settings.empty());
+    CHECK(ReadAll(d.good) == "# nothing yet\n");
+  }
+  {  // deleted on purpose: the player starts over
+    RepairDir d;
+    d.Put(d.good, kGoodFile);
+    const Started s = StartGame(d.file);
+    CHECK(s.repair.message.empty() && !s.repair.use_text && !std::filesystem::exists(d.file));
+  }
+  {  // a byte order mark (Notepad) is no mistake; with a mistake the line number still counts from 1
+    RepairDir d;
+    d.Put(d.file, bom + kGoodFile);
+    Started s = StartGame(d.file);
+    CHECK(s.loads && s.repair.message.empty() && s.Text("doa4_user_data") == "D:/saves");
+    CHECK(ReadAll(d.good) == bom + kGoodFile);
+    d.Put(d.file, bom + "fullscreen = yes\n");
+    s = StartGame(d.file);
+    CHECK(s.loads && s.Text("doa4_user_data") == "D:/saves" && Has(s.repair.message, "line 1"));
+  }
+  {  // saved as UTF-16 ("Unicode" in Notepad), which toml++ does not read
+    RepairDir d;
+    d.Put(d.good, kGoodFile);
+    std::string wide = "\xFF\xFE";
+    for (const char c : kGoodFile) {
+      wide += c;
+      wide += '\0';
+    }
+    d.Put(d.file, wide);
+    const Started s = StartGame(d.file);
+    CHECK(s.loads && s.Text("doa4_user_data") == "D:/saves" && ReadAll(d.broken) == wide);
+  }
+}
+
+static void TestFileOfAnOlderVersion() {
+  // what older versions left: CRLF, tables, keys this version no longer has, the SDK's own writer. Silent, untouched.
+  const std::string old_file = "vsync = true\r\nold_key_nobody_reads = 7\r\ndoa4_user_data = 'E:\\DOA4 saves'\r\n\r\n[gpu]\r\n"
+                               "d3d12_adapter = -1\r\n[UI]\r\nmenu = \"F1\"\r\n";
+  RepairDir d;
+  d.Put(d.good, kGoodFile);  // the player went back to an older version for a while: its file is the newer one
+  d.Put(d.file, old_file);
+  const Started s = StartGame(d.file);
+  CHECK(s.loads && s.repair.message.empty() && s.Text("doa4_user_data") == "E:\\DOA4 saves");
+  CHECK(ReadAll(d.file) == old_file);
+  CHECK(ReadAll(d.good) == old_file);
+  // the F4 "Save to config" of older builds wrote folder names without escaping them
+  d.Put(d.file, "doa4_game_files = \"C:\\games\\doa4\"\r\nvsync = false\r\n");
+  const Started t = StartGame(d.file);
+  CHECK(t.loads && t.Text("doa4_user_data") == "E:\\DOA4 saves" && Has(t.repair.message, "line 1"));
+}
+
+// The SDK reads the same file by itself. The order that makes the repair count: App::Init calls OnConfigure, and only
+// after it loads app.config_file; in OnConfigure the repair comes before the game's own first read. Both read here from
+// the sources (the SDK's when REXSDK_DIR names it).
+static void TestRepairComesBeforeEveryRead() {
+  const std::filesystem::path root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  const std::string app = ReadAll(root / "src" / "dead_or_alive_4_app.h");
+  const size_t configure = app.find("OnConfigure(rex::SettingsRegistry& settings) override {");
+  const size_t repair = app.find("doa4::RepairConfigAtStart(ConfigPath())");
+  const size_t read = app.find("doa4::sdk::LoadLocalCvarsFromToml(ConfigPath())");
+  CHECK(configure != std::string::npos && repair != std::string::npos && read != std::string::npos);
+  CHECK(configure < repair && repair < read);
+  CHECK(app.find("ConfigPath()", configure) == app.find("ConfigPath()", repair));  // nothing in between uses the file
+  const char* sdk = std::getenv("REXSDK_DIR");
+  if (!sdk || !*sdk) {
+    std::printf("   (REXSDK_DIR is not set: the SDK's half of the order is not checked)\n");
+    return;
+  }
+  const std::string init = ReadAll(std::filesystem::path(sdk) / "src" / "app" / "app.cpp");
+  const size_t on_configure = init.find("OnConfigure(settings)");
+  const size_t load = init.find("settings.Load(");
+  CHECK(on_configure != std::string::npos && load != std::string::npos && on_configure < load);
+  CHECK(init.find("settings.Load(", load + 1) == std::string::npos);
+}
+
 int main() {
   TestConfigAfterSession();
   TestUpsert();
@@ -400,6 +717,14 @@ int main() {
     TestGameFilesPathRoundTrip();
     TestGameFilesSurvivesTheSdkWriter();
     TestVanillaKeySave();
+    TestTypoKeepsTheLastSettings();
+    TestGoodCopyIsWrittenOnlyWhenItChanged();
+    TestGoodCopyHoldsTheMenusSaves();
+    TestTypoWithoutAGoodCopy();
+    TestTypoInAReadOnlyPlace();
+    TestBlankMissingAndMarkedFiles();
+    TestFileOfAnOlderVersion();
+    TestRepairComesBeforeEveryRead();
   } catch (const std::exception& e) {
     std::printf("FAIL TestSave threw: %s\n", e.what());
     ++g_failures;

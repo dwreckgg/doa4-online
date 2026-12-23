@@ -36,13 +36,40 @@ struct TomlKey {
 // UpsertTomlKey in list order into the same text, every key checked against
 // the final text, then written once with durable::WriteFile (flushed to the
 // disk, then renamed over `path`). Returns "" on success, else a description of
-// the failure, with the file untouched. An empty list is an error.
+// the failure, with the file untouched. An empty list is an error. The new
+// text is then kept as the last good one (KeepLastGood).
 std::string SaveTomlKeys(const std::filesystem::path& path,
                          std::initializer_list<TomlKey> keys);
 
 // SaveTomlKeys with the one key.
 std::string SaveTomlKey(const std::filesystem::path& path, std::string_view key,
                         std::string_view value_literal);
+
+// The player's settings file holds a mistake (a hand edit, a folder name with single backslashes, a file emptied by a
+// power cut): what the start does about it.
+//
+// The SDK drops the WHOLE file on one mistake, so every setting would be lost, the folder of the saves included. Beside
+// the settings file the game therefore keeps <file>.last-good, the last text that loaded. Call this before anything reads
+// the settings file:
+//   - it loads: <file>.last-good is brought up to date (nothing is written when nothing changed), and the result is empty.
+//   - it does not load: the player's file is copied to <name>.broken.toml (.broken-2.toml, ...: an earlier copy is never
+//     overwritten, and nothing deletes one), then <file>.last-good is put in its place. Without a good copy that loads,
+//     the player's own file is used without the lines that hold a mistake, and with no settings when that does not help.
+//   - it is there but blank and a good copy exists: the good copy is put back.
+//   - it is missing: nothing. Deleting the file is how a player starts over.
+// When the disk refuses (a read-only file or folder), the player's file stays as it is, and `use_text` says that this
+// start must take its settings from `text` instead of from the file.
+struct ConfigRepair {
+  std::string heading;  // the one message for the player; "" = nothing to say
+  std::string message;
+  bool use_text = false;
+  std::string text;
+};
+ConfigRepair RepairConfigAtStart(const std::filesystem::path& path);
+
+// <file>.last-good := `text`, when `text` loads, holds something and differs from the copy. SaveTomlKeys calls it after
+// each save, so that the copy also holds what the menu saved. A copy that cannot be written is no error.
+void KeepLastGood(const std::filesystem::path& path, std::string_view text);
 
 // The config a netplay session leaves behind: `snapshot` (the file at session
 // start, "" if there was none) with each kept (key, value_literal) applied by
