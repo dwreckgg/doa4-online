@@ -4,6 +4,7 @@
 // No SDK, no ImGui; host-tested (tests/host/toml_upsert_host_test.cpp, update_notice_host_test.cpp).
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -15,8 +16,17 @@ namespace doa4::durable {
 // Returns "" on success, else why it failed (naming the file), with `path` untouched and no .tmp left.
 std::string WriteFile(const std::filesystem::path& path, std::string_view bytes);
 
-// Flushes the bytes of a file that was written before (a copy, an unpacked file). "" or why not.
-std::string FlushFile(const std::filesystem::path& path);
+// How long to wait for files that another program holds for a moment (Windows: a virus scanner reads a file that was just
+// written, and lets nobody write to it or rename it meanwhile). One for a group of files, so that their waits do not add
+// up; a single file gets kOneFileMs of it at most.
+struct Patience {
+  static constexpr uint32_t kOneFileMs = 3000;
+  uint32_t left_ms = kOneFileMs;
+};
+
+// Flushes the bytes of a file that was written before (a copy, an unpacked file), once it is not held any more. "" or why
+// not. Without a `patience` the file has kOneFileMs for itself.
+std::string FlushFile(const std::filesystem::path& path, Patience* patience = nullptr);
 
 // Linux: flushes the folder's own entries, so that files made in it are found after a cut. Windows needs no such step
 // (NTFS keeps the entries in order with the flushed files) and does nothing.

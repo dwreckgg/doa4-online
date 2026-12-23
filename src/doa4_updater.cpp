@@ -1297,11 +1297,12 @@ std::string VerifyAndSwap(const fs::path& dir, const fs::path& staging, std::str
     s.files.push_back(std::move(e));
   }
   // 3. the new files are on the disk before the first of them counts
+  durable::Patience patience;
   for (const std::string& f : files) {
-    if (const std::string error = durable::FlushFile(staging / f); !error.empty())
+    if (const std::string error = durable::FlushFile(staging / f, &patience); !error.empty())
       return "the new " + f + " could not be written to the disk (" + error + "): nothing was changed";
   }
-  if (!IsMissing(staging / kSumsName)) (void)durable::FlushFile(staging / kSumsName);  // the repair reads it
+  if (!IsMissing(staging / kSumsName)) (void)durable::FlushFile(staging / kSumsName, &patience);  // the repair reads it
   durable::FlushDir(staging);
   if (const std::string error = WriteSwapNote(s); !error.empty()) return error + ": nothing was changed";
   // 4. the swap itself

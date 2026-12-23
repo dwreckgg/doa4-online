@@ -18,6 +18,7 @@
 #include <optional>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1345,6 +1346,47 @@ static void TestMoveFlushesBeforeItCounts() {
   }
 }
 
+#if defined(_WIN32)
+// A virus scanner reads each new file for a moment and lets nobody write to it meanwhile: the move waits for it, but for
+// all files together no longer than MoveOptions::flush_patience_ms.
+static void TestMoveWaitsForAScanner() {
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  TempDirGuard guard{fs::temp_directory_path() / ("doa4_portable_scanner_test_" + std::to_string(stamp))};
+  const Pc pc{guard.dir};
+  const std::atomic<bool> no_cancel{false};
+  for (const uint32_t patience_ms : {30000u, 400u}) {
+    MakePc(pc, true);
+    std::vector<std::thread> scans;
+    std::string last;
+    const auto progress = [&](const MoveProgress& p) {
+      const std::string head = "Writing to the disk: ";
+      if (!p.current_file.starts_with(head) || p.current_file == last) return;
+      last = p.current_file;
+      const fs::path file = pc.exe_dir() / "user.migrating" / p.current_file.substr(head.size());
+      const HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+      CHECK(h != INVALID_HANDLE_VALUE);
+      scans.emplace_back([h] {
+        Sleep(250);
+        CloseHandle(h);
+      });
+    };
+    MoveOptions opts;
+    opts.force_copy_for_test = true;
+    opts.flush_patience_ms = patience_ms;
+    const MoveResult r = MoveFolder(pc.old_user(), pc.exe_dir() / "user", opts, no_cancel, progress);
+    for (std::thread& t : scans) t.join();
+    if (patience_ms > 1000) {
+      CHECK(r.outcome == MoveOutcome::kDone);
+      if (!r.error.empty()) std::printf("  %s\n", r.error.c_str());
+      CHECK(scans.size() == kSaves.size() && Holds(pc.exe_dir() / "user", kSaves));
+    } else {  // 3 files of 250 ms each are more than 400 ms
+      CHECK(r.outcome == MoveOutcome::kFailed && r.error.find("Could not write the copy to the disk") == 0);
+      CHECK(Holds(pc.old_user(), kSaves) && !fs::exists(pc.exe_dir() / "user"));
+    }
+  }
+}
+#endif
+
 static void TestMoveWhenTheSettingCannotBeSaved() {
   const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
   TempDirGuard guard{fs::temp_directory_path() / ("doa4_portable_unsaved_test_" + std::to_string(stamp))};
@@ -1461,6 +1503,9 @@ int main(int argc, char** argv) {
   TestCleanUpMigratingAtStart();
   TestMoveCutAtEveryStep();
   TestMoveFlushesBeforeItCounts();
+#if defined(_WIN32)
+  TestMoveWaitsForAScanner();
+#endif
   TestMoveWhenTheSettingCannotBeSaved();
   TestNoteOfAnotherKind();
   TestAppFinishesTheMoveBeforeItChooses();

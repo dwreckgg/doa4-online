@@ -127,6 +127,8 @@ struct MoveResult {
 struct MoveOptions {
   std::string_view verify_xex_sha1;
   bool force_copy_for_test = false;
+  // How long the copies wait, all together, for another program (a virus scanner) that holds one of them for a moment.
+  uint32_t flush_patience_ms = 30000;
   // Saves the setting that makes the game look in `dst`; "" or why it could not. Called once, when everything is on the
   // disk in `dst` and before anything of `src` is removed. On an error the move is undone.
   std::function<std::string()> commit;

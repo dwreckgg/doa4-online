@@ -787,6 +787,7 @@ MoveResult MoveFolder(const fs::path& src, const fs::path& dst, const MoveOption
   }
 
   // On the disk before it counts: the old folder is removed after this, so a power cut must not find empty files here.
+  durable::Patience patience{opts.flush_patience_ms};
   for (const FileEntry& f : files) {
     if (cancel.load(std::memory_order_acquire)) {
       return {MoveOutcome::kCancelled};
@@ -794,7 +795,7 @@ MoveResult MoveFolder(const fs::path& src, const fs::path& dst, const MoveOption
     if (progress) {
       progress({bytes_done, bytes_total, files_done, files_total, "Writing to the disk: " + f.rel_utf8});
     }
-    if (const std::string error = durable::FlushFile(staging / f.rel); !error.empty()) {
+    if (const std::string error = durable::FlushFile(staging / f.rel, &patience); !error.empty()) {
       return {MoveOutcome::kFailed, "Could not write the copy to the disk: " + error + "."};
     }
   }

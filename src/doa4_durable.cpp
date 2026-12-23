@@ -18,6 +18,7 @@
 #include <cstdio>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 
@@ -59,16 +60,30 @@ void Step(const char* step, const fs::path& path) {
 namespace {
 
 // A virus scanner or the search index often holds a file that was just written (or one in the folder) for a moment, and
-// the rename is then refused. So it is tried again for up to `patience_ms`.
-bool MoveWithPatience(const fs::path& from, const fs::path& to, DWORD flags, DWORD patience_ms, DWORD* error) {
+// `act` (true = done, else GetLastError says why) is then refused. So it is tried again while the patience lasts.
+template <class Act>
+bool WithPatience(Patience* patience, DWORD* error, Act act) {
   const ULONGLONG start = GetTickCount64();
-  while (!MoveFileExW(from.c_str(), to.c_str(), flags | MOVEFILE_WRITE_THROUGH)) {
-    *error = GetLastError();
-    const bool held = *error == ERROR_ACCESS_DENIED || *error == ERROR_SHARING_VIOLATION;
-    if (!held || GetTickCount64() - start >= patience_ms) return false;
-    Sleep(20);
+  const ULONGLONG most = std::min(patience->left_ms, Patience::kOneFileMs);
+  for (;;) {
+    const bool done = act();
+    if (!done) *error = GetLastError();
+    const bool held = !done && (*error == ERROR_ACCESS_DENIED || *error == ERROR_SHARING_VIOLATION);
+    const ULONGLONG waited = GetTickCount64() - start;
+    if (held && waited < most) {
+      Sleep(20);
+      continue;
+    }
+    patience->left_ms -= uint32_t(std::min<ULONGLONG>(patience->left_ms, waited));
+    return done;
   }
-  return true;
+}
+
+bool MoveWithPatience(const fs::path& from, const fs::path& to, DWORD flags, uint32_t patience_ms, DWORD* error) {
+  Patience patience{patience_ms};
+  return WithPatience(&patience, error, [&] {
+    return MoveFileExW(from.c_str(), to.c_str(), flags | MOVEFILE_WRITE_THROUGH) != 0;
+  });
 }
 
 }  // namespace
@@ -103,12 +118,19 @@ std::string WriteFile(const fs::path& path, std::string_view bytes) {
   return {};
 }
 
-std::string FlushFile(const fs::path& path) {
-  HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (h == INVALID_HANDLE_VALUE) return Why("cannot open", path, GetLastError());
+std::string FlushFile(const fs::path& path, Patience* patience) {
+  Patience own;
+  HANDLE h = INVALID_HANDLE_VALUE;
+  DWORD error = 0;
+  if (!WithPatience(patience ? patience : &own, &error, [&] {
+        h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        return h != INVALID_HANDLE_VALUE;
+      })) {
+    return Why("cannot open", path, error);
+  }
   const bool ok = FlushFileBuffers(h) != 0;
-  const DWORD error = ok ? 0 : GetLastError();
+  if (!ok) error = GetLastError();
   CloseHandle(h);
   if (!ok) return Why("cannot flush", path, error);
   Step("flush", path);
@@ -119,7 +141,7 @@ void FlushDir(const fs::path&) {}
 
 std::string Rename(const fs::path& from, const fs::path& to) {
   DWORD error = 0;
-  if (!MoveWithPatience(from, to, 0, 3000, &error)) return Why("cannot rename", from, error);
+  if (!MoveWithPatience(from, to, 0, Patience::kOneFileMs, &error)) return Why("cannot rename", from, error);
   Step("rename", to);
   return {};
 }
@@ -151,7 +173,7 @@ std::string WriteFile(const fs::path& path, std::string_view bytes) {
   return {};
 }
 
-std::string FlushFile(const fs::path& path) {
+std::string FlushFile(const fs::path& path, Patience*) {
   const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) return Why("cannot open", path, uint32_t(errno));
   const bool ok = fsync(fd) == 0;

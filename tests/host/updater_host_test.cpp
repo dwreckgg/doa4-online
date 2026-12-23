@@ -1432,6 +1432,40 @@ static void TestWindowsZipChooseAndUpdate() {
   up::ResetForTest();
 }
 
+// A virus scanner reads a new file for a moment and lets nobody write to it (renaming is allowed): the swap waits for it.
+// One that does not let go ends the update after a few seconds, with nothing changed.
+static void TestSwapWaitsForAScanner() {
+  for (const DWORD hold_ms : {DWORD(400), DWORD(8000)}) {
+    const Case c = MakeCase("scanner");
+    const auto before = Snapshot(c.dir);
+    const HANDLE h = CreateFileW((c.staging / kTestFiles[1]).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                 nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    const HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    std::thread scan([h, done, hold_ms] {
+      WaitForSingleObject(done, hold_ms);
+      CloseHandle(h);
+    });
+    const ULONGLONG start = GetTickCount64();
+    const std::string why = up::VerifyAndSwap(c.dir, c.staging, SumsText());
+    const ULONGLONG took = GetTickCount64() - start;
+    SetEvent(done);
+    scan.join();
+    CloseHandle(done);
+    if (hold_ms < 1000) {
+      CHECK_EQ(why, "");
+      for (int i = 0; i < 3; ++i) {
+        std::string now;
+        CHECK(Read(c.dir / kTestFiles[i], &now) && now == NewContent(i));
+      }
+    } else {
+      CHECK(Has(why, "could not be written to the disk") && Has(why, "nothing was changed"));
+      CHECK(took >= 2500 && took < 7000);
+      CHECK(Snapshot(c.dir) == before);
+    }
+  }
+}
+
 // The game updates itself while it runs: its exe and its loaded DLLs are replaced in one rename each (Windows allows that
 // once the old file has a second name), and put back in the same way.
 static void TestRunningFilesAreReplaced() {
@@ -1510,6 +1544,7 @@ int main() {
   TestDevBackup();
   TestCleanUpAtStart();
   TestRunningFilesAreReplaced();
+  TestSwapWaitsForAScanner();
   TestHostAllowed();
   TestStartBusy();
   TestCheckAndUpdate();
