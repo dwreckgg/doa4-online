@@ -104,6 +104,8 @@ type Settings struct {
 	MatchMinS                int                `json:"match_min_s"`
 	MatchPairWinsPerH        int                `json:"match_pair_wins_per_h"`
 	ShopPriceFile            string             `json:"shop_price_file"`
+	BackupKeep               int                `json:"backup_keep"`
+	AllowMissingPlayers      bool               `json:"allow_missing_players"`
 }
 
 // Defaults returns the settings every absent key takes (WIRE.md W2, W4).
@@ -282,6 +284,9 @@ func (st Settings) Check() error {
 	if st.MatchPairWinsPerH != 0 && st.MatchPairWinsPerH < 60 {
 		return fmt.Errorf("match_pair_wins_per_h is %d, must be 0 (off) or at least 60", st.MatchPairWinsPerH)
 	}
+	if st.BackupKeep < 0 {
+		return fmt.Errorf("backup_keep is %d, must be 0 (keep all) or more", st.BackupKeep)
+	}
 	if st.DebugDelayMs < 0 {
 		return fmt.Errorf("debug_delay_ms is %d, must be 0 or more", st.DebugDelayMs)
 	}
@@ -386,6 +391,7 @@ type Running struct {
 	st               *store.Store
 	lg               *logx.Log
 	sweep            func() // the tick's new-player throttle sweep (srv.Sweep; a test wraps it)
+	backupKeep       int
 	wg               sync.WaitGroup
 
 	mu        sync.Mutex
@@ -426,10 +432,17 @@ func Start(st Settings, logw io.Writer) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
-	sto, err := store.Open(st.DataDir, time.Now)
+	open := store.Open
+	if st.AllowMissingPlayers {
+		open = store.OpenAllowMissing
+	}
+	sto, err := open(st.DataDir, time.Now)
 	if err != nil {
 		return nil, err
 	}
+	// Before anything below writes. A failed backup is no reason to keep the
+	// players out: it is logged, and tried again every minute.
+	backupErr := sto.BackupDaily(st.BackupKeep)
 	sto.SetShopPrices(prices)
 	sto.SetMaxPlayers(st.MaxPlayers)
 	sto.SetBoardExclusions(st.BoardExcludedPlayers, st.BoardExcludedNames)
@@ -535,12 +548,15 @@ func Start(st Settings, logw io.Writer) (*Running, error) {
 	}
 
 	r := &Running{TcpAddr: tl.Addr().String(), UdpAddr: uc.LocalAddr().String(), srv: srv, side: side, adm: adm, tl: tl, uc: uc, st: sto, lg: lg,
-		sweep: srv.Sweep}
+		sweep: srv.Sweep, backupKeep: st.BackupKeep}
 	// The first line names the server's own bind addresses (ledger R5); it is
 	// the only line that ever holds an address.
 	out := log.New(logw, "", log.LstdFlags)
 	out.Printf("listening tcp %s udp %s", shownAddr(st.ListenTcp, tl.Addr()), shownAddr(st.ListenUdp, uc.LocalAddr()))
 	out.Printf("shop prices: %s", pricesLine)
+	if backupErr != nil {
+		lg.Error("backup", backupErr)
+	}
 	r.wg.Add(2)
 	go func() { defer r.wg.Done(); srv.Serve(tl) }()
 	go func() { defer r.wg.Done(); side.Serve() }()
@@ -558,11 +574,15 @@ func UdpLimits(st Settings) udpside.Limits {
 }
 
 // tick sweeps the new-player throttle's refilled address entries, saves
-// playtime no other save has written yet, then writes the counter line.
+// playtime no other save has written yet, keeps the day's backup, then writes
+// the counter line.
 func (r *Running) tick() {
 	r.sweep()
 	if err := r.st.SavePending(); err != nil && !errors.Is(err, store.ErrClosed) {
 		r.lg.Error("playtime save", err)
+	}
+	if err := r.st.BackupDaily(r.backupKeep); err != nil && !errors.Is(err, store.ErrClosed) {
+		r.lg.Error("backup", err)
 	}
 	r.lg.Tick()
 	r.mu.Lock()
@@ -627,6 +647,11 @@ the owned area: 32 * <big-endian 32-bit word> + <bit, 0 = lowest>; lobby n is
 %d + n. A purchase at another price is refused; an item not listed is sold at
 the game's own price, and so is everything when there is no file.
 `, 32*(economy.LobbyMaskOffset/4))
+	fmt.Fprintf(w, `At start and once a day players.json is kept as backups/players-<UTC time>.json
+in data_dir. backup_keep above 0 removes the oldest beyond that many; 0 keeps
+all. If players.json is missing while backups exist the server does not start:
+copy a backup to players.json, or set allow_missing_players to true once.
+`)
 	fmt.Fprintf(w, "match_min_s and match_pair_wins_per_h at 0 are off.\n")
 	fmt.Fprintf(w, "debug_delay_ms above 0 needs a data_dir with a path element named np_runs.\n")
 }

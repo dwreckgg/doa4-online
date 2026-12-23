@@ -359,6 +359,7 @@ func TestCheckNewKeys(t *testing.T) {
 	for _, k := range newPlayers {
 		rows = append(rows, row{k, 0.5, k + " is 0.5"}, row{k, math.Inf(1), k + " is +Inf"}, row{k, 1, ""})
 	}
+	rows = append(rows, row{"backup_keep", 0, ""}, row{"backup_keep", 1, ""}, row{"backup_keep", -1, "backup_keep is -1"})
 	rows = append(rows, row{"match_min_s", 0, ""}, row{"match_min_s", 60, ""},
 		row{"match_min_s", -1, "match_min_s is -1"}, row{"match_min_s", 61, "match_min_s is 61"},
 		row{"match_pair_wins_per_h", 0, ""}, row{"match_pair_wins_per_h", 60, ""},

@@ -242,8 +242,10 @@ type Store struct {
 	shopPrices        economy.Prices
 	cashBonusExcluded map[uint32]bool
 	closed            bool
-	playtimePending   bool // playtime was added since the last save (AddPlaytime)
+	playtimePending   bool   // playtime was added since the last save (AddPlaytime)
+	backupDay         string // the UTC day of the last backup (BackupDaily)
 
+	link        func(from, to string) error // os.Link (tests replace it)
 	syncDir     func(dir string) error // the step after the rename (tests replace it)
 	syncErrs    int
 	lastSyncErr error
@@ -258,9 +260,11 @@ func isProbeName(name string) bool {
 }
 
 // Open reads <dir>/players.json (creating dir when missing). A missing file is
-// an empty store; a file that cannot be parsed or breaks a rule is an error
-// and is left as it is.
-func Open(dir string, now func() time.Time) (*Store, error) {
+// an empty store, or ErrMissing when there are backups of it; a file that
+// cannot be parsed or breaks a rule is an error and is left as it is.
+func Open(dir string, now func() time.Time) (*Store, error) { return open(dir, now, false) }
+
+func open(dir string, now func() time.Time, allowMissing bool) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -269,11 +273,17 @@ func Open(dir string, now func() time.Time) (*Store, error) {
 		now:        now,
 		maxPlayers: DefaultMaxPlayers,
 		syncDir:    syncDir,
+		link:       os.Link,
 		data:       fileData{Keys: map[string]uint32{}, Players: map[string]*record{}},
 		nameOwners: map[string]uint32{},
 	}
 	b, err := os.ReadFile(filepath.Join(dir, fileName))
 	if errors.Is(err, os.ErrNotExist) {
+		if !allowMissing {
+			if err := checkMissing(dir); err != nil {
+				return nil, err
+			}
+		}
 		return s, nil
 	}
 	if err != nil {
