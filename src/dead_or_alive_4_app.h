@@ -555,6 +555,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
                          std::function<bool()> cancelled, std::function<void(uint64_t, uint64_t)> progress) {
       return doa4::doa2u_import::ExtractDoa2uFiles(image, target, std::move(cancelled), std::move(progress));
     };
+    fx.disc_bytes = doa4::doa2u_import::Doa2uExtractBytes;
     fx.run_async = [this](std::function<void()> work) {
       // Never over a joinable thread: a Start runs only from kChoose or kResult, so the previous worker has posted its
       // result and is ending; the join waits for that.
@@ -689,6 +690,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
                          std::function<bool()> cancelled, std::function<void(uint64_t, uint64_t)> progress) {
       return doa4::doa3_import::ExtractDoa3Files(image, target, std::move(cancelled), std::move(progress));
     };
+    fx.disc_bytes = doa4::doa3_import::Doa3ExtractBytes;
     fx.run_async = [this](std::function<void()> work) {
       if (doa3_worker_.joinable()) doa3_worker_.join();
       doa3_worker_ = std::thread(std::move(work));

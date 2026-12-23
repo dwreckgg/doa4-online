@@ -1063,6 +1063,12 @@ bool Flow::Start(const fs::path& game_root, const fs::path& user_data, const fs:
     Finish(Make(Outcome::kNoWriteAccess, Utf8(work) + (ec_make ? ": " + ec_make.message() : std::string())));
     return true;
   }
+  disc_bytes_ = 0;
+  if (image_) {
+    const std::optional<uint64_t> bytes = fx_.disc_bytes ? fx_.disc_bytes(source_) : std::nullopt;
+    disc_bytes_ = bytes.value_or(kDiscExtractBytes);
+    Log("the disc extract writes " + FormatMB(disc_bytes_) + (bytes ? "" : " at most (its size is not known)"));
+  }
   if (!SpaceOk()) return true;
 
   if (fx_.save_pending) {
@@ -1090,7 +1096,7 @@ void Flow::Tick() {
 }
 
 bool Flow::SpaceOk() {
-  uint64_t need = kImportPeakBytes + (image_ ? kDiscExtractBytes : 0);
+  uint64_t need = kImportPeakBytes + disc_bytes_;
   uint64_t game_need = 0;  // the importer download on the game folder's drive (spec 4.4)
   if (need_ == doa2u_importer::Need::kDownload && fx_.pin) game_need = fx_.pin->zip_bytes + fx_.pin->unpacked_bytes;
   const bool same_drive = game_need > 0 && doa2u_importer::SameDrive(user_data_, exe_folder_);

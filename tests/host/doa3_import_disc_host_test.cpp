@@ -588,6 +588,20 @@ void TestSelectiveAfsCompaction() {
   const uint32_t o6 = get32(got_afs, 8 + 6 * 8), s6 = get32(got_afs, 8 + 6 * 8 + 4);
   CHECK(s5 == kas_xpr.size() && got_afs.substr(o5, s5) == kas_xpr);
   CHECK(s6 == kas_cat.size() && got_afs.substr(o6, s6) == kas_cat);
+  // the free-space check's number is what was written (0.4.46 review B3)
+  CHECK(imp::Doa3ExtractBytes(image) == got_afs.size() + xbe.size());
+  CHECK(pr.calls.back().second == got_afs.size() + xbe.size());
+}
+
+void TestExtractBytes() {
+  Group("the bytes an extract writes");
+  const fs::path row = Row("bytes");
+  const std::string afs = Bytes(70000, 41), xbe = Bytes(9000, 42);  // no AFS tables: copied whole
+  const fs::path image = WriteImage(row, {{"DOA3/loadfile.afs", afs}, {"DOA3/Default.xbe", xbe}});
+  CHECK(imp::Doa3ExtractBytes(image) == afs.size() + xbe.size());
+  CHECK(WriteAll(row / "random.iso", Bytes(100000, 30)));
+  CHECK(imp::Doa3ExtractBytes(row / "random.iso") == uint64_t(0));
+  CHECK(!imp::Doa3ExtractBytes(row / "none.iso"));
 }
 
 }  // namespace
@@ -614,6 +628,7 @@ int main() {
   TestSourceStamp();
   TestNoWriteAccess();
   TestSelectiveAfsCompaction();
+  TestExtractBytes();
   if (g_failures == 0) {
     fs::remove_all(g_data, ec);
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);

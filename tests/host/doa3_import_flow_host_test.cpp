@@ -992,6 +992,26 @@ static void TestStartChecksAndQueue() {
     CHECK(flow.result() && flow.result()->bytes_needed == kImportPeakBytes + kDiscExtractBytes);
     CHECK(f.extracts == 0);
   }
+  g_row = "flow_space_iso_planned";  // 0.4.46 review B3
+  {
+    Env e = MakeEnv("space_iso_planned");
+    WriteFile(e.root / "d.iso", "x");
+    Fake f;
+    f.free = kImportPeakBytes + 1000;
+    f.chunks = kReadyChunks;
+    std::optional<uint64_t> bytes = 1001;
+    Effects fx = f.Make();
+    fx.disc_bytes = [&](const fs::path&) { return bytes; };
+    Flow flow(fx);
+    flow.SetSource(e.root / "d.iso");
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kNoSpace);
+    CHECK(flow.result() && flow.result()->bytes_needed == kImportPeakBytes + 1001);
+    bytes = 1000;
+    flow.Back();
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kReady);
+  }
   g_row = "flow_queue";
   {
     Env e = MakeEnv("queue");

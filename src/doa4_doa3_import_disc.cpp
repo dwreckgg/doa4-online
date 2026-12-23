@@ -282,12 +282,23 @@ DiscResult ExtractDoa3FilesFrom(xdvdfs::Source& source, const std::string& image
 
 namespace {
 
-DiscResult Extract(xdvdfs::Source& source, const std::string& image_name, const std::string& stamp_line,
-                   const fs::path& target_dir, const std::function<bool()>& cancelled,
-                   const std::function<void(uint64_t, uint64_t)>& progress, uint64_t chunk) {
-  if (chunk == 0) chunk = kDiscChunk;
+// What the extract writes: the two files found on the disc, loadfile.afs with its selective plan when it has one.
+struct DiscPlan {
+  std::optional<xdvdfs::Volume> volume;  // holds the entries `files` points to
+  std::vector<Planned> files;
+  uint64_t bytes() const {
+    uint64_t total = 0;
+    for (const Planned& p : files) total += p.output_size();
+    return total;
+  }
+};
+
+// kOk, or why there is nothing to extract (kNotDoa3, kReadError). Reads the disc's tables and Default.xbe, writes
+// nothing.
+DiscResult PlanDisc(xdvdfs::Source& source, const std::string& image_name, DiscPlan* out) {
   xdvdfs::Error error = xdvdfs::Error::kNone;
-  const std::optional<xdvdfs::Volume> volume = xdvdfs::ReadVolume(source, &error);
+  std::optional<xdvdfs::Volume>& volume = out->volume;
+  volume = xdvdfs::ReadVolume(source, &error);
   if (!volume) {
     if (error == xdvdfs::Error::kNotXbox) return Result(DiscResult::kNotDoa3, image_name + ": not an Xbox disc image");
     return Result(DiscResult::kReadError, image_name + ": the disc's file tables cannot be read (damaged)");
@@ -302,7 +313,8 @@ DiscResult Extract(xdvdfs::Source& source, const std::string& image_name, const 
   const std::string folder(Folder(afs->path));
   const std::string shown = folder.empty() ? std::string("the disc's root") : folder;
 
-  std::vector<Planned> plan = {{afs, "loadfile.afs"}};
+  std::vector<Planned>& plan = out->files;
+  plan = {{afs, "loadfile.afs"}};
   const xdvdfs::Entry* xbe = FileIn(*volume, folder, "Default.xbe");
   if (!xbe && !folder.empty()) xbe = FileIn(*volume, "", "Default.xbe");
   if (!xbe) {
@@ -311,6 +323,35 @@ DiscResult Extract(xdvdfs::Source& source, const std::string& image_name, const 
                                  : (image_name + ": Default.xbe is in neither " + shown + " nor the disc's root"));
   }
   plan.push_back({xbe, "Default.xbe"});
+  plan[0].selective = TryPlanSelectiveDoa3Afs(source, *afs, *xbe);
+  return Result(DiscResult::kOk, {});
+}
+
+}  // namespace
+
+std::optional<uint64_t> Doa3ExtractBytes(const fs::path& image) {
+  xdvdfs::FileSource source;
+  if (!source.Open(image)) return std::nullopt;
+  DiscPlan plan;
+  switch (PlanDisc(source, Utf8(image), &plan).outcome) {
+    case DiscResult::kOk:
+      return plan.bytes();
+    case DiscResult::kNotDoa3:
+      return 0;
+    default:
+      return std::nullopt;
+  }
+}
+
+namespace {
+
+DiscResult Extract(xdvdfs::Source& source, const std::string& image_name, const std::string& stamp_line,
+                   const fs::path& target_dir, const std::function<bool()>& cancelled,
+                   const std::function<void(uint64_t, uint64_t)>& progress, uint64_t chunk) {
+  if (chunk == 0) chunk = kDiscChunk;
+  DiscPlan disc;
+  if (DiscResult planned = PlanDisc(source, image_name, &disc); planned.outcome != DiscResult::kOk) return planned;
+  const std::vector<Planned>& plan = disc.files;
 
   const fs::path out = target_dir / "DOA3";
   std::error_code ec;
@@ -348,14 +389,8 @@ DiscResult Extract(xdvdfs::Source& source, const std::string& image_name, const 
     }
   }
 
-  for (Planned& p : plan) {
-    if (SameNoCase(p.name, "loadfile.afs")) {
-      p.selective = TryPlanSelectiveDoa3Afs(source, *p.entry, *xbe);
-    }
-  }
-
-  uint64_t total = 0, done = 0;
-  for (const Planned& p : plan) total += p.output_size();
+  const uint64_t total = disc.bytes();
+  uint64_t done = 0;
   std::vector<char> buffer(size_t(std::min<uint64_t>(chunk, std::max<uint64_t>(total, 1))));  // no more than needed
   static const char kZeroPad[2048] = {};
   for (const Planned& p : plan) {

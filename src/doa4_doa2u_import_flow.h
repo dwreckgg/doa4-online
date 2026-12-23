@@ -84,7 +84,9 @@ inline constexpr std::string_view kChosenPrefix = "DOA2U costumes from: ";
 // Measured (Task 7 Run 1, ledger 2026-11-29 06:09; final review A m-1, OP-SDD39), sampling costumes_work and the new
 // library N every 5 s over a full import: the largest sum seen was 2,409.5 MB, and the bound max(costumes_work) +
 // max(N) = 2,177.4 + 671.0 = 2,848 MB is under 3 GiB with about 370 MB of room (a 5 s sample can miss a shorter peak).
-// An image source adds the extract (constraints "Space check": the folder total is 4,184 MB).
+// That measurement is older than the importer's reuse of converted files, so today's peak may be lower.
+// An image source adds what its extract writes (Effects::disc_bytes): the costume entries of the three afs files alone
+// on a disc whose tables read, kDiscExtractBytes (the four files whole: 4,184 MB) when that is not known.
 inline constexpr uint64_t kImportPeakBytes = uint64_t(3) << 30;
 inline constexpr uint64_t kDiscExtractBytes = uint64_t(4184) << 20;
 
@@ -205,6 +207,9 @@ struct Effects {
   // (StartChildJob, whose ChildJob holds only its own handles, and a lambda calling ExtractDoa2uFiles capture nothing).
   StartJobFn start_job;                                   // empty: kFailed
   ExtractFn extract_disc;                                 // empty: an image source is kFailed
+  // The bytes extract_disc would write for the image (Doa2uExtractBytes), asked once by Start on the UI thread; empty
+  // or nullopt: kDiscExtractBytes.
+  std::function<std::optional<uint64_t>(const std::filesystem::path&)> disc_bytes;
   std::function<void(std::function<void()>)> run_async;   // runs the worker on another thread; empty: kFailed
   // Back to the UI thread. Called with the Run's mutex held, so it must never wait for the UI thread to run anything
   // (CallInUIThread queues; on Win32 it retries PostMessage while the queue is full, a wait for room in the queue, not
@@ -291,7 +296,7 @@ class Flow {
   friend struct FlowBridge;
   void Log(const std::string& line) const;
   void Launch();
-  // The G8 check (Start, and Tick's re-check): the user data's drive needs kImportPeakBytes (+ kDiscExtractBytes for an
+  // The G8 check (Start, and Tick's re-check): the user data's drive needs kImportPeakBytes (+ disc_bytes_ for an
   // image); with a download due, the game folder's drive needs pin zip_bytes + unpacked_bytes (spec 4.4): on the same
   // drive (SameDrive) the two add up in one check, else a second check on the exe folder (space_folder = it). False
   // after Finish(kNoSpace). A free size that is unknown skips that check (logged).
@@ -304,6 +309,7 @@ class Flow {
   Stage stage_ = Stage::kChoose;
   std::filesystem::path source_, last_dir_, game_root_, user_data_, exe_folder_;
   bool image_ = false;
+  uint64_t disc_bytes_ = 0;  // what the extract of the image writes (0: a folder source); set by Start
   doa2u_importer::Need need_ = doa2u_importer::Need::kUse;  // Start's Decide (P15); the worker acts on it
   std::optional<std::string> download_note_;               // DownloadNote's cache; reset by Finish
   Progress progress_;

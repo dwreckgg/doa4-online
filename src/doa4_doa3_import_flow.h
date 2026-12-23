@@ -70,7 +70,9 @@ inline constexpr std::string_view kOfferSkipButton = "Start without DOA3 costume
 inline constexpr std::string_view kChosenPrefix = "DOA3 costumes from: ";
 
 // ---- Free space -----------------------------------------------------------------------------------------------------
-// DOA3 has 91 models (~1/3 of DOA2U's 255) and disc image copies ~422 MiB (loadfile.afs ~418 MiB + Default.xbe ~4 MiB).
+// DOA3 has 91 models (~1/3 of DOA2U's 255). An image source adds what its extract writes (Effects::disc_bytes): the
+// costume entries of loadfile.afs and Default.xbe, or kDiscExtractBytes when that is not known (both files whole are
+// ~422 MiB: loadfile.afs ~418 MiB + Default.xbe ~4 MiB).
 inline constexpr uint64_t kImportPeakBytes = uint64_t(2) << 30;
 inline constexpr uint64_t kDiscExtractBytes = uint64_t(512) << 20;
 
@@ -125,6 +127,7 @@ struct Effects {
   std::function<std::optional<std::filesystem::path>(const std::filesystem::path&)> pick_iso, pick_folder;
   StartJobFn start_job;
   ExtractFn extract_disc;
+  std::function<std::optional<uint64_t>(const std::filesystem::path&)> disc_bytes;  // Doa3ExtractBytes; as DOA2U's
   std::function<void(std::function<void()>)> run_async;
   std::function<void(std::function<void()>)> post;
   std::function<std::string(bool)> save_pending;                        // doa4_doa3_import_pending
@@ -187,6 +190,7 @@ class Flow {
   Stage stage_ = Stage::kChoose;
   std::filesystem::path source_, last_dir_, game_root_, user_data_, exe_folder_;
   bool image_ = false;
+  uint64_t disc_bytes_ = 0;  // what the extract of the image writes (0: a folder source)
   doa2u_importer::Need need_ = doa2u_importer::Need::kUse;
   std::optional<std::string> download_note_;
   Progress progress_;

@@ -1407,6 +1407,74 @@ static void TestStartChecks() {
     CHECK(flow.Start(e.game, e.ud, e.exe));
     CHECK(flow.result() && flow.result()->outcome == Outcome::kReady);
   }
+  g_row = "flow_space_iso_planned";  // 0.4.46 review B3: the extract's own size, not the four whole files
+  {
+    Env e = MakeEnv("space_iso_planned");
+    const fs::path iso = e.root / "d.iso";
+    WriteFile(iso, "x");
+    const uint64_t extract = uint64_t(150) << 20;
+    Fake f;
+    f.free = kImportPeakBytes + extract - 1;
+    f.chunks = kReadyChunks;
+    int asked = 0;
+    std::optional<uint64_t> bytes = extract;
+    Effects fx = f.Make();
+    fx.disc_bytes = [&](const fs::path& image) {
+      ++asked;
+      CHECK(image == iso);
+      return bytes;
+    };
+    Flow flow(fx);
+    flow.SetSource(iso);
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kNoSpace);
+    CHECK(flow.result() && flow.result()->bytes_needed == kImportPeakBytes + extract);
+    CHECK(f.extracts == 0);
+    f.free = kImportPeakBytes + extract;  // about 4 GB less than the whole files would ask for
+    flow.Back();
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kReady);
+    CHECK(f.extracts == 1);
+    bytes = std::nullopt;  // the image cannot be read: the whole files, as before
+    flow.Back();
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kNoSpace);
+    CHECK(flow.result() && flow.result()->bytes_needed == kImportPeakBytes + kDiscExtractBytes);
+    CHECK(asked == 3);
+    // a folder source never asks, also after an image
+    f.free = kImportPeakBytes;
+    flow.Back();
+    flow.SetSource(e.src);
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kReady);
+    CHECK(asked == 3);
+  }
+  g_row = "flow_space_iso_queued";  // Tick's re-check uses the same number and does not read the disc again
+  {
+    Env e = MakeEnv("space_iso_queued");
+    const fs::path iso = e.root / "d.iso";
+    WriteFile(iso, "x");
+    Fake f;
+    f.swap = false;
+    f.free = kImportPeakBytes + 1000;
+    f.chunks = kReadyChunks;
+    int asked = 0;
+    Effects fx = f.Make();
+    fx.disc_bytes = [&](const fs::path&) {
+      ++asked;
+      return std::optional<uint64_t>(1000);
+    };
+    Flow flow(fx);
+    flow.SetSource(iso);
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.stage() == Stage::kQueued);
+    f.swap = true;
+    f.free = kImportPeakBytes + 999;
+    flow.Tick();
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kNoSpace);
+    CHECK(flow.result() && flow.result()->bytes_needed == kImportPeakBytes + 1000);
+    CHECK(asked == 1);
+  }
   g_row = "flow_space_unknown";
   {
     Env e = MakeEnv("space_unknown");
