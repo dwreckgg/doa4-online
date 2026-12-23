@@ -4,6 +4,7 @@ package matches
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -189,6 +190,131 @@ func TestAgreedTagWinSurvivesTheRematch(t *testing.T) {
 		t.Fatalf("the agreed win ended as %+v, want it settled", s)
 	}
 	d.quiet("the rematch goes on", time.Minute)
+}
+
+// A START that never reached the server costs its own match the rating, not the
+// ones after it: the next match all STARTs of came in for is rated, whichever
+// came first, and with everybody's own number.
+func TestLostStartSpoilsOnlyItsOwnMatch(t *testing.T) {
+	single, tag := [2][]uint64{{1}, {2}}, [2][]uint64{{1, 3}, {2, 4}}
+	for _, tc := range []struct {
+		what   string
+		teams  [2][]uint64
+		starts [][]uint64 // of each match in turn: whose START arrives, in this order
+	}{
+		{"b's lost, b first", single, [][]uint64{{1}, {2, 1}, {2, 1}, {2, 1}}},
+		{"b's lost, a first", single, [][]uint64{{1}, {1, 2}, {1, 2}, {2, 1}}},
+		{"b's lost twice, b first", single, [][]uint64{{1}, {1}, {2, 1}, {2, 1}}},
+		{"b's lost twice, a first", single, [][]uint64{{1}, {1}, {1, 2}, {2, 1}}},
+		{"b's lost, then a's, b first", single, [][]uint64{{1}, {2}, {2, 1}, {1, 2}}},
+		{"b's lost, then a's, a first", single, [][]uint64{{1}, {2}, {1, 2}, {2, 1}}},
+		{"b's lost after a good one", single, [][]uint64{{2, 1}, {1}, {2, 1}, {2, 1}}},
+		{"tag, one side lost, that side first", tag, [][]uint64{{1, 3}, {2, 4, 1, 3}, {2, 4, 1, 3}}},
+		{"tag, one side lost, taking turns", tag, [][]uint64{{1, 3}, {2, 1, 4, 3}, {4, 3, 2, 1}}},
+		{"tag, one side lost, the other side first", tag, [][]uint64{{1, 3}, {1, 2, 3, 4}, {3, 1, 4, 2}}},
+		{"tag, one side lost twice", tag, [][]uint64{{1, 3}, {3, 1}, {4, 2, 3, 1}, {2, 4, 1, 3}}},
+		{"tag, one side lost, then the other", tag, [][]uint64{{1, 3}, {2, 4}, {4, 1, 2, 3}, {2, 4, 1, 3}}},
+		{"tag, three lost", tag, [][]uint64{{1}, {2, 4, 3, 1}, {2, 4, 1, 3}}},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			d := &duel{t: t, clk: newClock(), sid: [8]byte{0xDB}}
+			d.tbl = New(d.clk.now)
+			mode, players := uint8(ModeSingle), append(slices.Clone(tc.teams[0]), tc.teams[1]...)
+			if len(players) == 4 {
+				mode = ModeTag
+			}
+			for i, order := range tc.starts {
+				seq := uint32(i + 1)
+				for _, x := range order {
+					d.startAs(x, seq, mode, 2, tc.teams[0], tc.teams[1])
+					d.clk.advance(300 * time.Millisecond)
+				}
+				d.tick(time.Second) // the match before may end here
+				if got := d.tick(40 * time.Second); len(got) != 0 {
+					t.Fatalf("match %d: settled in the fight: %+v", seq, got)
+				}
+				var s *Settlement
+				for _, x := range players {
+					if got, _, err := d.tbl.Report(d.sid, seq, x, wire.MatchOutcomeTeamAWin); got != nil {
+						s = got
+					} else if err != nil && len(order) == len(players) {
+						t.Errorf("match %d: the result of %d: %v", seq, x, err)
+					}
+				}
+				if len(order) < len(players) {
+					continue
+				}
+				if s == nil || s.Status != wire.MatchStatusSettled || !findChange(t, s, 1).Won {
+					t.Fatalf("match %d = %+v, want a's win settled", seq, s)
+				}
+				for _, x := range players {
+					if ch := findChange(t, s, x); ch.MatchSeq != seq {
+						t.Fatalf("match %d: %d gets number %d", seq, x, ch.MatchSeq)
+					}
+				}
+			}
+			for i := 0; i < 11; i++ {
+				d.tick(time.Minute)
+			}
+			if n := len(d.tbl.matches); n != 0 {
+				t.Fatalf("%d matches left open", n)
+			}
+		})
+	}
+}
+
+// A START with a new number joins a match that began already only when an
+// opponent answered its sender's older START just now. Everything else is a new
+// match: a rematch, or the START of a player who was out of the room.
+func TestStartOfARematchIsNotTakenForTheOldMatch(t *testing.T) {
+	startB := func(d *duel, seq uint32) bool {
+		return d.startAs(duelB, seq, ModeSingle, 2, []uint64{duelA}, []uint64{duelB})
+	}
+	startA := func(d *duel, seq uint32) bool {
+		return d.startAs(duelA, seq, ModeSingle, 2, []uint64{duelA}, []uint64{duelB})
+	}
+	answered := func() *duel { // a's START 1 waited a minute for b's START 2
+		d := &duel{t: t, clk: newClock(), sid: [8]byte{0xDA}}
+		d.tbl = New(d.clk.now)
+		startA(d, 1)
+		d.quiet("the first match", time.Minute)
+		if !startB(d, 2) {
+			t.Fatal("b's START did not answer a's")
+		}
+		return d
+	}
+	d := answered()
+	d.quiet("9.999 s", 9_999*time.Millisecond)
+	if !startA(d, 2) {
+		t.Fatal("9.999 s after b's: a's START did not join")
+	}
+	d = answered()
+	d.quiet("10 s", 10*time.Second)
+	if startA(d, 2) {
+		t.Fatal("10 s after b's: a's START joined")
+	}
+
+	// He was out of the room since b's START, however shortly.
+	d = answered()
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.quiet("2 s", 2*time.Second)
+	d.tbl.OnMemberReturned(d.sid, duelA)
+	if startA(d, 2) {
+		t.Fatal("a's START joined a match he had been out of")
+	}
+
+	// A quick win, reported by one side only, and a rematch 9 s after the start.
+	d = newDuel(t)
+	d.quiet("7 s", 7*time.Second)
+	d.report(duelA, 1, wire.MatchOutcomeTeamAWin)
+	d.quiet("9 s", 2*time.Second)
+	if startB(d, 2) {
+		t.Fatal("b's START of the rematch joined the match that has a result")
+	}
+	if !startA(d, 2) {
+		t.Fatal("the rematch was not confirmed")
+	}
+	wantUntouched(t, "the first match", one(t, "next tick", d.tick(time.Second)), duelA, duelB)
 }
 
 // A player fights one match at a time: a Start of his that nobody answered is

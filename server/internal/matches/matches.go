@@ -48,6 +48,7 @@ const (
 	tagCollectionWindow  = 2 * time.Second
 	staleMatchTimeout    = 10 * time.Minute
 	roomDeletedRetention = 30 * time.Second
+	startSpread          = 10 * time.Second // the Starts of one match come in within this, those of the next one later
 )
 
 var (
@@ -222,6 +223,7 @@ type activeMatch struct {
 	createdAt  time.Time
 	timeoutAt  time.Time
 	confirmed  bool
+	confirmAt  time.Time
 	tooFast    bool              // a win was reported sooner than lim.MinDuration after createdAt
 	superseded bool              // its fight is known to be over: ends on the next tick (or with a pending grace)
 	oldSeq     map[uint64]uint32 // the participants' numbers in the matches this one superseded
@@ -590,6 +592,7 @@ func (t *Table) Start(
 
 	if !m.confirmed && len(m.startedA) > 0 && len(m.startedB) > 0 {
 		m.confirmed = true
+		m.confirmAt = now
 		m.timeoutAt = now.Add(staleMatchTimeout)
 		m.snaps = make(map[uint64]PlayerSnapshot, len(m.teamA)+len(m.teamB))
 		for _, x := range m.teamA {
@@ -610,9 +613,11 @@ func (t *Table) Start(
 
 // matchForStartLocked finds the open match a Start belongs to: the one sender
 // started under this number, else one still waiting for the other side, else a
-// confirmed one his teammate started. nil: a new match. A confirmed match that
-// went on while sender was out of the room is never it: his game may have been
-// started again, and counts its matches from 1 then.
+// confirmed one his teammate started. When an opponent has only just confirmed
+// one by answering sender's Start of an earlier fight (the opponent's own for
+// that was lost), sender's new Start belongs to it, too. nil: a new match. A
+// confirmed match that went on while sender was out of the room is never it: his
+// game may have been started again, and counts its matches from 1 then.
 func (t *Table) matchForStartLocked(key matchKey, sender uint64, matchSeq uint32) *activeMatch {
 	var waiting, teammates *activeMatch
 	for _, m := range t.bySid[key.sid] {
@@ -627,6 +632,8 @@ func (t *Table) matchForStartLocked(key matchKey, sender uint64, matchSeq uint32
 			waiting = m
 		case !started:
 			teammates = m
+		case len(m.reports) == 0 && t.now().Before(m.confirmAt.Add(startSpread)):
+			return m
 		}
 	}
 	if waiting != nil {
