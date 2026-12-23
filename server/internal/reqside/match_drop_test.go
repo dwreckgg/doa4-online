@@ -404,6 +404,40 @@ func TestRematchAfterLostResultOverTheWire(t *testing.T) {
 	}
 }
 
+// The joiner's game dies at the end of the fight. Started again, it counts its
+// matches from 1 again; back in the same lobby he wins the rematch, and it counts.
+func TestRematchAfterARestartOverTheWire(t *testing.T) {
+	f := newFight(t, nil)
+	f.pass(40)
+	f.drop(f.b)
+	f.result(f.a, 1, wire.MatchOutcomeTeamAWin)
+	for i := 0; i < 5; i++ {
+		f.pass(10)
+		f.a.send(wire.TypePing, nil)
+	}
+	b2 := f.se.signIn("HAYATE", 0x21, signOpt{player: f.b.player})
+	if rj := b2.join(sidA); rj.Status != 0 {
+		t.Fatalf("join: %+v", rj)
+	}
+	f.start(b2, 1)
+	f.start(f.a, 2)
+	f.pass(30)
+	for _, r := range []struct {
+		c   *sclient
+		seq uint32
+	}{{f.a, 2}, {b2, 1}} {
+		if st := f.result(r.c, r.seq, wire.MatchOutcomeTeamBWin); st != StatusOk {
+			t.Fatalf("the rematch's result of %s: status %d", r.c.srvEnd.name, st)
+		}
+	}
+	if gp, streak := f.gp(f.b); gp != 10_100 || streak != 1 {
+		t.Fatalf("the rematch's winner holds %d GP, streak %d, want 10100 and 1", gp, streak)
+	}
+	if gp, _ := f.gp(f.a); gp != 9_900 {
+		t.Fatalf("the rematch's loser holds %d GP, want 9900", gp)
+	}
+}
+
 // B3 over the wire: a win no real match can end in leaves both players as they
 // were, keeps them connected and in the room, and names them in the log once.
 func TestTooFastWinOverTheWire(t *testing.T) {

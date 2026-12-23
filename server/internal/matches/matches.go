@@ -233,6 +233,7 @@ type activeMatch struct {
 	departed   map[uint64]departure
 	excused    map[uint64]bool // said "the other one left" before leaving the room himself
 	cutOff     map[uint64]bool // lost the connection at some time in the match, and with it perhaps a report
+	wasOut     map[uint64]bool // was out of the room at some time in the match: his next Start is for another one
 	hasTagWin  bool
 	tagAt      time.Time
 	agreedOut  uint8
@@ -563,6 +564,7 @@ func (t *Table) Start(
 			departed:  make(map[uint64]departure),
 			excused:   make(map[uint64]bool),
 			cutOff:    make(map[uint64]bool),
+			wasOut:    make(map[uint64]bool),
 		}
 		t.matches[key] = m
 		if t.bySid[sid] == nil {
@@ -601,11 +603,13 @@ func (t *Table) Start(
 
 // matchForStartLocked finds the open match a Start belongs to: the one sender
 // started under this number, else one still waiting for the other side, else a
-// confirmed one his teammate started. nil: a new match.
+// confirmed one his teammate started. nil: a new match. A confirmed match that
+// went on while sender was out of the room is never it: his game may have been
+// started again, and counts its matches from 1 then.
 func (t *Table) matchForStartLocked(key matchKey, sender uint64, matchSeq uint32) *activeMatch {
 	var waiting, teammates *activeMatch
 	for _, m := range t.bySid[key.sid] {
-		if m.superseded || !m.key.sameFight(key) {
+		if m.superseded || m.wasOut[sender] || !m.key.sameFight(key) {
 			continue
 		}
 		seq, started := m.seqByUser[sender]
@@ -842,6 +846,7 @@ func (t *Table) memberGone(sid [8]byte, xuid uint64, left bool) {
 			drop = append(drop, m)
 			continue
 		}
+		m.wasOut[xuid] = true
 		if !left {
 			m.cutOff[xuid] = true
 		}

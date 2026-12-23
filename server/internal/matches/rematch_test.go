@@ -206,6 +206,67 @@ func TestUnansweredStartIsForgotten(t *testing.T) {
 	}
 }
 
+// A game that is started again counts its matches from 1 again. The START of a
+// player who was out of the room in between is never one for the match he was
+// out of, even with the same number: that match ends as a no-op and the rematch
+// is rated.
+func TestRestartedGameStartsANewMatch(t *testing.T) {
+	for _, tc := range []struct {
+		what  string
+		gone  func(d *duel)
+		first uint64 // whose START of the rematch arrives first
+	}{
+		{"lost, his START first", func(d *duel) { d.tbl.OnMemberLost(d.sid, duelB) }, duelB},
+		{"lost, his START second", func(d *duel) { d.tbl.OnMemberLost(d.sid, duelB) }, duelA},
+		{"left, his START first", func(d *duel) { d.tbl.OnMemberLeft(d.sid, duelB) }, duelB},
+		{"left, his START second", func(d *duel) { d.tbl.OnMemberLeft(d.sid, duelB) }, duelA},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			d := newDuel(t) // number 1 on both sides
+			d.clk.advance(40 * time.Second)
+			d.report(duelA, 1, wire.MatchOutcomeTeamAWin)
+			tc.gone(d)
+			d.quiet("starting the game again", 15*time.Second)
+			d.tbl.OnMemberReturned(d.sid, duelB)
+			d.quiet("in the lobby", 30*time.Second)
+
+			seq := map[uint64]uint32{duelA: 2, duelB: 1}
+			second := duelA + duelB - tc.first
+			if d.startAs(tc.first, seq[tc.first], ModeSingle, 2, []uint64{duelA}, []uint64{duelB}) {
+				t.Fatal("one START alone confirmed a match: it joined the old one")
+			}
+			if !d.startAs(second, seq[second], ModeSingle, 2, []uint64{duelA}, []uint64{duelB}) {
+				t.Fatal("the second START did not confirm the rematch")
+			}
+			wantUntouched(t, "the old match", one(t, "next tick", d.tick(time.Second)), duelA, duelB)
+			d.quiet("the rematch", 40*time.Second)
+			d.report(duelA, 2, wire.MatchOutcomeTeamBWin)
+			s := d.report(duelB, 1, wire.MatchOutcomeTeamBWin)
+			if s == nil || s.Status != wire.MatchStatusSettled || !findChange(t, s, duelB).Won || findChange(t, s, duelA).GpDelta != -100 {
+				t.Fatalf("the rematch = %+v, want b's win settled", s)
+			}
+			d.quiet("nothing left", time.Hour)
+		})
+	}
+
+	// 2v2: 3, whose own START of the first match never came, was out of the room.
+	d := &duel{t: t, clk: newClock(), sid: [8]byte{0xDC}}
+	d.tbl = New(d.clk.now)
+	teamA, teamB := []uint64{1, 3}, []uint64{2, 4}
+	for _, x := range []uint64{1, 2, 4} {
+		d.startAs(x, 5, ModeTag, 2, teamA, teamB)
+	}
+	d.tbl.OnMemberLost(d.sid, 3)
+	d.quiet("10 s", 10*time.Second)
+	d.tbl.OnMemberReturned(d.sid, 3)
+	if d.startAs(3, 1, ModeTag, 2, teamA, teamB) {
+		t.Fatal("3's START joined the match he had been out of")
+	}
+	if !d.startAs(2, 6, ModeTag, 2, teamA, teamB) {
+		t.Fatal("2's START did not confirm the rematch")
+	}
+}
+
 // The bonus for a won tournament is GP only: it is not one more win.
 func TestRoomBonusKeepsTheStreak(t *testing.T) {
 	d := &duel{t: t, clk: newClock(), sid: [8]byte{0xD5}}
