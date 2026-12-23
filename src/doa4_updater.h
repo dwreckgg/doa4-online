@@ -193,13 +193,21 @@ void DeleteOldFiles(const std::filesystem::path& dir);
 // - An update that a kill or a power cut ended in the middle of its renames is finished when every new file is there and
 //   has its checksum, else undone from the kept old files. This also reads what a swap by 0.4.46 or older left (it wrote
 //   no note, and put the exe in place first). A cut in here is dealt with by the next start in the same way.
-// - A leftover <dir>/update_new is removed (review M-2).
+// - Files that no cut explains are the player's: when one of them is neither the old nor the new one (another release was
+//   unpacked over the folder), all of them stay as they are, and the cut-off update is forgotten. The same when nothing
+//   old is left in place and a new file is missing: the new version was complete and lost it later, and the old exe must
+//   not come back over a newer one. (After an updater up to 0.4.46, which did not flush, a file with other bytes may be
+//   garbage from the power cut: that one is undone.)
+// - A leftover <dir>/update_new is removed (review M-2), but not with `complete` false or `later`.
 // - The .old files stay: TitleReached deletes them.
 struct StartCleanUp {
   // The files were changed under this process, which may have loaded some of the old and some of the new ones: start the
   // game again before doing anything else. Only set when the folder now holds one complete set.
   bool relaunch = false;
-  bool complete = true;            // false: neither set is complete; nothing was deleted, and the notes say so
+  bool complete = true;  // false: neither set is complete; nothing was deleted, and the notes say so
+  // Another program holds a file, so that nobody can say what it is: the update is as it was cut off, with its note and
+  // its download, and the next start tries again.
+  bool later = false;
   std::vector<std::string> notes;  // lines for the log
 };
 StartCleanUp CleanUpAtStart(const std::filesystem::path& dir, bool may_install = true,
@@ -274,5 +282,7 @@ bool Cancelling();
 void ResetForTest();
 // Tests only: as on a drive without hard links (exFAT).
 void SetNoHardLinksForTest(bool on);
+// Tests only: how long CleanUpAtStart waits, in all, for files that it cannot read (3000 ms).
+void SetReadPatienceForTest(uint32_t ms);
 
 }  // namespace doa4::updater

@@ -36,6 +36,7 @@ extern char** environ;
 #include <iterator>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -85,9 +86,11 @@ void SetMessage(const Request& request, const std::string& text) {
 #if defined(_WIN32)
 std::string ErrorText(DWORD e) { return "error " + std::to_string(e); }
 uint32_t LastError() { return GetLastError(); }
+void SetLast(uint32_t e) { SetLastError(e); }
 #else
 std::string ErrorText(int e) { return "error " + std::to_string(e); }
 uint32_t LastError() { return uint32_t(errno); }
+void SetLast(uint32_t e) { errno = int(e); }
 #endif
 
 // Renames that never replace (false when `to` exists) and that replace in one step; LastError() says why one failed.
@@ -1034,8 +1037,11 @@ namespace {
 
 constexpr const char* kSwapNote = "update_swap.txt";
 constexpr const char* kSwapNoteHead = "doa4 swap 1";
+constexpr const char* kOlderNoteHead = "doa4 swap 0";  // the repair of a swap by 0.4.46 or older (Swap::flushed false)
 constexpr const char* kNothing = "-";
+constexpr const char* kLost = "?";  // as SwapFile::was: there was a file, and nobody knows which
 std::atomic<bool> g_no_links{false};  // SetNoHardLinksForTest
+std::atomic<uint32_t> g_read_patience_ms{3000};  // SetReadPatienceForTest
 
 // What stands at `p`: kNothing, "link:<target>", or the file's SHA-256. "" when it cannot be read.
 std::string Identity(const fs::path& p) {
@@ -1055,11 +1061,14 @@ struct SwapFile {
   bool Same() const { return now == was; }
 };
 
+bool IsExe(const std::string& name) { return name == "dead_or_alive_4.exe" || name == "dead_or_alive_4"; }
+
 struct Swap {
   fs::path dir;
-  fs::path source;      // the folder with the new files
+  fs::path source;     // the folder with the new files
   std::string suffix;  // of the kept old files: ".old" or ".dev"
   std::vector<SwapFile> files;
+  bool flushed = true;  // false: made by 0.4.46 or older, so a power cut may have left garbage under a new file's name
 
   fs::path Installed(size_t i) const { return dir / files[i].name; }
   fs::path New(size_t i) const { return source / files[i].name; }
@@ -1067,10 +1076,7 @@ struct Swap {
   // The order in which files change: as listed, the exe last. Until then the old exe starts, and it repairs the rest.
   std::vector<size_t> Order() const {
     std::vector<size_t> order, exe;
-    for (size_t i = 0; i < files.size(); ++i) {
-      const bool is_exe = files[i].name == "dead_or_alive_4.exe" || files[i].name == "dead_or_alive_4";
-      (is_exe ? exe : order).push_back(i);
-    }
+    for (size_t i = 0; i < files.size(); ++i) (IsExe(files[i].name) ? exe : order).push_back(i);
     order.insert(order.end(), exe.begin(), exe.end());
     return order;
   }
@@ -1079,21 +1085,21 @@ struct Swap {
 std::string WriteSwapNote(const Swap& s) {
   const fs::path rel = s.source.lexically_relative(s.dir);  // the game's folder may have moved when it is read
   const bool inside = !rel.empty() && *rel.begin() != "..";
-  std::string text = std::string(kSwapNoteHead) + "\n" + s.suffix + "\n" + Utf8Generic(inside ? rel : s.source) + "\n";
+  std::string text = std::string(s.flushed ? kSwapNoteHead : kOlderNoteHead) + "\n" + s.suffix + "\n" + Utf8Generic(inside ? rel : s.source) + "\n";
   for (const SwapFile& f : s.files) text += f.now + "\t" + f.was + "\t" + f.name + "\n";
   return durable::WriteFile(s.dir / kSwapNote, text);
 }
 
 void RemoveSwapNote(const fs::path& dir) {
-  std::error_code ec;
-  if (fs::remove(dir / kSwapNote, ec)) durable::Step("remove", dir / kSwapNote);
+  (void)durable::Remove(dir / kSwapNote);  // when it stays all the same, the next start finds a finished swap
 }
 
-bool ReadSwapNote(const fs::path& dir, Swap* s) {
-  std::ifstream in(dir / kSwapNote, std::ios::binary);
+bool ParseSwapNote(const fs::path& dir, const std::string& text, Swap* s) {
+  std::istringstream in(text);
   std::string head, source, line;
-  if (!std::getline(in, head) || head != kSwapNoteHead || !std::getline(in, s->suffix) || !std::getline(in, source))
-    return false;
+  if (!std::getline(in, head) || !std::getline(in, s->suffix) || !std::getline(in, source)) return false;
+  if (head != kSwapNoteHead && head != kOlderNoteHead) return false;
+  s->flushed = head == kSwapNoteHead;
   if (s->suffix != ".old" && s->suffix != ".dev") return false;
   s->dir = dir;
   s->source = dir / PathFromUtf8(source);  // an absolute path stays what it is
@@ -1136,11 +1142,7 @@ bool PutNew(const Swap& s, size_t i) {
   if (RenameNoReplace(from, to)) return true;
   const auto why = LastError();
   RenameNoReplace(away, to);
-#if defined(_WIN32)
-  SetLastError(why);
-#else
-  errno = int(why);
-#endif
+  SetLast(why);
   return false;
 }
 
@@ -1151,9 +1153,18 @@ bool PutBack(const Swap& s, size_t i) {
   if (IsMissing(to)) return !had || RenameNoReplace(kept, to);
   if (!had) return RenameNoReplace(to, from);
   if ((!IsMissing(from) || SecondName(to, from)) && RenameReplace(kept, to)) return true;
+  const fs::path away = IsMissing(from) ? from : s.source / (s.files[i].name + ".now");
   std::error_code ec;
-  if (IsMissing(from) ? !RenameNoReplace(to, from) : !fs::remove(to, ec)) return false;
-  return RenameNoReplace(kept, to);
+  if (away != from) fs::remove(away, ec);
+  if (!RenameNoReplace(to, away)) return false;
+  if (!RenameNoReplace(kept, to)) {
+    const auto why = LastError();
+    RenameNoReplace(away, to);
+    SetLast(why);
+    return false;
+  }
+  if (away != from) fs::remove(away, ec);
+  return true;
 }
 
 // Steps 2 and 3 for every file that is not in place yet (`in_place`). On a failure what this call did is undone, newest
@@ -1287,7 +1298,7 @@ std::string VerifyAndSwap(const fs::path& dir, const fs::path& staging, std::str
   std::vector<std::string> entries = files;
   if (platform == Platform::kLinux) AddLibraryLinks(staging, &entries);
   // 2. what is to change, and into what
-  Swap s{dir, staging, std::string(backup_suffix), {}};
+  Swap s{dir, staging, std::string(backup_suffix), {}, true};
   std::vector<bool> same;
   for (const std::string& f : entries) {
     const auto listed = sums.hex.find(f);
@@ -1345,102 +1356,182 @@ static std::string RefreshFolderSums(const fs::path& dir, const std::string& sum
 
 namespace {
 
-std::string ReadText(const fs::path& p) {
-  std::error_code ec;
-  if (!fs::is_regular_file(fs::symlink_status(p, ec))) return {};
-  std::ifstream in(p, std::ios::binary);
-  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+// How long the repair waits, all files together, for one that cannot be read. A virus scanner lets go after a moment.
+using Clock = std::chrono::steady_clock;
+Clock::time_point ReadPatience() { return Clock::now() + std::chrono::milliseconds(g_read_patience_ms.load()); }
+
+std::string PatientIdentity(const fs::path& p, Clock::time_point until) {
+  for (;;) {
+    std::string id = Identity(p);
+    if (!id.empty() || Clock::now() >= until) return id;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+}
+
+// The text of a file ("" when there is none). False when it is there and cannot be read.
+bool PatientText(const fs::path& p, Clock::time_point until, std::string* text) {
+  text->clear();
+  for (;;) {
+    std::error_code ec;
+    if (IsMissing(p) || !fs::is_regular_file(fs::symlink_status(p, ec))) return true;
+    std::ifstream in(p, std::ios::binary);
+    if (in) {
+      text->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+      if (!in.bad()) return true;
+    }
+    if (Clock::now() >= until) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
 }
 
 // The swap of 0.4.46 or older that was cut off after the new exe was in place (this process runs from it, so before that
 // nothing of ours could run): it wrote no note, but its folder still holds the release's SHA256SUMS.txt, and the exe is no
 // longer among the new files. It renamed file by file: each old one to <f>.old, then the new one into its place.
-bool FindOlderSwap(const fs::path& dir, Platform platform, Swap* s) {
+// *held: a file that this cannot be decided without, and that cannot be read.
+bool FindOlderSwap(const fs::path& dir, Platform platform, Clock::time_point until, Swap* s, std::string* held) {
   const std::string exe = platform == Platform::kLinux ? "dead_or_alive_4" : "dead_or_alive_4.exe";
   const std::string app = platform == Platform::kLinux ? "librexapp.so" : "rexapp.dll";
   for (const fs::path& source : {dir / kStagingName / "unpacked", dir / kStagingName}) {
-    const Sums sums = ParseSums(ReadText(source / kSumsName));
+    std::string text;
+    if (!PatientText(source / kSumsName, until, &text)) *held = kSumsName;
+    const Sums sums = ParseSums(text);
     std::vector<std::string> names;
-    if (!ValidateManifest(sums, &names, platform).empty()) continue;
-    if (!IsMissing(source / exe) || Identity(dir / exe) != sums.hex.find(exe)->second) continue;
-    *s = Swap{dir, source, ".old", {}};
+    if (!ValidateManifest(sums, &names, platform).empty() || !IsMissing(source / exe)) continue;
+    const std::string running = PatientIdentity(dir / exe, until);
+    if (running.empty()) *held = exe;
+    if (running != sums.hex.find(exe)->second) continue;
+    *s = Swap{dir, source, ".old", {}, false};
     if (platform == Platform::kLinux) AddLibraryLinks(source, &names);
     for (const std::string& f : names) {
       const auto listed = sums.hex.find(f);
-      const std::string installed = Identity(dir / f), kept = Identity(dir / (f + ".old"));
-      const std::string now = listed != sums.hex.end() ? listed->second : Identity(source / f);
-      // A file the game cannot run without was there before: when no trace of it is left, "" says that nobody knows it.
+      const std::string installed = PatientIdentity(dir / f, until), kept = PatientIdentity(dir / (f + ".old"), until);
+      const std::string now = listed != sums.hex.end() ? listed->second : PatientIdentity(source / f, until);
+      if (installed.empty() || kept.empty() || now.empty()) *held = f;
+      // A file the game cannot run without was there before: no trace of it is left.
       const bool lost = installed == kNothing && kept == kNothing && (f == exe || f == app);
-      s->files.push_back({f, now, lost ? std::string() : kept != kNothing ? kept : installed});
+      s->files.push_back({f, now, lost ? kLost : kept != kNothing ? kept : installed});
     }
-    return true;
+    return held->empty();
   }
   return false;
 }
 
-// Every file that the folder's own SHA256SUMS.txt lists is there and has its checksum: one complete release.
-bool MatchesItsSums(const fs::path& dir, Platform platform) {
-  const Sums sums = ParseSums(ReadText(dir / kSumsName));
-  std::vector<std::string> names;
-  if (!ValidateManifest(sums, &names, platform).empty()) return false;
-  return std::all_of(names.begin(), names.end(),
-                     [&](const std::string& f) { return Identity(dir / f) == sums.hex.find(f)->second; });
+// The update that was cut off is over: its download goes, then its note. (In this order: without the note a download whose
+// exe is gone looks like the swap of an older updater.)
+void EndSwap(const fs::path& dir) {
+  std::error_code ec;
+  fs::remove_all(dir / kStagingName, ec);  // also an interrupted check's downloads (review M-2)
+  RemoveSwapNote(dir);
 }
 
-// Ends an update that was cut off in the middle of its renames (doa4_updater.h, CleanUpAtStart).
+// Ends an update that was cut off in the middle of its renames (doa4_updater.h, CleanUpAtStart). When it does not
+// understand what it sees, it changes none of the game's files.
 StartCleanUp RepairSwap(const fs::path& dir, Platform platform) {
   StartCleanUp r;
+  const Clock::time_point until = ReadPatience();
+  std::string held;
+  const auto later = [&] {
+    r.later = true;
+    r.notes.push_back("An update was cut off, and " + held + " cannot be read now (another program may be using it): the "
+                      "next start tries again.");
+    return r;
+  };
   Swap s;
-  const bool noted = ReadSwapNote(dir, &s);
-  if (!noted && !FindOlderSwap(dir, platform, &s)) {
-    RemoveSwapNote(dir);  // one that cannot be read says nothing
+  std::string note;
+  if (!PatientText(dir / kSwapNote, until, &note)) held = kSwapNote;
+  if (!held.empty()) return later();
+  const bool noted = ParseSwapNote(dir, note, &s);
+  if (!noted && !FindOlderSwap(dir, platform, until, &s, &held)) {
+    if (!held.empty()) return later();
+    EndSwap(dir);  // a note without sense says nothing
     return r;
   }
+
   const size_t n = s.files.size();
   std::vector<bool> is_new(n), is_old(n);
-  bool can_finish = true, can_undo = true;
+  bool can_finish = true, can_undo = true;  // what is missing for it is there and has its checksum
+  bool by_hand = false;                     // a file that no cut of the swap can explain
+  bool half_way = false;                    // a file that the swap still had to change
+  std::string unsure;                       // a new or a kept file that cannot be read
   const auto look = [&] {
+    can_finish = can_undo = true;
+    by_hand = half_way = false;
+    held.clear();
+    unsure.clear();
     for (size_t i = 0; i < n; ++i) {
-      const std::string installed = Identity(s.Installed(i));
-      is_new[i] = installed == s.files[i].now;
-      is_old[i] = installed == s.files[i].was;
-      can_finish = can_finish && (is_new[i] || Identity(s.New(i)) == s.files[i].now);
-      can_undo = can_undo && (is_old[i] || s.files[i].was == kNothing || Identity(s.Kept(i)) == s.files[i].was);
+      const SwapFile& f = s.files[i];
+      const std::string installed = PatientIdentity(s.Installed(i), until);
+      if (installed.empty()) held = f.name;
+      is_new[i] = installed == f.now;
+      is_old[i] = installed == f.was;
+      if (!is_new[i]) {
+        const std::string staged = PatientIdentity(s.New(i), until);
+        if (staged.empty()) unsure = f.name;
+        can_finish = can_finish && staged == f.now;
+        // A missing file whose new copy is in the download was never put in place; without one it was, and is lost since.
+        if (installed == kNothing ? staged != kNothing : is_old[i]) half_way = true;
+      }
+      if (!is_old[i] && f.was != kNothing) {
+        const std::string kept = PatientIdentity(s.Kept(i), until);
+        if (kept.empty()) unsure = f.name + s.suffix;
+        can_undo = can_undo && kept == f.was;
+      }
+      if (!is_new[i] && !is_old[i] && installed != kNothing) {
+        // The new files were flushed before the first one was put in place, so this is not one of them, half written. An
+        // older updater did not flush; but the exe it put in place was running when the note was made.
+        (s.flushed || IsExe(f.name) ? by_hand : half_way) = true;
+      }
     }
   };
   const auto all = [](const std::vector<bool>& v) { return std::find(v.begin(), v.end(), false) == v.end(); };
   look();
-  const std::string sums = ReadText(s.source / kSumsName);
-  const bool was_mixed = !all(is_new) && !all(is_old);
-  if (was_mixed && MatchesItsSums(dir, platform)) {  // the player has installed a release by hand since then
-    RemoveSwapNote(dir);
-    return r;
-  }
-  if (was_mixed) {
+  if (!held.empty()) return later();
+  std::string sums;
+  (void)PatientText(s.source / kSumsName, until, &sums);
+  if (!all(is_new) && !all(is_old)) {
+    if (by_hand || !half_way) {
+      r.notes.push_back(by_hand ? "An update was cut off, and the game's files were replaced by others since then: they stay "
+                                  "as they are."
+                                : "The new version was installed, but a file of it is missing since then: if the game does "
+                                  "not work, install it again from the GitHub Releases page.");
+      EndSwap(dir);
+      return r;
+    }
     if (!noted) (void)WriteSwapNote(s);  // from here on a cut finds the note
+    const bool had_way = can_finish || can_undo;
     std::string why;
     bool clean = true;
     if (can_finish) why = RunSwap(s, is_new, -1, &clean);
-    if ((!can_finish || !why.empty()) && can_undo) {
-      std::error_code ec;
-      fs::create_directories(s.source, ec);  // PutBack returns a new file to it
+    if (!can_finish || !why.empty()) {
       look();
-      for (const size_t i : s.Order()) {
-        if (!is_old[i] && !PutBack(s, i)) why += (why.empty() ? "" : "; ") + ("putting back " + s.files[i].name + " failed");
+      if (held.empty() && can_undo) {
+        std::error_code ec;
+        fs::create_directories(s.source, ec);  // PutBack returns a new file to it
+        for (const size_t i : s.Order()) {
+          if (is_old[i] || PutBack(s, i)) continue;
+          why += (why.empty() ? "" : "; ") + ("putting back " + s.files[i].name + " failed (" + ErrorText(LastError()) + ")");
+          break;  // the exe is the last one: with a new file left beside it, an old exe would be the wrong one
+        }
+        durable::FlushDir(dir);
       }
-      durable::FlushDir(dir);
     }
     look();
     if (!all(is_new) && !all(is_old)) {
+      if (held.empty()) held = unsure;
+      if (!held.empty()) return later();
       r.complete = false;
-      r.notes.push_back("An update was cut off and could not be repaired" + (why.empty() ? std::string() : " (" + why + ")") +
-                        ": the game's files are from two versions. Install the game again from the GitHub Releases page.");
+      r.notes.push_back(
+          "An update was cut off and could not be repaired" + (why.empty() ? std::string() : " (" + why + ")") +
+          ": the game's files are from two versions. " +
+          (had_way ? "Close other programs that use the game's folder and start the game again. If this comes back, install "
+                     "the game again from the GitHub Releases page."
+                   : "Install the game again from the GitHub Releases page."));
       return r;
     }
     r.relaunch = true;
   }
   if (all(is_new)) {
-    if (was_mixed) r.notes.push_back("An update was cut off: the rest of it was installed.");
+    if (r.relaunch) r.notes.push_back("An update was cut off: the rest of it was installed.");
     if (!sums.empty()) (void)RefreshFolderSums(dir, sums);
   } else {
     r.notes.push_back("An update was cut off: the version before it is in place again. You can update again.");
@@ -1449,7 +1540,7 @@ StartCleanUp RepairSwap(const fs::path& dir, Platform platform) {
       if (!s.files[i].Same() && !IsMissing(s.Kept(i)) && Identity(s.Kept(i)) == s.files[i].was) fs::remove(s.Kept(i), ec);
     }
   }
-  RemoveSwapNote(dir);
+  EndSwap(dir);
   return r;
 }
 
@@ -1475,10 +1566,8 @@ StartCleanUp CleanUpAtStart(const fs::path& dir, bool may_install, Platform plat
       return r;
     }
     r = RepairSwap(dir, platform);
-    std::error_code ec;
-    if (r.complete) fs::remove_all(dir / kStagingName, ec);  // an interrupted check's downloads (review M-2)
   }
-  const bool old_files = HasOldFiles(dir);
+  const bool old_files = r.complete && !r.later && HasOldFiles(dir);
   std::lock_guard<std::mutex> lock(g_mu);
   g_old_files = old_files;
   return r;
@@ -1513,6 +1602,7 @@ bool StartTitleReached() {
 }
 
 void SetNoHardLinksForTest(bool on) { g_no_links.store(on); }
+void SetReadPatienceForTest(uint32_t ms) { g_read_patience_ms.store(ms); }
 
 #if !defined(_WIN32)
 fs::path ExeDir() {

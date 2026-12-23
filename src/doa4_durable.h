@@ -35,7 +35,10 @@ void FlushDir(const std::filesystem::path& dir);
 // Renames a file or a folder on one drive; on the disk when it returns. Windows refuses when `to` exists. "" or why not.
 std::string Rename(const std::filesystem::path& from, const std::filesystem::path& to);
 
-// Tests only: called after each step that worked, in order: "write", "flush", "rename" (with the new name) and, on Linux,
+// Deletes a file, once it is not held any more (as Rename waits). "" when it is gone, or was not there; else why not.
+std::string Remove(const std::filesystem::path& path);
+
+// Tests only: called after each step that worked, in order: "write", "flush", "rename" (with the new name), "remove" and, on Linux,
 // "flush-dir". Returns the function that was set before; null switches it off.
 using TraceFn = void (*)(const char* step, const std::filesystem::path& path);
 TraceFn SetTraceForTest(TraceFn fn);

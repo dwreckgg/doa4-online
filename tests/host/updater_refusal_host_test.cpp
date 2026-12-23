@@ -20,6 +20,7 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -1416,6 +1417,246 @@ static void TestSecondCopyLeavesTheUpdateAlone() {
   up::ResetForTest();
 }
 
+// ---- 21: a repair that does not understand what it sees changes nothing ----
+
+// The swap in this process, left right after `step` as a kill would leave it.
+static std::string g_cut_at;
+static void CutAt(const fs::path& d, const std::string& step) {
+  g_cut_at = step;
+  bool cut = false;
+  doa4::durable::SetTraceForTest([](const char* s, const fs::path& p) {
+    if (std::string(s) + " " + p.filename().string() == g_cut_at) throw 1;
+  });
+  try {
+    (void)up::VerifyAndSwap(d, CutStaging(d), CutSums(), -1, ".old", up::Platform::kWindows);
+  } catch (int) {
+    cut = true;
+  }
+  doa4::durable::SetTraceForTest(nullptr);
+  CHECK(cut);
+}
+// The folder without the updater's own note and download.
+static std::map<std::string, std::string> PlayersFiles(const fs::path& d) {
+  auto files = Snapshot(d);
+  std::erase_if(files, [](const auto& kv) { return kv.first.starts_with("update_"); });
+  return files;
+}
+// The start left every file as it was, and forgot the update that was cut off.
+static void ExpectLeftAlone(const char* what, const fs::path& d, const std::map<std::string, std::string>& before) {
+  const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+  CHECK(r.complete && !r.relaunch && !r.later);
+  const auto after = PlayersFiles(d);
+  CHECK(after == before);
+  if (after != before)
+    std::printf("  %s\n  before: %s\n  after:  %s\n", what, Describe(before).c_str(), Describe(after).c_str());
+  CHECK(!Exists(d / up::kStagingName) && !Exists(d / "update_swap.txt"));
+}
+
+static void TestHandInstallAfterCut() {
+  std::error_code ec;
+  for (const bool in_place : {true, false}) {  // Explorer writes into the old file (and its .old), 7-Zip makes a new one
+    for (const bool download_gone : {true, false}) {
+      for (const std::string what : {"his own exe", "a newer release", "a newer release, one file missing", "one dll"}) {
+        const fs::path d = NewDir("hand_install");
+        MakeCut(d);
+        CutAt(d, "rename rexapp.dll");
+        for (const CutFile& f : kCut) {
+          const std::string name = f.name;
+          if (what == "his own exe" && name != "dead_or_alive_4.exe") continue;
+          if (what == "one dll" && name != "SDL3.dll") continue;
+          if (!in_place) fs::remove(d / name, ec);
+          Write(d / name, "by hand: " + name);
+        }
+        if (what == "a newer release, one file missing") fs::remove(d / "SDL3.dll", ec);
+        if (download_gone) fs::remove_all(d / up::kStagingName, ec);
+        ExpectLeftAlone(what.c_str(), d, PlayersFiles(d));
+      }
+    }
+  }
+}
+
+// The new version is in place, and one of its files is lost afterwards (a virus scanner's quarantine). The kept old files
+// could give a complete old version, but that would put an older exe over the newer one the player has.
+static void TestFileLostAfterInstall() {
+  std::error_code ec;
+  for (const bool by_hand : {false, true}) {
+    for (const bool download_gone : {false, true}) {
+      const fs::path d = NewDir("file_lost");
+      MakeCut(d);
+      CutAt(d, by_hand ? "rename SDL3.dll" : "rename dead_or_alive_4.exe");
+      if (by_hand) {  // the same new release, unpacked over the folder
+        for (const CutFile& f : kCut) {
+          fs::remove(d / f.name, ec);
+          Write(d / f.name, f.now);
+        }
+      }
+      fs::remove(d / "rexapp.dll", ec);
+      if (download_gone) fs::remove_all(d / up::kStagingName, ec);
+      if (by_hand && !download_gone) {  // its new copy is still in the download: it is put in place
+        const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+        CHECK(r.complete && r.relaunch);
+        CHECK_EQ(WhichSet(d), "new");
+      } else {
+        ExpectLeftAlone("one file lost", d, PlayersFiles(d));
+        CHECK(Holds(d / "dead_or_alive_4.exe", "new exe"));
+      }
+    }
+  }
+  {  // the control: an old file is still in place, so the folder is half way, and the old version is completed
+    const fs::path d = NewDir("file_lost_half_way");
+    MakeCut(d);
+    CutAt(d, "rename SDL3.dll");
+    fs::remove(d / "rexapp.dll", ec);
+    fs::remove_all(d / up::kStagingName, ec);
+    const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+    CHECK(r.complete && r.relaunch);
+    CHECK_EQ(WhichSet(d), "old");
+  }
+}
+
+// An updater up to 0.4.46 did not flush: a power cut may leave garbage under a new file's name. That is undone from the
+// .old files, also when the repair itself is cut off and the next start goes on with it.
+static void TestOlderSwapGarbageIsUndone() {
+  int cuts = 0;
+  for (int m = 1; m < 100; ++m) {
+    const fs::path d = NewDir("older_garbage");
+    MakeCut(d);
+    OlderSwapUntil(d, 6);
+    Write(d / "SDL3.dll", std::string(16, '\0'));
+    const bool stopped = StoppedChild("start", d, true, ".old", m);
+    const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+    CHECK(r.complete && !r.later);
+    CHECK_EQ(WhichSet(d), "old");
+    CHECK(!Exists(d / up::kStagingName) && !Exists(d / "update_swap.txt"));
+    if (!stopped) break;
+    ++cuts;
+  }
+  CHECK(cuts >= 8);
+}
+
+#if defined(_WIN32)
+// Another program has the file open; `share` 0: it cannot even be read, FILE_SHARE_READ: it cannot be renamed or replaced.
+class Held {
+ public:
+  Held(const fs::path& p, DWORD share) : h_(CreateFileW(p.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, 0, nullptr)) {
+    CHECK(h_ != INVALID_HANDLE_VALUE);
+  }
+  ~Held() { CloseHandle(h_); }
+  Held(const Held&) = delete;
+  Held& operator=(const Held&) = delete;
+
+ private:
+  HANDLE h_;
+};
+static std::thread HoldFor(const fs::path& p, DWORD share, DWORD ms) {
+  auto held = std::make_unique<Held>(p, share);
+  return std::thread([held = std::move(held), ms]() mutable {
+    Sleep(ms);
+    held.reset();
+  });
+}
+
+static void TestUnreadableFileChangesNothing() {
+  up::ResetForTest();
+  up::SetReadPatienceForTest(100);
+  const auto expect_later = [](const char* what, const fs::path& d, const fs::path& held) {
+    const auto before = Snapshot(d);
+    {
+      const Held h(held, 0);
+      const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+      CHECK(r.later && r.complete && !r.relaunch && !r.notes.empty());
+      up::TitleReached(d);  // the old files are still needed
+    }
+    const auto after = Snapshot(d);
+    CHECK(after == before);
+    if (after != before)
+      std::printf("  %s, %s held\n  before: %s\n  after:  %s\n", what, held.filename().string().c_str(),
+                  Describe(before).c_str(), Describe(after).c_str());
+  };
+  for (const char* cut : {"rename rexapp.dll", "rename dead_or_alive_4.exe"}) {
+    for (const char* held : {"SDL3.dll", "rexsame.dll", "update_swap.txt"}) {
+      const fs::path d = NewDir("held");
+      MakeCut(d);
+      CutAt(d, cut);
+      expect_later(cut, d, d / held);
+      const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);  // the next start can read it
+      CHECK(!r.later);
+      ExpectOneSet(cut, 0, d, ".old", r);
+      up::ResetForTest();
+    }
+  }
+  // what 0.4.46 and older leave: no note
+  for (const char* held : {"SDL3.dll", "SDL3.dll.old", "update_new/unpacked/SHA256SUMS.txt"}) {
+    const fs::path d = NewDir("held_older");
+    MakeCut(d);
+    OlderSwapUntil(d, 4);
+    expect_later("older", d, d / held);
+    CHECK(up::CleanUpAtStart(d, true, up::Platform::kWindows).complete);
+    CHECK_EQ(WhichSet(d), "new");
+    up::ResetForTest();
+  }
+  {  // neither way can be judged while the download and the .old file are held
+    const fs::path d = NewDir("held_both");
+    MakeCut(d);
+    CutAt(d, "rename SDL3.dll");
+    const Held h(CutStaging(d) / "rexapp.dll", 0);
+    expect_later("both", d, d / "SDL3.dll.old");
+  }
+  up::SetReadPatienceForTest(3000);
+  {  // a scanner that lets go after a moment: the same start repairs
+    const fs::path d = NewDir("held_moment");
+    MakeCut(d);
+    CutAt(d, "rename rexapp.dll");
+    std::thread scan = HoldFor(d / "SDL3.dll", 0, 400);
+    const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+    scan.join();
+    CHECK(r.relaunch && !r.later);
+    ExpectOneSet("held for a moment", 0, d, ".old", r);
+  }
+  up::ResetForTest();
+}
+
+// The undo puts the exe back last. When a file before it cannot be put back, the exe stays the new one: an old exe up to
+// 0.4.46 would delete the .old files at its start, and with them the only way back.
+static void TestUndoStopsAtTheFirstFailure() {
+  const fs::path d = NewDir("undo_stops");
+  MakeCut(d);
+  OlderSwapUntil(d, 6);
+  Write(CutStaging(d) / "rexnew.dll", std::string(16, '\0'));  // so that the new version cannot be completed
+  {
+    const Held h(d / "SDL3.dll", FILE_SHARE_READ);
+    const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+    CHECK(!r.complete && !r.relaunch && !r.later && !r.notes.empty());
+  }
+  for (const CutFile& f : kCut) {
+    if (f.was.empty() || f.was == f.now) continue;
+    CHECK_EQ(OrNothing(d / f.name), f.now);
+    CHECK_EQ(OrNothing(d / (std::string(f.name) + ".old")), f.was);
+  }
+  CHECK(Exists(d / "update_swap.txt") && Exists(CutStaging(d) / up::kSumsName));
+  const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+  CHECK(r.complete && r.relaunch);
+  CHECK_EQ(WhichSet(d), "old");
+}
+
+// The note is removed like the files are renamed: with patience.
+static void TestNoteHeldForAMoment() {
+  static fs::path note;
+  static std::thread scan;
+  const fs::path d = NewDir("note_held");
+  MakeCut(d);
+  note = d / "update_swap.txt";
+  doa4::durable::SetTraceForTest([](const char* s, const fs::path& p) {
+    if (std::string(s) == "rename" && p.filename() == "dead_or_alive_4.exe") scan = HoldFor(note, FILE_SHARE_READ, 400);
+  });
+  CHECK_EQ(up::VerifyAndSwap(d, CutStaging(d), CutSums(), -1, ".old", up::Platform::kWindows), "");
+  doa4::durable::SetTraceForTest(nullptr);
+  CHECK(scan.joinable());
+  if (scan.joinable()) scan.join();
+  CHECK(!Exists(note));
+}
+#endif
+
 // The app side, read from the source: the repair comes before anything else at start, and the title deletes the .old files.
 static void TestAppRepairsFirst() {
   const std::string app = OrNothing(fs::path(__FILE__).parent_path().parent_path().parent_path() / "src" / "dead_or_alive_4_app.h");
@@ -1475,6 +1716,14 @@ int main(int argc, char** argv) {
   TestOldFilesWaitForTheTitle();
   TestCheckAgainRepairsFirst();
   TestSecondCopyLeavesTheUpdateAlone();
+  TestHandInstallAfterCut();
+  TestFileLostAfterInstall();
+  TestOlderSwapGarbageIsUndone();
+#if defined(_WIN32)
+  TestUnreadableFileChangesNothing();
+  TestUndoStopsAtTheFirstFailure();
+  TestNoteHeldForAMoment();
+#endif
   TestAppRepairsFirst();
   fs::remove_all(g_root, ec);
   CHECK(!ec && !Exists(g_root));

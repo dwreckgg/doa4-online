@@ -145,6 +145,15 @@ std::string Rename(const fs::path& from, const fs::path& to) {
   Step("rename", to);
   return {};
 }
+
+std::string Remove(const fs::path& path) {
+  Patience patience;
+  DWORD error = 0;
+  if (!WithPatience(&patience, &error, [&] { return DeleteFileW(path.c_str()) != 0; }))
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? "" : Why("cannot delete", path, error);
+  Step("remove", path);
+  return {};
+}
 #else
 std::string WriteFile(const fs::path& path, std::string_view bytes) {
   fs::path tmp = path;
@@ -196,6 +205,13 @@ std::string Rename(const fs::path& from, const fs::path& to) {
   Step("rename", to);
   FlushDir(to.parent_path());
   if (from.parent_path() != to.parent_path()) FlushDir(from.parent_path());
+  return {};
+}
+
+std::string Remove(const fs::path& path) {
+  if (unlink(path.c_str()) != 0) return errno == ENOENT ? "" : Why("cannot delete", path, uint32_t(errno));
+  Step("remove", path);
+  FlushDir(path.parent_path());
   return {};
 }
 #endif
