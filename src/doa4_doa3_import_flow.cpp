@@ -324,7 +324,8 @@ struct FlowBridge {
     return Make(Outcome::kFailed, "the importer download ended with an unknown result");
   }
 
-  // As the DOA2U flow's: some costumes failed and the installed library lists more than the new one -> kKeptInstalled.
+  // As the DOA2U flow's: some costumes failed and the new library has fewer costumes or looks than the installed one ->
+  // kKeptInstalled.
   static void CheckFailures(const std::shared_ptr<Run>& run, Result& r) {
     const std::optional<ImportFailures> failures = ReadFailures(r.report);
     if (!failures) {
@@ -334,11 +335,16 @@ struct FlowBridge {
     r.failures = *failures;
     if (!failures->any()) return;
     PostLog(run, FailedText(*failures) + " (named in " + Utf8(r.report) + ")");
-    const std::optional<int> made = doa2u_import::CountCostumes(run->user_data / "costumes_work" / "doa3.new");
-    const std::optional<int> have = doa2u_import::CountInstalled(kSwapGame, run->user_data);
-    if (!made || !have || *made >= *have) return;
-    r.new_costumes = *made;
-    r.kept_costumes = *have;
+    using doa2u_import::LibrarySize;
+    const std::optional<LibrarySize> made =
+        doa2u_import::CountCostumes(run->user_data / "costumes_work" / "doa3.new");
+    const std::optional<LibrarySize> have = doa2u_import::CountInstalled(kSwapGame, run->user_data);
+    if (!made || !have || !made->Less(*have)) return;
+    PostLog(run, "the new library has " + std::to_string(made->costumes) + " costumes and " +
+                     std::to_string(made->looks) + " looks, the installed one " + std::to_string(have->costumes) +
+                     " and " + std::to_string(have->looks) + ": the installed one stays");
+    r.new_costumes = made->costumes;
+    r.kept_costumes = have->costumes;
     r.outcome = Outcome::kKeptInstalled;
   }
 
@@ -448,9 +454,12 @@ std::vector<std::string> ResultLinesFor(const Result& r, const fs::path& user_da
       }
       break;
     case Outcome::kKeptInstalled:
-      lines.push_back(FailedText(r.failures) + ", so this import has fewer costumes (" +
-                      std::to_string(r.new_costumes) + ") than the ones you have (" + std::to_string(r.kept_costumes) +
-                      "). The ones you have stay in use.");
+      lines.push_back(FailedText(r.failures) + ", so this import has fewer costumes " +
+                      (r.new_costumes < r.kept_costumes
+                           ? "(" + std::to_string(r.new_costumes) + ") than the ones you have (" +
+                                 std::to_string(r.kept_costumes) + ")"
+                           : std::string("or hairstyles than the ones you have")) +
+                      ". The ones you have stay in use.");
       lines.emplace_back("Importing again may fix it.");
       if (!r.log.empty()) lines.push_back("Log: " + Utf8(r.log));
       break;

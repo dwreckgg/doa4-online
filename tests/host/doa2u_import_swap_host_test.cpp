@@ -189,7 +189,13 @@ void TestCountCostumes() {
   const fs::path row = Row("count");
   const auto count = [&](const std::string& text) {
     WriteAll(row / "manifest.txt", text);
-    return imp::CountCostumes(row);
+    const std::optional<imp::LibrarySize> size = imp::CountCostumes(row);
+    return size ? size->costumes : -1;
+  };
+  const auto looks = [&](const std::string& text) {
+    WriteAll(row / "manifest.txt", text);
+    const std::optional<imp::LibrarySize> size = imp::CountCostumes(row);
+    return size ? size->looks : -1;
   };
   CHECK(count("doa4-costumes 2\nfile outfit 16 x\npart 1 h0 a b ORIGINAL\noutfit 1 kas01 2 h0\nbody a b\nbody default\n"
               "outfit 1 kas02 1 none\nbody a b\npackage a surface=outfit\n") == 2);
@@ -199,6 +205,13 @@ void TestCountCostumes() {
   CHECK(count("doa4-costumes 1\ncostume 1 0 a x 1 y z 1 y\ncostume 1 0 b x 1 y z 1 y\n") == 2);
   CHECK(count("doa4-costumes 2\n") == 0);
   CHECK(count("") == 0);
+  // looks: underwear choices times hairstyle rows (0.4.46 review: a failed hairstyle costs a row, not an outfit line)
+  CHECK(looks("doa4-costumes 2\noutfit 1 a 2 h0,h1,none\noutfit 1 b 1 none\nbody a b\n") == 7);
+  CHECK(looks("doa4-costumes 2\noutfit 1 a 2 h0,none\noutfit 1 b 1 none\nbody a b\n") == 5);
+  CHECK(looks("doa4-costumes 2\r\noutfit 1 a 4 retail:1,retail:2\r\nbody a b\r\n") == 8);
+  CHECK(looks("doa4-costumes 2\npart 1 h0,h1 a b X\n#outfit 1 a 2 h0,h1\nbody a,b c,d\n") == 0);
+  CHECK(looks("doa4-costumes 1\ncostume 1 0 a x 1 y z 1 y\ncostume 1 0 b x 1 y z 1 y\n") == 2);
+  CHECK(looks("doa4-costumes 2\noutfit 1 a\noutfit 1 b x h0,h1\n") == 0);  // the loader refuses such a line
   CHECK(!imp::CountCostumes(row / "no_such_folder"));
 }
 
@@ -491,17 +504,21 @@ void TestFinishedAtStart() {
 void TestCountInstalled() {
   Group("CountInstalled: F when it is finished, else C");
   const Aside p(Row("count_installed"));
-  CHECK(!imp::CountInstalled(imp::kSwapGame, p.ud));
+  const auto installed = [&] {  // -1: there is none
+    const std::optional<imp::LibrarySize> size = imp::CountInstalled(imp::kSwapGame, p.ud);
+    return size ? size->costumes : -1;
+  };
+  CHECK(installed() == -1);
   WriteAll(p.C / "manifest.txt", "doa4-costumes 2\noutfit 1 a 1 none\noutfit 1 b 1 none\n");
-  CHECK(imp::CountInstalled(imp::kSwapGame, p.ud) == 2);
+  CHECK(installed() == 2);
   MakeFinished(p.F, p.FM, "first");
-  CHECK(imp::CountInstalled(imp::kSwapGame, p.ud) == 1);
+  CHECK(installed() == 1);
   WriteAll(p.F / "a.tpr", std::string(5, '\0'));  // damaged: the next start never puts it in place, so C counts
-  CHECK(imp::CountInstalled(imp::kSwapGame, p.ud) == 2);
+  CHECK(installed() == 2);
   WriteAll(p.F / "a.tpr", "first");
-  CHECK(imp::CountInstalled(imp::kSwapGame, p.ud) == 1);
+  CHECK(installed() == 1);
   fs::remove(p.FM);
-  CHECK(imp::CountInstalled(imp::kSwapGame, p.ud) == 2);
+  CHECK(installed() == 2);
 }
 
 // ---- the swap table ----------------------------------------------------------------------------------------------

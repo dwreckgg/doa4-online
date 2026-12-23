@@ -2081,12 +2081,12 @@ static std::string ReportText(bool failed, bool plan_failures) {
   return kReportHead + (failed ? kReportFailed : kReportNoneFailed) + kReportMid +
          (plan_failures ? kReportPlanFailures : kReportNoPlanFailures) + kReportTail;
 }
-// A format 2 manifest with `outfits` costumes, its other lines holding the word too.
-static std::string ManifestOf(int outfits) {
+// A format 2 manifest with `outfits` costumes, its other lines holding the word too. `rows`: each costume's hairstyles.
+static std::string ManifestOf(int outfits, const std::string& rows = "none") {
   std::string text = "doa4-costumes 2\n# outfit 9 old 1 none\nfile outfit.tpr 3 "  // the file holds "abc"
                      "a9993e364706816aba3e25717850c26c9cd0d89d\n";
   for (int i = 0; i < outfits; ++i) {
-    text += "outfit 1 kas" + std::to_string(i) + " 2 none\nbody outfit.tpr outfit.tpr\nbody default\n";
+    text += "outfit 1 kas" + std::to_string(i) + " 2 " + rows + "\nbody outfit.tpr outfit.tpr\nbody default\n";
   }
   return text;
 }
@@ -2165,16 +2165,18 @@ struct FailedRun {
   Fake f;
   std::unique_ptr<Flow> flow;
   fs::path N, M, C;
-  FailedRun(const std::string& what, int made, int have, const std::string& report, bool image = false) {
+  std::string made_rows = "none";
+  FailedRun(const std::string& what, int made, int have, const std::string& report, bool image = false,
+            const std::string& have_rows = "none") {
     e = MakeEnv(what);
     N = e.ud / "costumes_work" / "doa2u.new";
     M = e.ud / "costumes_work" / "doa2u.ready";
     C = e.ud / "costumes" / "doa2u";
-    if (have >= 0) WriteFile(C / "manifest.txt", ManifestOf(have));
+    if (have >= 0) WriteFile(C / "manifest.txt", ManifestOf(have, have_rows));
     const fs::path report_path = e.ud / "costumes_work" / "doa2u-import-1.json";
     f.chunks = {"@phase writing\n", "@phase ready\n@result ready " + doa4::Utf8Generic(report_path) + "\n"};
     f.writes = [this, made, report, report_path] {
-      WriteFile(N / "manifest.txt", ManifestOf(made));
+      WriteFile(N / "manifest.txt", ManifestOf(made, made_rows));
       WriteFile(M, "marker of the new library\n");
       if (!report.empty()) WriteFile(report_path, report);
       if (hold_marker) held.open(M, std::ios::binary);
@@ -2232,6 +2234,19 @@ static void TestFailedCostumes() {
                 (Lines{S(kReadyLine), "2 costumes could not be converted. Importing again after the restart may fix it.",
                        S(kRestartLine)}));
     CHECK(x.f.pending_calls == (std::vector<bool>{true, false}));
+  }
+  // The same number of costumes (or more), but a failed model took hairstyles with it: the installed library stays.
+  for (const int made : {5, 6}) {
+    g_row = made == 5 ? "failed_fewer_looks_kept" : "failed_fewer_looks_more_costumes";
+    FailedRun x("failed_looks", made, 5, ReportText(true, false), /*image=*/false, "h0,h1,none");
+    x.made_rows = "h0,none";
+    x.Go();
+    CHECK(x.Is(Outcome::kKeptInstalled));
+    CHECK(!fs::exists(x.M));
+    CHECK_LINES(x.flow->ResultLines(),
+                (Lines{"2 costumes could not be converted, so this import has fewer costumes or hairstyles than the ones "
+                       "you have. The ones you have stay in use.",
+                       "Importing again may fix it.", "Log: " + doa4::Utf8(LogOf(x.e))}));
   }
   g_row = "failed_nothing_installed";
   {

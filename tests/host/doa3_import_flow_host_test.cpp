@@ -1501,9 +1501,9 @@ static std::string ReportText(bool failed) {
          (failed ? "\n  {\n   \"asset\": \"kas04\",\n   \"reason\": \"failed twice\",\n   \"route\": \"editor\"\n  }\n " : "") +
          "],\n \"plan_failures\": [],\n \"result\": \"ready\",\n \"skipped\": []\n}\n";
 }
-static std::string ManifestOf(int outfits) {
+static std::string ManifestOf(int outfits, const std::string& rows = "none") {
   std::string text = "doa4-costumes 2\n";
-  for (int i = 0; i < outfits; ++i) text += "outfit 1 kas" + std::to_string(i) + " 1 none\nbody a.tpr a.cat\n";
+  for (int i = 0; i < outfits; ++i) text += "outfit 1 kas" + std::to_string(i) + " 1 " + rows + "\nbody a.tpr a.cat\n";
   return text;
 }
 
@@ -1514,6 +1514,7 @@ static void TestFailedCostumes() {
     std::string report;
     Outcome want;
     Lines lines;  // the log line of kKeptInstalled is added below
+    std::string have_rows = "none";
   };
   const std::vector<Case> cases = {
       {"failed_smaller_kept", 4, 5, ReportText(true), Outcome::kKeptInstalled,
@@ -1523,6 +1524,11 @@ static void TestFailedCostumes() {
       {"failed_not_smaller", 5, 5, ReportText(true), Outcome::kReady,
        {S(kReadyLine), "1 costume could not be converted. Importing again after the restart may fix it.",
         S(kRestartLine)}},
+      {"failed_fewer_looks_kept", 5, 5, ReportText(true), Outcome::kKeptInstalled,
+       {"1 costume could not be converted, so this import has fewer costumes or hairstyles than the ones you have. The "
+        "ones you have stay in use.",
+        "Importing again may fix it."},
+       "h0,none"},
       {"smaller_without_failures", 1, 5, ReportText(false), Outcome::kReady, {S(kReadyLine), S(kRestartLine)}},
       {"failed_report_missing", 4, 5, "", Outcome::kReady, {S(kReadyLine), S(kRestartLine)}},
   };
@@ -1530,7 +1536,7 @@ static void TestFailedCostumes() {
     g_row = c.row;
     Env e = MakeEnv(c.row);
     const fs::path work = e.ud / "costumes_work", report = work / "doa3-import-1.json";
-    WriteFile(e.ud / "costumes" / "doa3" / "manifest.txt", ManifestOf(c.have));
+    WriteFile(e.ud / "costumes" / "doa3" / "manifest.txt", ManifestOf(c.have, c.have_rows));
     Fake f;
     f.chunks = {"@phase ready\n@result ready " + doa4::Utf8Generic(report) + "\n"};
     f.writes = [&] {
@@ -1545,7 +1551,7 @@ static void TestFailedCostumes() {
     const bool kept = c.want == Outcome::kKeptInstalled;
     CHECK(fs::exists(work / "doa3.ready") == !kept);
     CHECK(ReadAll(work / "doa3.new" / "manifest.txt") == ManifestOf(c.made));
-    CHECK(ReadAll(e.ud / "costumes" / "doa3" / "manifest.txt") == ManifestOf(c.have));
+    CHECK(ReadAll(e.ud / "costumes" / "doa3" / "manifest.txt") == ManifestOf(c.have, c.have_rows));
     Lines want = c.lines;
     if (kept) want.push_back("Log: " + doa4::Utf8(LogOf(e)));
     CHECK_LINES(flow.ResultLines(), want);

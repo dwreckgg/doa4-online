@@ -2,6 +2,7 @@
 
 #include "doa4_doa2u_import_swap.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -79,6 +80,16 @@ std::optional<FileLine> ReadFileLine(const std::string& line) {
   return out;
 }
 
+// The looks of an `outfit <char> <label> <underwear> <rows>` line, underwear 1 to 4 and the rows separated by commas
+// (doa4_library.cpp's OutfitLine); 0 when it is not one, since the game then does not load it.
+int LooksOf(const std::string& line) {
+  std::istringstream words(line);
+  std::string kind, character, label, underwear, rows;
+  if (!(words >> kind >> character >> label >> underwear >> rows)) return 0;
+  if (underwear.size() != 1 || underwear[0] < '1' || underwear[0] > '4') return 0;
+  return (underwear[0] - '0') * int(1 + std::count(rows.begin(), rows.end(), ','));
+}
+
 // F and its marker FM out of the way of a newer library: F to costumes_old/<id>.new-<stamp>[-n] (importer.py's name for
 // a library it moves away) and FM removed. True when F can no longer be put in place: moved, or without FM. False with
 // *why when neither could be done.
@@ -123,18 +134,20 @@ bool MarkerMatches(const fs::path& marker, const fs::path& new_folder) {
   return hex && first == *hex;
 }
 
-std::optional<int> CountCostumes(const fs::path& folder) {
+std::optional<LibrarySize> CountCostumes(const fs::path& folder) {
   std::ifstream in(folder / "manifest.txt", std::ios::binary);
   if (!in) return std::nullopt;
-  int count = 0;
+  LibrarySize size;
   for (std::string line; std::getline(in, line);) {
     const size_t start = line.find_first_not_of(" \t");
     if (start == std::string::npos) continue;
     const std::string word = line.substr(start, line.find_first_of(" \t\r", start) - start);
-    if (word == "outfit" || word == "costume") ++count;
+    if (word != "outfit" && word != "costume") continue;
+    ++size.costumes;
+    size.looks += word == "outfit" ? LooksOf(line) : 1;
   }
   if (in.bad()) return std::nullopt;
-  return count;
+  return size;
 }
 
 std::string SetFinishedAside(const SwapGame& game, const fs::path& user_data,
@@ -167,7 +180,7 @@ std::string SetFinishedAside(const SwapGame& game, const fs::path& user_data,
   return std::string();
 }
 
-std::optional<int> CountInstalled(const SwapGame& game, const fs::path& user_data) {
+std::optional<LibrarySize> CountInstalled(const SwapGame& game, const fs::path& user_data) {
   const std::string id = game.id;
   const fs::path F = user_data / "costumes_work" / (id + ".finished");
   if (MarkerMatches(user_data / "costumes_work" / (id + ".finished.ready"), F) && LibraryProblem(F).empty()) {

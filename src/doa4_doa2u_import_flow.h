@@ -18,11 +18,11 @@
 // job's log_path() (the name the job actually created) with LogTail, parse each whole line with ParseAtLine, and on
 // a cancel kill the job once; once the process has ended, one last read, then JudgeChild. A torn last line (no LF)
 // is never read, so it counts as absent. A ready run's report is then read for failed costumes (ReadFailures): when some
-// failed and the library of the next start (CountInstalled) lists more costumes than the new one, the ready marker is
-// removed, so
-// the next start leaves the new library alone in costumes_work/doa2u.new (the next import moves it to costumes_old), and
-// the result is kKeptInstalled. A smaller library without failures (another source, picked on purpose) is put in place
-// as always. (4) The disc folder <ud>/costumes_work/doa2u-disc is removed at kReady,
+// failed and the new library has fewer costumes or fewer looks (LibrarySize) than the one of the next start
+// (CountInstalled), the ready marker is removed, so the next start leaves the new library alone in
+// costumes_work/doa2u.new (the next import moves it to costumes_old), and the result is kKeptInstalled. A smaller library
+// without failures (another source, picked on purpose) is put in place as always. (4) The disc folder
+// <ud>/costumes_work/doa2u-disc is removed at kReady,
 // kWrongDoa2u and kGameFilesDiffer (whatever the source; plan-check S8 and the Task 4 carry), kept otherwise; at kReady
 // the bytes under <ud>/costumes_old/doa2u* are summed for the result screen (spec 11.4). (5) The result is posted.
 //

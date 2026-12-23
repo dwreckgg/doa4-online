@@ -77,9 +77,16 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const std::filesystem::
 std::string SetFinishedAside(const SwapGame& game, const std::filesystem::path& user_data,
                              std::function<void(const std::string&)> log, const SwapSeams& seams = {});
 
+// What a library offers in the costume menu.
+struct LibrarySize {
+  bool Less(const LibrarySize& other) const { return costumes < other.costumes || looks < other.looks; }
+  int costumes = 0;  // the `outfit` lines of its manifest.txt (format 2) or its `costume` lines (format 1)
+  int looks = 0;     // an outfit's underwear choices times its hairstyle rows (doa4_library.h), 1 for a `costume` line
+};
+
 // CountCostumes of the library the game has at its next start when no newer import is finished by then: F when FM
 // matches it and its files are whole (LibraryProblem, so this can take a second or two), else C.
-std::optional<int> CountInstalled(const SwapGame& game, const std::filesystem::path& user_data);
+std::optional<LibrarySize> CountInstalled(const SwapGame& game, const std::filesystem::path& user_data);
 
 // A library folder against its own manifest.txt: every file a `file <name> <size> <sha1>` line names is there at that
 // size (all sizes first), then has that SHA-1. "" when they do, else the first file that does not and why. Lines it does
@@ -90,9 +97,8 @@ std::string LibraryProblem(const std::filesystem::path& folder, int* checked = n
 // importer.py's M check (leftovers, step 3): see above.
 bool MarkerMatches(const std::filesystem::path& marker, const std::filesystem::path& new_folder);
 
-// How many costumes a library folder lists: the `outfit` lines of its manifest.txt (format 2) or its `costume` lines
-// (format 1; doa4_library.h). nullopt when it has no manifest.txt that can be read.
-std::optional<int> CountCostumes(const std::filesystem::path& folder);
+// How much a library folder's manifest.txt lists. nullopt when it has no manifest.txt that can be read.
+std::optional<LibrarySize> CountCostumes(const std::filesystem::path& folder);
 
 // importer.py's free_name(folder, base): <folder>/<base>, or the first of <base>-1, <base>-2, ... that does not exist.
 std::filesystem::path FreeName(const std::filesystem::path& folder, const std::string& base);
