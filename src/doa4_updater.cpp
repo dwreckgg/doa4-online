@@ -40,7 +40,9 @@ extern char** environ;
 #include <utility>
 #include <vector>
 
+#include "doa4_durable.h"
 #include "doa4_launcher.h"
+#include "doa4_utf8.h"
 #include "net/np_rules.h"
 
 #ifdef DOA4_UPDATER_HOST_TEST
@@ -61,11 +63,12 @@ namespace doa4::updater {
 
 namespace {
 
-std::mutex g_mu;  // the four strings and g_busy
+std::mutex g_mu;  // the four strings, g_busy and g_old_files
 bool g_busy = false;
 std::string g_message;
 std::string g_installed;  // the tag swapped in by this process ("" = none yet): RestartPending
 std::string g_offered;    // the tag offered to a self-built game ("" = none): OfferPending
+bool g_old_files = false;  // CleanUpAtStart found .old files: TitleReached
 std::atomic<bool> g_cancel{false};  // Shutdown: nothing more is downloaded or swapped
 // Held from the may_swap question to the end of the swap, so that Shutdown can wait for a swap in progress.
 std::timed_mutex g_swap_mu;
@@ -89,17 +92,21 @@ uint32_t LastError() { return uint32_t(errno); }
 // Renames that never replace (false when `to` exists) and that replace in one step; LastError() says why one failed.
 bool RenameNoReplace(const fs::path& from, const fs::path& to) {
 #if defined(_WIN32)
-  return MoveFileExW(from.c_str(), to.c_str(), 0) != 0;
+  const bool ok = MoveFileExW(from.c_str(), to.c_str(), 0) != 0;
 #else
-  return renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0;
+  const bool ok = renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0;
 #endif
+  if (ok) durable::Step("rename", to);
+  return ok;
 }
 bool RenameReplace(const fs::path& from, const fs::path& to) {
 #if defined(_WIN32)
-  return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+  const bool ok = MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 #else
-  return std::rename(from.c_str(), to.c_str()) == 0;
+  const bool ok = std::rename(from.c_str(), to.c_str()) == 0;
 #endif
+  if (ok) durable::Step("rename", to);
+  return ok;
 }
 
 std::string SizeText(uint64_t bytes) {
@@ -974,13 +981,245 @@ bool HostAllowed(std::string_view host) {
   return true;
 }
 
+// ---- the swap of the files, and its repair at the next start ----
+//
+// A kill or a power cut may end it anywhere. So:
+//   1. everything new is flushed to the disk, and update_swap.txt (beside the exe) says what was and what is to be;
+//   2. every old file gets a second name (<f>.old, a hard link): the game's folder is still the old one;
+//   3. each new file replaces the old one in ONE rename, the exe last. No name is ever empty, and the time in which old and
+//      new files stand side by side is the time of these few renames;
+//   4. the note is removed.
+// CleanUpAtStart finds the note after a cut and finishes the swap, or undoes it from the kept files.
+namespace {
+
+constexpr const char* kSwapNote = "update_swap.txt";
+constexpr const char* kSwapNoteHead = "doa4 swap 1";
+constexpr const char* kNothing = "-";
+std::atomic<bool> g_no_links{false};  // SetNoHardLinksForTest
+
+// What stands at `p`: kNothing, "link:<target>", or the file's SHA-256. "" when it cannot be read.
+std::string Identity(const fs::path& p) {
+  if (IsMissing(p)) return kNothing;
+  std::error_code ec;
+  if (fs::is_symlink(fs::symlink_status(p, ec))) {
+    const fs::path target = fs::read_symlink(p, ec);
+    return ec ? std::string() : "link:" + Utf8(target);
+  }
+  return Sha256File(p, nullptr);
+}
+
+struct SwapFile {
+  std::string name;
+  std::string now;  // Identity of the new file
+  std::string was;  // Identity of the installed file it replaces (kNothing: there was none)
+  bool Same() const { return now == was; }
+};
+
+struct Swap {
+  fs::path dir;
+  fs::path source;      // the folder with the new files
+  std::string suffix;  // of the kept old files: ".old" or ".dev"
+  std::vector<SwapFile> files;
+
+  fs::path Installed(size_t i) const { return dir / files[i].name; }
+  fs::path New(size_t i) const { return source / files[i].name; }
+  fs::path Kept(size_t i) const { return dir / (files[i].name + suffix); }
+  // The order in which files change: as listed, the exe last. Until then the old exe starts, and it repairs the rest.
+  std::vector<size_t> Order() const {
+    std::vector<size_t> order, exe;
+    for (size_t i = 0; i < files.size(); ++i) {
+      const bool is_exe = files[i].name == "dead_or_alive_4.exe" || files[i].name == "dead_or_alive_4";
+      (is_exe ? exe : order).push_back(i);
+    }
+    order.insert(order.end(), exe.begin(), exe.end());
+    return order;
+  }
+};
+
+std::string WriteSwapNote(const Swap& s) {
+  const fs::path rel = s.source.lexically_relative(s.dir);  // the game's folder may have moved when it is read
+  const bool inside = !rel.empty() && *rel.begin() != "..";
+  std::string text = std::string(kSwapNoteHead) + "\n" + s.suffix + "\n" + Utf8Generic(inside ? rel : s.source) + "\n";
+  for (const SwapFile& f : s.files) text += f.now + "\t" + f.was + "\t" + f.name + "\n";
+  return durable::WriteFile(s.dir / kSwapNote, text);
+}
+
+void RemoveSwapNote(const fs::path& dir) {
+  std::error_code ec;
+  if (fs::remove(dir / kSwapNote, ec)) durable::Step("remove", dir / kSwapNote);
+}
+
+bool ReadSwapNote(const fs::path& dir, Swap* s) {
+  std::ifstream in(dir / kSwapNote, std::ios::binary);
+  std::string head, source, line;
+  if (!std::getline(in, head) || head != kSwapNoteHead || !std::getline(in, s->suffix) || !std::getline(in, source))
+    return false;
+  if (s->suffix != ".old" && s->suffix != ".dev") return false;
+  s->dir = dir;
+  s->source = dir / PathFromUtf8(source);  // an absolute path stays what it is
+  s->files.clear();
+  while (std::getline(in, line)) {
+    const size_t a = line.find('\t');
+    const size_t b = a == std::string::npos ? a : line.find('\t', a + 1);
+    if (b == std::string::npos) return false;
+    SwapFile f{line.substr(b + 1), line.substr(0, a), line.substr(a + 1, b - a - 1)};
+    if (!ValidUpdateFileName(f.name) && !ValidLinuxUpdateFileName(f.name)) return false;
+    s->files.push_back(std::move(f));
+  }
+  return !s->files.empty();
+}
+
+// A second name for the same file; false when the drive has no such thing (exFAT), or it failed.
+bool SecondName(const fs::path& file, const fs::path& name) {
+  if (g_no_links.load()) return false;
+#if defined(_WIN32)
+  const bool ok = CreateHardLinkW(name.c_str(), file.c_str(), nullptr) != 0;
+#else
+  const bool ok = linkat(AT_FDCWD, file.c_str(), AT_FDCWD, name.c_str(), 0) == 0;
+#endif
+  if (ok) durable::Step("keep", name);
+  return ok;
+}
+
+// The new file takes the installed one's name. In one rename when the old file has its second name: a running exe or a
+// loaded DLL can be replaced then. Where there is none, or Windows refuses it all the same, the old file is renamed away
+// first, and its name is free for the moment between two renames.
+bool PutNew(const Swap& s, size_t i) {
+  const fs::path from = s.New(i), to = s.Installed(i);
+  if (IsMissing(to)) return RenameNoReplace(from, to);
+  const bool kept = !IsMissing(s.Kept(i));
+  if (kept && RenameReplace(from, to)) return true;
+  const fs::path away = kept ? s.source / (s.files[i].name + ".was") : s.Kept(i);
+  std::error_code ec;
+  if (kept) fs::remove(away, ec);
+  if (!RenameNoReplace(to, away)) return false;
+  if (RenameNoReplace(from, to)) return true;
+  const auto why = LastError();
+  RenameNoReplace(away, to);
+#if defined(_WIN32)
+  SetLastError(why);
+#else
+  errno = int(why);
+#endif
+  return false;
+}
+
+// The kept old file takes its name back; the new one returns to the folder it came from.
+bool PutBack(const Swap& s, size_t i) {
+  const fs::path from = s.New(i), to = s.Installed(i), kept = s.Kept(i);
+  const bool had = s.files[i].was != kNothing;
+  if (IsMissing(to)) return !had || RenameNoReplace(kept, to);
+  if (!had) return RenameNoReplace(to, from);
+  if ((!IsMissing(from) || SecondName(to, from)) && RenameReplace(kept, to)) return true;
+  std::error_code ec;
+  if (IsMissing(from) ? !RenameNoReplace(to, from) : !fs::remove(to, ec)) return false;
+  return RenameNoReplace(kept, to);
+}
+
+// Steps 2 and 3 for every file that is not in place yet (`in_place`). On a failure what this call did is undone, newest
+// first; *undone is false when that failed too. `fail_at` (tests only): 2i is keeping files[i], 2i+1 is placing it.
+std::string RunSwap(const Swap& s, const std::vector<bool>& in_place, int fail_at, bool* undone) {
+  *undone = true;
+  const std::vector<size_t> order = s.Order();
+  std::vector<bool> linked(s.files.size());
+  std::vector<size_t> placed;
+  std::string why;
+  const auto test_switch = [&](size_t step, const std::string& what) {
+    if (int(step) == fail_at) why = what + " failed (test switch, step " + std::to_string(step) + ")";
+    return !why.empty();
+  };
+  for (size_t i = 0; i < s.files.size() && why.empty(); ++i) {
+    const std::string& f = s.files[i].name;
+    if (in_place[i]) continue;
+    if (test_switch(2 * i, "renaming " + f + " to " + f + s.suffix)) break;
+    if (IsMissing(s.Installed(i))) continue;  // nothing installed under this name: the new one is simply placed
+    if (!IsMissing(s.Kept(i))) {              // review M-5: say what is in the way (CheckAndUpdate deleted unused .old)
+      if (Identity(s.Kept(i)) == s.files[i].was) continue;  // the repair of a cut swap: already kept
+      why = s.suffix == ".dev" ? f + ".dev (a self-built game kept by an earlier update) is in the way: move it out of the "
+                                     "game's folder and try again"
+                               : "an old copy of " + f + " is still in use: close other copies of the game and try again";
+      break;
+    }
+    linked[i] = SecondName(s.Installed(i), s.Kept(i));
+  }
+  if (why.empty()) durable::FlushDir(s.dir);
+  for (size_t k = 0; k < order.size() && why.empty(); ++k) {
+    const size_t i = order[k];
+    if (in_place[i]) continue;
+    const std::string what = "putting the new " + s.files[i].name + " in place";
+    if (test_switch(2 * i + 1, what)) break;
+    if (!PutNew(s, i)) {
+      why = what + " failed (" + ErrorText(LastError()) + ")";
+      break;
+    }
+    placed.push_back(i);
+  }
+  if (why.empty()) {
+    durable::FlushDir(s.dir);
+    return "";
+  }
+  std::string stuck;
+  for (auto it = placed.rbegin(); it != placed.rend(); ++it) {
+    if (!PutBack(s, *it))
+      stuck += (stuck.empty() ? "" : ", ") + s.files[*it].name + " (" + ErrorText(LastError()) + ")";
+  }
+  std::error_code ec;
+  for (size_t i = 0; i < s.files.size(); ++i) {  // the second names of files that did not change
+    if (linked[i] && !IsMissing(s.Installed(i)) && !IsMissing(s.Kept(i)) && Identity(s.Installed(i)) == s.files[i].was)
+      fs::remove(s.Kept(i), ec);
+  }
+  *undone = stuck.empty();
+  if (!stuck.empty())
+    return why + "; putting back " + stuck + " failed too: close the game and start it again to repair it. If it does not "
+                 "start, reinstall it from the GitHub Releases page";
+  return why + ": everything was put back";
+}
+
+// Adds the intra-dir .so SONAME symlinks of `folder` (e.g. libSDL3.so -> libSDL3.so.0 -> libSDL3.so.0.2.0) whose chain
+// resolves strictly within it to one of the verified regular .so files in `names`.
+void AddLibraryLinks(const fs::path& folder, std::vector<std::string>* names) {
+  const std::set<std::string> manifest_names(names->begin(), names->end());
+  auto resolves_to_verified_lib = [&](const std::string& start_name) {
+    std::set<std::string> visited;
+    std::string cur = start_name;
+    for (int hop = 0; hop < 4; ++hop) {
+      if (!visited.insert(cur).second) return false;
+      std::error_code st_ec;
+      const fs::path target = fs::read_symlink(folder / cur, st_ec);
+      if (st_ec || target.is_absolute() || target.has_parent_path()) return false;
+      const std::string next = target.filename().string();
+      if (next == "dead_or_alive_4" || next == "dead_or_alive_4_rb" || !ValidLinuxUpdateFileName(next)) return false;
+      if (manifest_names.count(next) > 0) return true;
+      const fs::file_status st = fs::symlink_status(folder / next, st_ec);
+      if (st_ec || !fs::is_symlink(st)) return false;
+      cur = next;
+    }
+    return false;
+  };
+  std::vector<std::string> symlinks;
+  std::error_code sym_ec;
+  for (fs::directory_iterator it(folder, sym_ec); !sym_ec && it != fs::directory_iterator(); it.increment(sym_ec)) {
+    std::error_code st_ec;
+    if (!fs::is_symlink(fs::symlink_status(it->path(), st_ec)) || st_ec) continue;
+    const std::string name = it->path().filename().string();
+    if (name == "dead_or_alive_4" || name == "dead_or_alive_4_rb" || manifest_names.count(name) > 0 ||
+        !ValidLinuxUpdateFileName(name))
+      continue;
+    if (!resolves_to_verified_lib(name)) continue;
+    symlinks.push_back(name);
+  }
+  std::sort(symlinks.begin(), symlinks.end());
+  names->insert(names->end(), symlinks.begin(), symlinks.end());
+}
+
+}  // namespace
+
 std::string VerifyAndSwap(const fs::path& dir, const fs::path& staging, std::string_view sha256sums, int fail_at,
                           std::string_view backup_suffix, Platform platform) {
   // 1. validate the manifest and check every file's SHA-256 before anything is renamed
   const Sums sums = ParseSums(sha256sums);
   std::vector<std::string> files;
   if (const std::string err = ValidateManifest(sums, &files, platform); !err.empty()) return err;
-  std::set<std::string> manifest_names(files.begin(), files.end());
   for (const std::string& f : files) {
     if (platform == Platform::kLinux) {
       std::error_code st_ec;
@@ -1004,83 +1243,32 @@ std::string VerifyAndSwap(const fs::path& dir, const fs::path& staging, std::str
     }
   }
 #endif
-  // On Linux, also swap valid intra-dir .so SONAME symlinks (e.g. libSDL3.so -> libSDL3.so.0 -> libSDL3.so.0.2.0)
-  // whose chain resolves strictly within `staging` to a verified regular .so file in `manifest_names`.
+  // On Linux, also swap the .so SONAME symlinks between the verified libraries.
   std::vector<std::string> entries = files;
-  if (platform == Platform::kLinux) {
-    auto resolves_to_verified_lib = [&](const std::string& start_name) {
-      std::set<std::string> visited;
-      std::string cur = start_name;
-      for (int hop = 0; hop < 4; ++hop) {
-        if (!visited.insert(cur).second) return false;
-        std::error_code st_ec;
-        const fs::path target = fs::read_symlink(staging / cur, st_ec);
-        if (st_ec || target.is_absolute() || target.has_parent_path()) return false;
-        const std::string next = target.filename().string();
-        if (next == "dead_or_alive_4" || next == "dead_or_alive_4_rb" || !ValidLinuxUpdateFileName(next)) return false;
-        if (manifest_names.count(next) > 0) return true;
-        const fs::file_status st = fs::symlink_status(staging / next, st_ec);
-        if (st_ec || !fs::is_symlink(st)) return false;
-        cur = next;
-      }
-      return false;
-    };
-    std::vector<std::string> symlinks;
-    std::error_code sym_ec;
-    for (fs::directory_iterator it(staging, sym_ec); !sym_ec && it != fs::directory_iterator(); it.increment(sym_ec)) {
-      std::error_code st_ec;
-      if (!fs::is_symlink(fs::symlink_status(it->path(), st_ec)) || st_ec) continue;
-      const std::string name = it->path().filename().string();
-      if (name == "dead_or_alive_4" || name == "dead_or_alive_4_rb" || manifest_names.count(name) > 0 ||
-          !ValidLinuxUpdateFileName(name))
-        continue;
-      if (!resolves_to_verified_lib(name)) continue;
-      symlinks.push_back(name);
-    }
-    std::sort(symlinks.begin(), symlinks.end());
-    entries.insert(entries.end(), symlinks.begin(), symlinks.end());
+  if (platform == Platform::kLinux) AddLibraryLinks(staging, &entries);
+  // 2. what is to change, and into what
+  Swap s{dir, staging, std::string(backup_suffix), {}};
+  std::vector<bool> same;
+  for (const std::string& f : entries) {
+    const auto listed = sums.hex.find(f);
+    SwapFile e{f, listed != sums.hex.end() ? listed->second : Identity(staging / f), Identity(dir / f)};
+    if (e.was.empty()) return "the installed " + f + " cannot be read: nothing was changed";
+    same.push_back(e.Same());  // a file that did not change stays: the fewer renames, the shorter the swap
+    s.files.push_back(std::move(e));
   }
-  // 2. the 2*N renames; each one done is remembered so that a failure can put it back
-  struct Move {
-    fs::path from, to;
-  };
-  const std::string suffix(backup_suffix);
-  std::vector<Move> done;
-  std::string why;
-  const int total_steps = 2 * int(entries.size());
-  for (int step = 0; step < total_steps; ++step) {
-    const std::string& f = entries[size_t(step / 2)];
-    const bool backup = step % 2 == 0;
-    const fs::path from = backup ? dir / f : staging / f;
-    const fs::path to = backup ? dir / (f + suffix) : dir / f;
-    const std::string what = backup ? "renaming " + f + " to " + f + suffix : "putting the new " + f + " in place";
-    if (step == fail_at) {
-      why = what + " failed (test switch, step " + std::to_string(step) + ")";
-      break;
-    }
-    if (backup && IsMissing(from)) continue;  // nothing installed under this name: the new one is simply placed
-    if (backup && !IsMissing(to)) {           // review M-5: say what is in the way (CheckAndUpdate deleted unused .old)
-      why = suffix == ".dev" ? f + ".dev (a self-built game kept by an earlier update) is in the way: move it out of the "
-                                   "game's folder and try again"
-                             : "an old copy of " + f + " is still in use: close other copies of the game and try again";
-      break;
-    }
-    if (!RenameNoReplace(from, to)) {
-      why = what + " failed (" + ErrorText(LastError()) + ")";
-      break;
-    }
-    done.push_back({from, to});
+  // 3. the new files are on the disk before the first of them counts
+  for (const std::string& f : files) {
+    if (const std::string error = durable::FlushFile(staging / f); !error.empty())
+      return "the new " + f + " could not be written to the disk (" + error + "): nothing was changed";
   }
-  if (why.empty()) return "";
-  // 3. rollback, newest first
-  std::string stuck;
-  for (auto it = done.rbegin(); it != done.rend(); ++it) {
-    if (!RenameNoReplace(it->to, it->from))
-      stuck += (stuck.empty() ? "" : ", ") + it->to.filename().string() + " (" + ErrorText(LastError()) + ")";
-  }
-  if (!stuck.empty())
-    return why + "; putting back " + stuck + " failed too: reinstall the game from the GitHub Releases page";
-  return why + ": everything was put back";
+  if (!IsMissing(staging / kSumsName)) (void)durable::FlushFile(staging / kSumsName);  // the repair reads it
+  durable::FlushDir(staging);
+  if (const std::string error = WriteSwapNote(s); !error.empty()) return error + ": nothing was changed";
+  // 4. the swap itself
+  bool undone = true;
+  const std::string why = RunSwap(s, same, fail_at, &undone);
+  if (undone) RemoveSwapNote(dir);  // else the next start repairs it
+  return why;
 }
 
 void DeleteOldFiles(const fs::path& dir) {
@@ -1104,13 +1292,178 @@ void DeleteOldFiles(const fs::path& dir) {
   }
 }
 
-void CleanUpAtStart(const fs::path& dir, bool may_install) {
-  if (!may_install) return;
-  if (dir.empty() || !dir.is_absolute()) return;
-  DeleteOldFiles(dir);
+// The game folder's own SHA256SUMS.txt (kept beside the files by the launcher and by the zip), if there is one, becomes
+// the installed release's verified one. The retired launcher's damage check reads exactly that file (its release folder's
+// SHA256SUMS.txt) and would otherwise find the new files "damaged" and reinstall the release it recorded. "" or why not.
+static std::string RefreshFolderSums(const fs::path& dir, const std::string& sums) {
   std::error_code ec;
-  fs::remove_all(dir / kStagingName, ec);  // an interrupted check's downloads (review M-2)
+  const fs::path target = dir / kSumsName;
+  if (!fs::exists(target, ec)) return {};  // never create one
+  return durable::WriteFile(target, sums);
 }
+
+namespace {
+
+std::string ReadText(const fs::path& p) {
+  std::error_code ec;
+  if (!fs::is_regular_file(fs::symlink_status(p, ec))) return {};
+  std::ifstream in(p, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// The swap of 0.4.46 or older that was cut off after the new exe was in place (this process runs from it, so before that
+// nothing of ours could run): it wrote no note, but its folder still holds the release's SHA256SUMS.txt, and the exe is no
+// longer among the new files. It renamed file by file: each old one to <f>.old, then the new one into its place.
+bool FindOlderSwap(const fs::path& dir, Platform platform, Swap* s) {
+  const std::string exe = platform == Platform::kLinux ? "dead_or_alive_4" : "dead_or_alive_4.exe";
+  const std::string app = platform == Platform::kLinux ? "librexapp.so" : "rexapp.dll";
+  for (const fs::path& source : {dir / kStagingName / "unpacked", dir / kStagingName}) {
+    const Sums sums = ParseSums(ReadText(source / kSumsName));
+    std::vector<std::string> names;
+    if (!ValidateManifest(sums, &names, platform).empty()) continue;
+    if (!IsMissing(source / exe) || Identity(dir / exe) != sums.hex.find(exe)->second) continue;
+    *s = Swap{dir, source, ".old", {}};
+    if (platform == Platform::kLinux) AddLibraryLinks(source, &names);
+    for (const std::string& f : names) {
+      const auto listed = sums.hex.find(f);
+      const std::string installed = Identity(dir / f), kept = Identity(dir / (f + ".old"));
+      const std::string now = listed != sums.hex.end() ? listed->second : Identity(source / f);
+      // A file the game cannot run without was there before: when no trace of it is left, "" says that nobody knows it.
+      const bool lost = installed == kNothing && kept == kNothing && (f == exe || f == app);
+      s->files.push_back({f, now, lost ? std::string() : kept != kNothing ? kept : installed});
+    }
+    return true;
+  }
+  return false;
+}
+
+// Every file that the folder's own SHA256SUMS.txt lists is there and has its checksum: one complete release.
+bool MatchesItsSums(const fs::path& dir, Platform platform) {
+  const Sums sums = ParseSums(ReadText(dir / kSumsName));
+  std::vector<std::string> names;
+  if (!ValidateManifest(sums, &names, platform).empty()) return false;
+  return std::all_of(names.begin(), names.end(),
+                     [&](const std::string& f) { return Identity(dir / f) == sums.hex.find(f)->second; });
+}
+
+// Ends an update that was cut off in the middle of its renames (doa4_updater.h, CleanUpAtStart).
+StartCleanUp RepairSwap(const fs::path& dir, Platform platform) {
+  StartCleanUp r;
+  Swap s;
+  const bool noted = ReadSwapNote(dir, &s);
+  if (!noted && !FindOlderSwap(dir, platform, &s)) {
+    RemoveSwapNote(dir);  // one that cannot be read says nothing
+    return r;
+  }
+  const size_t n = s.files.size();
+  std::vector<bool> is_new(n), is_old(n);
+  bool can_finish = true, can_undo = true;
+  const auto look = [&] {
+    for (size_t i = 0; i < n; ++i) {
+      const std::string installed = Identity(s.Installed(i));
+      is_new[i] = installed == s.files[i].now;
+      is_old[i] = installed == s.files[i].was;
+      can_finish = can_finish && (is_new[i] || Identity(s.New(i)) == s.files[i].now);
+      can_undo = can_undo && (is_old[i] || s.files[i].was == kNothing || Identity(s.Kept(i)) == s.files[i].was);
+    }
+  };
+  const auto all = [](const std::vector<bool>& v) { return std::find(v.begin(), v.end(), false) == v.end(); };
+  look();
+  const std::string sums = ReadText(s.source / kSumsName);
+  const bool was_mixed = !all(is_new) && !all(is_old);
+  if (was_mixed && MatchesItsSums(dir, platform)) {  // the player has installed a release by hand since then
+    RemoveSwapNote(dir);
+    return r;
+  }
+  if (was_mixed) {
+    if (!noted) (void)WriteSwapNote(s);  // from here on a cut finds the note
+    std::string why;
+    bool clean = true;
+    if (can_finish) why = RunSwap(s, is_new, -1, &clean);
+    if ((!can_finish || !why.empty()) && can_undo) {
+      std::error_code ec;
+      fs::create_directories(s.source, ec);  // PutBack returns a new file to it
+      look();
+      for (const size_t i : s.Order()) {
+        if (!is_old[i] && !PutBack(s, i)) why += (why.empty() ? "" : "; ") + ("putting back " + s.files[i].name + " failed");
+      }
+      durable::FlushDir(dir);
+    }
+    look();
+    if (!all(is_new) && !all(is_old)) {
+      r.complete = false;
+      r.notes.push_back("An update was cut off and could not be repaired" + (why.empty() ? std::string() : " (" + why + ")") +
+                        ": the game's files are from two versions. Install the game again from the GitHub Releases page.");
+      return r;
+    }
+    r.relaunch = true;
+  }
+  if (all(is_new)) {
+    if (was_mixed) r.notes.push_back("An update was cut off: the rest of it was installed.");
+    if (!sums.empty()) (void)RefreshFolderSums(dir, sums);
+  } else {
+    r.notes.push_back("An update was cut off: the version before it is in place again. You can update again.");
+    std::error_code ec;
+    for (size_t i = 0; i < n; ++i) {  // second names of files that are in use again
+      if (!s.files[i].Same() && !IsMissing(s.Kept(i)) && Identity(s.Kept(i)) == s.files[i].was) fs::remove(s.Kept(i), ec);
+    }
+  }
+  RemoveSwapNote(dir);
+  return r;
+}
+
+bool HasOldFiles(const fs::path& dir) {
+  std::error_code ec;
+  for (fs::directory_iterator it(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+    const std::string name = Utf8(it->path().filename());
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".old") == 0) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+StartCleanUp CleanUpAtStart(const fs::path& dir, bool may_install, Platform platform) {
+  StartCleanUp r;
+  if (!may_install) return r;
+  if (dir.empty() || !dir.is_absolute()) return r;
+  r = RepairSwap(dir, platform);
+  std::error_code ec;
+  if (r.complete) fs::remove_all(dir / kStagingName, ec);  // an interrupted check's downloads (review M-2)
+  const bool old_files = HasOldFiles(dir);
+  std::lock_guard<std::mutex> lock(g_mu);
+  g_old_files = old_files;
+  return r;
+}
+
+void TitleReached(const fs::path& dir) {
+  {
+    std::lock_guard<std::mutex> lock(g_mu);
+    if (!g_old_files || !g_installed.empty()) return;
+    g_old_files = false;
+  }
+  if (IsMissing(dir / kSwapNote)) DeleteOldFiles(dir);
+}
+
+bool StartTitleReached() {
+  {
+    std::lock_guard<std::mutex> lock(g_mu);
+    if (!g_old_files || !g_installed.empty()) return false;
+  }
+  try {
+    std::thread([] {
+      try {
+        TitleReached(ExeDir());
+      } catch (...) {  // the next title deletes them
+      }
+    }).detach();
+  } catch (...) {
+    return false;
+  }
+  return true;
+}
+
+void SetNoHardLinksForTest(bool on) { g_no_links.store(on); }
 
 #if !defined(_WIN32)
 fs::path ExeDir() {
@@ -1153,32 +1506,6 @@ Env GameEnv() {
   e.current = DOA4_RELEASE_TAG;
   e.launcher = launcher::Detected(std::getenv("RECOMPLAUNCHER"));  // issue #27: only "1" counts
   return e;
-}
-
-// After a successful swap: the game folder's own SHA256SUMS.txt (kept beside the files by the launcher and by the zip), if
-// there is one, becomes the release's verified one. The retired launcher's damage check reads exactly that file (its release
-// folder's SHA256SUMS.txt) and would otherwise find the new files "damaged" and reinstall the release it recorded. A failure
-// is only a WARN: the game files are already in place.
-void RefreshFolderSums(const Request& request, const fs::path& dir, const std::string& sums) {
-  std::error_code ec;
-  const fs::path target = dir / kSumsName;
-  if (!fs::exists(target, ec)) return;  // never create one
-  const fs::path tmp = dir / (std::string(kSumsName) + ".tmp");
-  bool ok = false;
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    out.write(sums.data(), std::streamsize(sums.size()));
-    out.flush();
-    ok = out.good();
-  }
-  if (ok) ok = RenameReplace(tmp, target);
-  if (!ok) {
-    const uint32_t e = LastError();
-    fs::remove(tmp, ec);
-    if (request.log)
-      request.log("[doa4][UPDATE] WARN: could not refresh " + std::string(kSumsName) + " in the game folder (" + ErrorText(e) +
-                  "); the files are updated");
-  }
 }
 
 // The release list (one GET) and Choose, shared by CheckAndUpdate and CheckOnly; nothing else. false = the list did not
@@ -1245,6 +1572,7 @@ Result CheckAndUpdate(const Request& request, const Env& env) {
   }
   const fs::path staging = dir / kStagingName;
   std::error_code ec;
+  if (!IsMissing(dir / kSwapNote)) (void)RepairSwap(dir, env.platform);  // a swap that could not be undone just now
   fs::remove_all(staging, ec);  // a leftover of an interrupted check
   ec.clear();
   fs::create_directories(staging, ec);
@@ -1387,9 +1715,13 @@ Result CheckAndUpdate(const Request& request, const Env& env) {
       g_installed = c.tag;
       g_offered.clear();
     }
-    if (why.empty()) RefreshFolderSums(request, dir, sums);
+    if (why.empty()) {  // a failure is only a WARN: the game files are already in place
+      if (const std::string error = RefreshFolderSums(dir, sums); !error.empty() && request.log)
+        request.log("[doa4][UPDATE] WARN: could not refresh " + std::string(kSumsName) + " in the game folder (" + error +
+                    "); the files are updated");
+    }
   }
-  fs::remove_all(staging, ec);
+  if (IsMissing(dir / kSwapNote)) fs::remove_all(staging, ec);  // the note is there: the next start repairs from it
   if (!why.empty()) {
     r.message = "Update to " + c.tag + " failed: " + why;
     return r;
@@ -1516,6 +1848,7 @@ void ResetForTest() {
   g_installed.clear();
   g_offered.clear();
   g_message.clear();
+  g_old_files = false;
   g_cancel.store(false);
 }
 

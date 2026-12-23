@@ -2,9 +2,10 @@
 // Ported from DOA2U (doa2u-release netplay-release 6c35c7b, doa2u/src/ui/doa2u_ui.cpp 282-454: HttpGet over WinHTTP,
 // CheckForUpdates, DrawUpdateButton), with plan 1b's ruling B1: the release's files are fetched one by one (no zip),
 // each is checked against the release's SHA256SUMS.txt before anything is renamed, all three game files are swapped,
-// and a failed step renames back everything done so far. A running exe and its loaded DLLs can be renamed on Windows,
-// not overwritten (DOA2U relies on the same for its exe); the renamed copies (<name>.old) are deleted when the game
-// next starts (CleanUpAtStart, from the app's OnPreSetup).
+// and a failed step puts back everything done so far. A running exe and its loaded DLLs cannot be overwritten on
+// Windows, but renamed, and replaced by a rename once they have a second name (<name>.old, a hard link). The .old files
+// are deleted when the new version has reached its title screen (TitleReached). An update that a kill or a power cut
+// ended half way is finished or undone at the next start (CleanUpAtStart, from the app's OnConfigure).
 // Online play and an update exclude each other (review fix round I-1): a check starts only offline; while it runs, and
 // after it swapped files in this process (RestartPending), the lobby refuses Host and Join; and just before the swap the
 // caller's may_swap predicate is asked again.
@@ -168,12 +169,16 @@ std::string OfferText(std::string_view tag);
 
 // Pure file steps (host-tested). First every kFiles[i] is checked: SHA256SUMS.txt (`sha256sums`) must name it exactly
 // once and <staging>/<f> must exist with that SHA-256; anything else refuses before any rename. Then for each file in
-// kFiles order: step 2i renames <dir>/<f> -> <dir>/<f><backup> (nothing to rename when <dir>/<f> does not exist), step
-// 2i+1 renames <staging>/<f> -> <dir>/<f>. No rename replaces an existing file: an existing <f><backup> fails step 2i
-// with "an old copy of <f> is still in use: close other copies of the game and try again" (backup ".old"; review M-5)
-// or a "move it out of the game's folder" text (".dev"). Any failed step renames back, in reverse order, everything done
-// so far. `fail_at` (tests only) makes step n fail without trying it. Returns "" when all six steps were done, else why
-// it failed (naming the file). `backup` is ".old" or ".dev".
+// the list: step 2i keeps <dir>/<f> as <dir>/<f><backup> (nothing to keep when <dir>/<f> does not exist), step 2i+1 puts
+// <staging>/<f> in its place. All files are kept before the first one is replaced, and the exe is replaced last; a kept
+// file is a second name of the installed one (a hard link), so that every replacement is one rename and no file is ever
+// missing. A drive without hard links gets two renames, the old file away and the new one in. A file whose bytes are the
+// same in both is left alone. An existing <f><backup> fails step 2i with "an old copy of <f> is still in use: close other
+// copies of the game and try again" (backup ".old"; review M-5) or a "move it out of the game's folder" text (".dev").
+// Any failed step puts everything back, in reverse order. `fail_at` (tests only) makes step n fail without trying it.
+// Before the first step the new files are flushed to the disk and <dir>/update_swap.txt names every file's old and new
+// checksum; it is removed after the last. CleanUpAtStart repairs from it when a cut comes in between.
+// Returns "" when all steps were done, else why it failed (naming the file). `backup` is ".old" or ".dev".
 std::string VerifyAndSwap(const std::filesystem::path& dir, const std::filesystem::path& staging,
                           std::string_view sha256sums, int fail_at = -1, std::string_view backup = ".old",
                           Platform platform = Platform::kWindows);
@@ -182,9 +187,30 @@ std::string VerifyAndSwap(const std::filesystem::path& dir, const std::filesyste
 // left by an interrupted swap: kept). Never touches <f>.dev or anything else; a file that cannot be deleted (still in
 // use) is left for the next start.
 void DeleteOldFiles(const std::filesystem::path& dir);
-// At start (OnPreSetup, after the previous instance has exited): DeleteOldFiles and removes a leftover <dir>/update_new
-// (review M-2). Nothing happens for an empty or relative `dir`. Nothing happens when !may_install.
-void CleanUpAtStart(const std::filesystem::path& dir, bool may_install = true);
+
+// At start (OnConfigure, after the previous instance has exited, before anything else of the game runs). Nothing happens
+// for an empty or relative `dir`, when !may_install, and while another copy of the game in the same folder is updating.
+// - An update that a kill or a power cut ended in the middle of its renames is finished when every new file is there and
+//   has its checksum, else undone from the kept old files. This also reads what a swap by 0.4.46 or older left (it wrote
+//   no note, and put the exe in place first). A cut in here is dealt with by the next start in the same way.
+// - A leftover <dir>/update_new is removed (review M-2).
+// - The .old files stay: TitleReached deletes them.
+struct StartCleanUp {
+  // The files were changed under this process, which may have loaded some of the old and some of the new ones: start the
+  // game again before doing anything else. Only set when the folder now holds one complete set.
+  bool relaunch = false;
+  bool complete = true;            // false: neither set is complete; nothing was deleted, and the notes say so
+  std::vector<std::string> notes;  // lines for the log
+};
+StartCleanUp CleanUpAtStart(const std::filesystem::path& dir, bool may_install = true,
+                            Platform platform = kIsWindows ? Platform::kWindows : Platform::kLinux);
+// The title screen is up: this version works, so the .old files of the update that brought it are no longer needed
+// (DeleteOldFiles). Until then a bad release can be undone by hand: rename each <file>.old back to <file>. Does nothing
+// when CleanUpAtStart found no .old file, or when this process itself swapped an update in (its .old files wait for the
+// new version's own title).
+void TitleReached(const std::filesystem::path& dir);
+// The same for the game's own folder, on a thread of its own (deleting takes a moment). False when there is nothing to do.
+bool StartTitleReached();
 
 // SHA256SUMS.txt lines: "<64 hex digits>  <name>" (sha256sum's text mode) or "<64 hex> *<name>" (binary mode); CRLF or
 // LF; a UTF-8 BOM is skipped; other lines are ignored. `hex`: name -> lower-case hex (the last line for a name);
@@ -244,7 +270,9 @@ void Shutdown(uint32_t max_wait_ms);
 // callback, so nothing reaches the app while the process ends.
 bool Cancelling();
 
-// Tests only: forgets the swap, the offer, the cancel flag and the message (Busy must be false).
+// Tests only: forgets the swap, the offer, the cancel flag, the message and what CleanUpAtStart found (Busy must be false).
 void ResetForTest();
+// Tests only: as on a drive without hard links (exFAT).
+void SetNoHardLinksForTest(bool on);
 
 }  // namespace doa4::updater

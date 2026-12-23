@@ -26,12 +26,16 @@
 #include <thread>
 #include <vector>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <windows.h>
+#include <shellapi.h>
+#else
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
 
+#include "../../src/doa4_durable.h"
 #include "../../src/doa4_launcher.h"
 #include "../../src/doa4_sha256.h"
 #include "../../src/doa4_updater.h"
@@ -497,14 +501,18 @@ static void TestCleanUp() {
     CHECK(Exists(WithSuffix(d, i, ".old")));
   }
   CHECK(Exists(d / up::kStagingName / "dead_or_alive_4.exe"));
-  up::CleanUpAtStart(d, true);  // the control: the same folder is cleaned
+  up::ResetForTest();
+  up::CleanUpAtStart(d, true);  // the control: the same folder is cleaned, its .old files at the title screen
+  for (int i = 0; i < 3; ++i) CHECK(Exists(WithSuffix(d, i, ".old")));
+  up::TitleReached(d);
   for (int i = 0; i < 3; ++i) {
     CHECK(!Exists(WithSuffix(d, i, ".old")));
     CHECK(Exists(d / kTestFiles[i]));
   }
   CHECK(!Exists(d / up::kStagingName));
   const fs::path d2 = Planted("cleanup_default");
-  up::CleanUpAtStart(d2);  // as the game calls it: both Windows and Linux clean up .old and staging
+  up::CleanUpAtStart(d2);  // as the game calls it: both Windows and Linux clean up .old (at the title) and staging
+  up::TitleReached(d2);
   for (int i = 0; i < 3; ++i) {
     CHECK(!Exists(WithSuffix(d2, i, ".old")));
     CHECK(Exists(d2 / kTestFiles[i]));
@@ -824,9 +832,11 @@ static void TestLinuxSymlinkSwapAndRollback() {
     CHECK(!fs::exists(fs::symlink_status(d / "libSDL3.so.9", ec)));
     struct stat sb{};
     CHECK(stat((d / "dead_or_alive_4").c_str(), &sb) == 0 && (sb.st_mode & 0100) != 0);
-    // CleanUpAtStart removes both regular .old files and .old symlinks, without touching .dev
+    // At the title the regular .old files and the .old symlinks go; .dev is not touched
     Write(d / "dead_or_alive_4.dev", "KEEP-DEV");
+    up::ResetForTest();
     up::CleanUpAtStart(d, true);
+    up::TitleReached(d);
     CHECK(!fs::exists(fs::symlink_status(d / "dead_or_alive_4.old", ec)));
     CHECK(!fs::exists(fs::symlink_status(d / "libSDL3.so.0.old", ec)));
     CHECK(Holds(d / "dead_or_alive_4.dev", "KEEP-DEV"));
@@ -1022,7 +1032,370 @@ static void TestWindowsArchiveFlow() {
   up::ResetForTest();
 }
 
-int main() {
+// ---- 17: a kill or a power cut at any step of the swap, and of the next start's repair ----
+//
+// A child process runs the swap and leaves by _Exit at step N, as a kill would. The parent looks at the folder as the
+// next start finds it. N goes up until the child gets through; the repair itself is cut in the same way.
+
+struct CutFile {
+  const char* name;
+  std::string was, now;  // "" = not there
+};
+static const std::vector<CutFile> kCut = {{"dead_or_alive_4.exe", "old exe", "new exe"},
+                                          {"SDL3.dll", "old sdl", "new sdl"},
+                                          {"rexapp.dll", "old app", "new app"},
+                                          {"rexnew.dll", "", "only in the new release"},
+                                          {"rexsame.dll", "the same in both", "the same in both"}};
+static std::string CutSums() {
+  std::string t;
+  for (const CutFile& f : kCut) t += HashBytes(f.now) + "  " + f.name + "\n";
+  return t;
+}
+static fs::path CutStaging(const fs::path& d) { return d / up::kStagingName / "unpacked"; }
+static void MakeCut(const fs::path& d) {
+  std::error_code ec;
+  fs::remove_all(d, ec);
+  fs::create_directories(CutStaging(d), ec);
+  for (const CutFile& f : kCut) {
+    if (!f.was.empty()) Write(d / f.name, f.was);
+    Write(CutStaging(d) / f.name, f.now);
+  }
+  Write(CutStaging(d) / up::kSumsName, CutSums());
+  Write(d / up::kSumsName, "the old release's sums\n");
+  Write(d / "dead_or_alive_4.toml", "vsync = true\n");
+}
+static std::string OrNothing(const fs::path& p) {
+  std::string bytes;
+  return Read(p, &bytes) ? bytes : std::string();
+}
+// "old", "new", or the files of a mix.
+static std::string WhichSet(const fs::path& d) {
+  bool all_old = true, all_new = true;
+  std::string mix;
+  for (const CutFile& f : kCut) {
+    const std::string now = OrNothing(d / f.name);
+    all_old = all_old && now == f.was;
+    all_new = all_new && now == f.now;
+    mix += std::string(f.name) + "=[" + now + "] ";
+  }
+  return all_old ? "old" : all_new ? "new" : "mix: " + mix;
+}
+
+static int g_stop_at = 0;
+static int g_step = 0;
+static void StopAtStep(const char*, const fs::path&) {
+  if (++g_step == g_stop_at) std::_Exit(77);
+}
+static int RunChild(const std::string& what, const fs::path& d, bool links, const std::string& suffix, int stop_at) {
+  up::SetNoHardLinksForTest(!links);
+  g_stop_at = stop_at;
+  doa4::durable::SetTraceForTest(StopAtStep);
+  if (what == "swap") {
+    const std::string why = up::VerifyAndSwap(d, CutStaging(d), CutSums(), -1, suffix, up::Platform::kWindows);
+    if (!why.empty()) std::printf("  child: %s\n", why.c_str());
+    return why.empty() ? 0 : 3;
+  }
+  up::CleanUpAtStart(d, true, up::Platform::kWindows);
+  return 0;
+}
+
+static std::string g_exe;
+static bool StoppedChild(const char* what, const fs::path& d, bool links, const char* suffix, int stop_at) {
+#if defined(_WIN32)
+  std::wstring cmd = L"\"" + fs::path(g_exe).wstring() + L"\" --child " + fs::path(what).wstring() + L" \"" +
+                     d.wstring() + L"\" " + (links ? L"1 " : L"0 ") + fs::path(suffix).wstring() + L" " +
+                     std::to_wstring(stop_at);
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  DWORD code = 0;
+  if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    CHECK(!"the child did not start");
+    return false;
+  }
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+#else
+  const pid_t pid = fork();
+  if (pid == 0) std::_Exit(RunChild(what, d, links, suffix, stop_at));
+  int status = 0;
+  waitpid(pid, &status, 0);
+  const int code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+#endif
+  CHECK(code == 77 || code == 0);
+  return code == 77;
+}
+
+// What must be true after a start has dealt with the folder, whatever happened before it.
+static void ExpectOneSet(const char* what, int n, const fs::path& d, const char* suffix, const up::StartCleanUp& r) {
+  const std::string set = WhichSet(d);
+  if (set != "old" && set != "new") std::printf("  %s, cut at step %d: %s\n", what, n, set.c_str());
+  CHECK(set == "old" || set == "new");
+  CHECK(r.complete);
+  CHECK(!Exists(d / up::kStagingName) && !Exists(d / "update_swap.txt"));
+  CHECK(Holds(d / "dead_or_alive_4.toml", "vsync = true\n"));
+  for (const CutFile& f : kCut) {
+    // the new set can be undone by hand; the old one leaves nothing behind that would stop the next update
+    const bool changed = set == "new" && !f.was.empty() && f.was != f.now;
+    CHECK(OrNothing(d / (std::string(f.name) + suffix)) == (changed ? f.was : std::string()));
+  }
+  const auto before = Snapshot(d);
+  const up::StartCleanUp again = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+  CHECK(!again.relaunch && again.complete);
+  CHECK(Snapshot(d) == before);
+}
+
+static void TestSwapCutAtEveryStep() {
+  const fs::path d = NewDir("swap_cut");
+  for (const bool links : {true, false}) {
+    for (const char* suffix : {".old", ".dev"}) {
+      const std::string what = std::string(links ? "hard links, " : "no hard links, ") + suffix;
+      int cuts = 0, no_exe = 0, no_exe_repair = 0, ended_old = 0, ended_new = 0;
+      for (int n = 1; n < 200; ++n) {
+        MakeCut(d);
+        const bool stopped = StoppedChild("swap", d, links, suffix, n);
+        const bool swap_left_exe = Exists(d / "dead_or_alive_4.exe");
+        bool startable = swap_left_exe;
+        // (the repair's own cuts: once is enough for the two kinds of backup name)
+        const bool cut_repair = std::string(suffix) == ".old";
+        for (int m = 1; cut_repair && stopped && startable && m < 100 && StoppedChild("start", d, links, suffix, m); ++m) {
+          startable = Exists(d / "dead_or_alive_4.exe");
+        }
+        if (!startable) {  // nobody can start the game: the old exe is there under its other name
+          (swap_left_exe ? no_exe_repair : no_exe)++;
+          ++cuts;
+          CHECK(Holds(d / (std::string("dead_or_alive_4.exe") + suffix), "old exe"));
+          continue;
+        }
+        const std::string before = WhichSet(d);
+        up::SetNoHardLinksForTest(!links);
+        const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+        CHECK(r.relaunch == (WhichSet(d) != before));
+        ExpectOneSet(what.c_str(), n, d, suffix, r);
+        (WhichSet(d) == "old" ? ended_old : ended_new)++;
+        up::SetNoHardLinksForTest(false);
+        if (!stopped) {
+          CHECK(WhichSet(d) == "new" && !r.relaunch);
+          break;
+        }
+        ++cuts;
+      }
+      std::printf("  %s: %d cuts, %d ended old, %d ended new, %d + %d (repair) without an exe\n", what.c_str(), cuts,
+                  ended_old, ended_new, no_exe, no_exe_repair);
+      CHECK(cuts >= 15 && ended_old >= 5 && ended_new >= 5);
+      // without hard links there is the one moment between the exe's two renames
+      CHECK(no_exe == (links ? 0 : 1));
+      CHECK(!links || no_exe_repair == 0);
+    }
+  }
+}
+
+// What a kill cannot show: a new file whose bytes never reached the disk. So the order of the steps is checked too.
+static std::vector<std::string> g_order;
+static void TestSwapOrder() {
+  const fs::path d = NewDir("swap_order");
+  MakeCut(d);
+  g_order.clear();
+  doa4::durable::SetTraceForTest([](const char* step, const fs::path& p) {
+    g_order.push_back(std::string(step) + " " + p.filename().string());
+  });
+  CHECK_EQ(up::VerifyAndSwap(d, CutStaging(d), CutSums(), -1, ".old", up::Platform::kWindows), "");
+  doa4::durable::SetTraceForTest(nullptr);
+  const auto at = [](const std::string& step) {
+    return size_t(std::find(g_order.begin(), g_order.end(), step) - g_order.begin());
+  };
+  const size_t note = at("rename update_swap.txt");
+  const size_t exe = at("rename dead_or_alive_4.exe");
+  CHECK(note < g_order.size() && exe < g_order.size());
+  for (const CutFile& f : kCut) CHECK(at(std::string("flush ") + f.name) < note);
+  CHECK(at("flush SHA256SUMS.txt") < note);
+  for (const char* f : {"SDL3.dll", "rexapp.dll"}) {
+    CHECK(at(std::string("keep ") + f + ".old") > note && at(std::string("keep ") + f + ".old") < g_order.size());
+    CHECK(at(std::string("rename ") + f) < exe);  // the exe is the last file to change
+  }
+  CHECK(at("keep dead_or_alive_4.exe.old") < at("rename SDL3.dll"));  // every old file is kept before the first one changes
+  CHECK(at("rename rexnew.dll") < exe);
+  CHECK(at("rename rexsame.dll") == g_order.size());  // a file that is the same in both is left alone
+  CHECK(exe < at("remove update_swap.txt") && at("remove update_swap.txt") < g_order.size());
+}
+
+// ---- 18: what 0.4.46 and older leave: 2N renames in the order of the list (the exe first), and no note ----
+static void OlderSwapUntil(const fs::path& d, int renames) {
+  std::error_code ec;
+  for (int step = 0; step < renames; ++step) {
+    const CutFile& f = kCut[size_t(step / 2)];
+    if (step % 2 == 0) {
+      if (!f.was.empty()) fs::rename(d / f.name, d / (std::string(f.name) + ".old"), ec);
+    } else {
+      fs::rename(CutStaging(d) / f.name, d / f.name, ec);
+    }
+    CHECK(!ec);
+  }
+}
+static void TestOlderSwapCut() {
+  const int last = 2 * int(kCut.size());
+  for (int k = 0; k <= last; ++k) {
+    if (k == 1) continue;  // the exe is away: nothing of ours can run
+    {
+      const fs::path d = NewDir("older_cut");
+      MakeCut(d);
+      OlderSwapUntil(d, k);
+      const std::string before = WhichSet(d);
+      const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+      CHECK_EQ(WhichSet(d), k == 0 ? "old" : "new");
+      CHECK(r.complete && r.relaunch == (WhichSet(d) != before));
+      CHECK(!Exists(d / up::kStagingName) && !Exists(d / "update_swap.txt"));
+      CHECK(Holds(d / up::kSumsName, k == 0 ? std::string("the old release's sums\n") : CutSums()));
+      if (k != 0) {
+        for (const char* f : {"dead_or_alive_4.exe", "SDL3.dll", "rexapp.dll"}) CHECK(Exists(d / (std::string(f) + ".old")));
+      }
+    }
+    if (k >= 2 && k < last - 1) {  // it did not flush what it unpacked: the power cut took the bytes of a file still to be placed
+      const fs::path d = NewDir("older_cut_zeros");
+      MakeCut(d);
+      OlderSwapUntil(d, k);
+      Write(CutStaging(d) / kCut.back().name, std::string(16, '\0'));
+      Write(d / kCut.back().name, "an older one");  // so that the new release's copy is needed
+      const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+      CHECK(r.complete && r.relaunch);
+      for (const CutFile& f : kCut) {
+        // a file the old release did not have may stay, nothing loads it
+        if (!f.was.empty() && f.was != f.now) CHECK_EQ(OrNothing(d / f.name), f.was);
+      }
+      CHECK(Holds(d / kCut.back().name, "an older one"));
+      CHECK(!Exists(d / up::kStagingName) && !Exists(d / "update_swap.txt"));
+    }
+  }
+  {  // neither set can be completed: nothing is deleted, nothing is started again (no loop), the log says it
+    const fs::path d = NewDir("older_cut_lost");
+    MakeCut(d);
+    OlderSwapUntil(d, 4);
+    Write(CutStaging(d) / "rexapp.dll", "zeros");
+    std::error_code ec;
+    fs::remove(d / "rexapp.dll", ec);
+    const std::string exe = OrNothing(d / "dead_or_alive_4.exe");
+    const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+    CHECK(!r.complete && !r.relaunch && !r.notes.empty());
+    CHECK(OrNothing(d / "dead_or_alive_4.exe") == exe && Exists(d / "dead_or_alive_4.exe.old"));
+    CHECK(Exists(CutStaging(d) / "rexnew.dll"));
+  }
+  {  // the player installs a release by hand over such a folder: theirs counts, the cut-off update is forgotten
+    const fs::path d = NewDir("older_reinstalled");
+    MakeCut(d);
+    OlderSwapUntil(d, 4);
+    std::string sums;
+    for (const CutFile& f : kCut) {
+      Write(d / f.name, std::string("by hand: ") + f.name);
+      sums += HashBytes(std::string("by hand: ") + f.name) + "  " + f.name + "\n";
+    }
+    Write(d / up::kSumsName, sums);
+    Write(d / "update_swap.txt", "doa4 swap 1\n.old\nupdate_new/unpacked\n" + HashBytes("new app") + "\t" +
+                                     HashBytes("old app") + "\trexapp.dll\n");
+    const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+    CHECK(r.complete && !r.relaunch);
+    for (const CutFile& f : kCut) CHECK_EQ(OrNothing(d / f.name), std::string("by hand: ") + f.name);
+    CHECK(!Exists(d / up::kStagingName) && !Exists(d / "update_swap.txt"));
+  }
+  {  // its download was cut off, nothing was renamed: dropped as before
+    const fs::path d = NewDir("older_download");
+    MakeCut(d);
+    std::error_code ec;
+    fs::remove(CutStaging(d) / "rexapp.dll", ec);
+    const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+    CHECK_EQ(WhichSet(d), "old");
+    CHECK(r.complete && !r.relaunch && !Exists(d / up::kStagingName));
+  }
+}
+
+// ---- 19: the .old files wait for the new version's title ----
+static void TestOldFilesWaitForTheTitle() {
+  up::ResetForTest();
+  const auto count_old = [](const fs::path& d) {
+    int n = 0;
+    for (const auto& kv : Snapshot(d)) n += kv.first.size() > 4 && kv.first.compare(kv.first.size() - 4, 4, ".old") == 0;
+    return n;
+  };
+  const fs::path d = NewDir("title");
+  MakeCut(d);
+  CHECK(up::CleanUpAtStart(d, true, up::Platform::kWindows).complete);  // the old version's start: no .old file
+  MakeCut(d);
+  CHECK_EQ(up::VerifyAndSwap(d, CutStaging(d), CutSums(), -1, ".old", up::Platform::kWindows), "");
+  CHECK(count_old(d) == 3);
+  up::TitleReached(d);  // the old version, back at its title after it swapped the new one in: not the new one's proof
+  CHECK(count_old(d) == 3);
+  Write(d / "rexapp.dll.dev", "a self-built one");
+  CHECK(!up::CleanUpAtStart(d, true, up::Platform::kWindows).relaunch);  // the new version starts...
+  CHECK(count_old(d) == 3);                                              // ... and may still die before its title
+  up::TitleReached(d);
+  CHECK(count_old(d) == 0);
+  CHECK(Holds(d / "rexapp.dll.dev", "a self-built one"));
+  CHECK_EQ(WhichSet(d), "new");
+  up::ResetForTest();
+  {  // .old files of an earlier update were there at start, but then this process installed the next one: the .old files
+     // are now its own, and the newest version has still to prove itself
+    FakeHttp h;
+    Serve(h);
+    const fs::path g = GameDir("title_two_updates");
+    Write(WithSuffix(g, 1, ".old"), "of the update before");
+    up::CleanUpAtStart(g, true, up::Platform::kWindows);
+    CHECK(up::CheckAndUpdate(up::Request{}, MakeEnv(h, g, "netplay-v1.0.5")).ok);
+    up::TitleReached(g);
+    for (int i = 0; i < 3; ++i) CHECK(Holds(WithSuffix(g, i, ".old"), kOld[i]));
+    up::ResetForTest();
+  }
+}
+
+// The swap went wrong and could not be undone either (the note is still there), and the player presses Check for Updates
+// again before the game has been restarted: the folder is put right first, whatever becomes of the new download.
+static void TestCheckAgainRepairsFirst() {
+  up::ResetForTest();
+  const fs::path d = NewDir("check_again");
+  int mixed = 0;
+  for (int n = 1; n < 100; ++n) {
+    MakeCut(d);
+    if (!StoppedChild("swap", d, true, ".old", n)) break;
+    mixed += WhichSet(d).starts_with("mix");
+    FakeHttp h;
+    Serve(h);
+    h.bodies.erase(Url(kTestFiles[1]));  // the second file does not arrive
+    CHECK(!up::CheckAndUpdate(up::Request{}, MakeEnv(h, d, "netplay-v1.0.5")).ok);
+    CHECK(h.asked.size() == 4);
+    const std::string set = WhichSet(d);
+    CHECK(set == "old" || set == "new");
+    CHECK(!Exists(d / "update_swap.txt"));
+  }
+  CHECK(mixed > 0);
+  up::ResetForTest();
+}
+
+// The app side, read from the source: the repair comes before anything else at start, and the title deletes the .old files.
+static void TestAppRepairsFirst() {
+  const std::string app = OrNothing(fs::path(__FILE__).parent_path().parent_path().parent_path() / "src" / "dead_or_alive_4_app.h");
+  const size_t configure = app.find("OnConfigure(rex::SettingsRegistry& settings) override {");
+  const size_t wait = app.find("doa4_wait_for_previous_instance();", configure);
+  const size_t clean = app.find("doa4::updater::CleanUpAtStart(", configure);
+  const size_t again = app.find("if (update_start_.relaunch) StartAgainAfterRepair();", configure);
+  const size_t read = app.find("RepairConfigAtStart(ConfigPath())", configure);
+  CHECK(configure != std::string::npos && again != std::string::npos && read != std::string::npos);
+  CHECK(wait < clean && clean < again && again < read);
+  CHECK(app.find("doa4::updater::StartTitleReached()") > app.find("void PollUpdateNotice() {"));
+  CHECK(app.find("doa4::updater::StartTitleReached()") != std::string::npos);
+  CHECK(app.find("updater::DeleteOldFiles(") == std::string::npos);
+}
+
+int main(int argc, char** argv) {
+#if defined(_WIN32)
+  if (int count = 0; wchar_t** args = CommandLineToArgvW(GetCommandLineW(), &count)) {
+    if (count == 7 && fs::path(args[1]) == "--child") {
+      return RunChild(fs::path(args[2]).string(), args[3], fs::path(args[4]) == "1", fs::path(args[5]).string(),
+                      _wtoi(args[6]));
+    }
+    LocalFree(args);
+  }
+#endif
+  g_exe = argc > 0 ? argv[0] : "";
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::error_code ec;
   const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
@@ -1050,6 +1423,12 @@ int main() {
   TestWindowsArchiveFlow();
   TestLinuxSymlinkSwapAndRollback();
   TestLinuxRealTarAndCurl();
+  TestSwapCutAtEveryStep();
+  TestSwapOrder();
+  TestOlderSwapCut();
+  TestOldFilesWaitForTheTitle();
+  TestCheckAgainRepairsFirst();
+  TestAppRepairsFirst();
   fs::remove_all(g_root, ec);
   CHECK(!ec && !Exists(g_root));
   std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);

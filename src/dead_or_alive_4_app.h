@@ -976,8 +976,9 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     // Wait for the previous instance after "Restart now" before reading config or touching update files.
     doa4_wait_for_previous_instance();
-    // Clean up old binaries renamed away by Check for Updates and any interrupted DOA2U importer download.
-    doa4::updater::CleanUpAtStart(doa4::updater::ExeDir());
+    // An update that was cut off is finished or undone here, before anything else runs; and any interrupted downloads go.
+    update_start_ = doa4::updater::CleanUpAtStart(doa4::updater::ExeDir());
+    if (update_start_.relaunch) StartAgainAfterRepair();
 #if defined(_WIN32)
     if (doa4::doa2u_importer::GameReleasePin()) {
       doa2u_cleanup_notes_ = doa4::doa2u_importer::CleanUpAtStart(doa4::updater::ExeDir());
@@ -1132,6 +1133,15 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     for (const std::string& note : portable_cleanup_notes_) {
       REXLOG_INFO("[doa4][PORTABLE] start-up clean-up: {}", note);
     }
+    if (const char* note = std::getenv(kUpdateNoteEnv); note && *note) {  // from the process that made the repair
+      REXLOG_WARN("[doa4][UPDATE] start-up: {} The game was started again.", note);
+#if defined(_WIN32)
+      _putenv_s(kUpdateNoteEnv, "");  // not for our own children
+#else
+      unsetenv(kUpdateNoteEnv);
+#endif
+    }
+    for (const std::string& note : update_start_.notes) REXLOG_WARN("[doa4][UPDATE] start-up: {}", note);
     static constexpr const char* kSource[] = {"--user_data_root", "doa4_user_data", "default"};
     REXLOG_INFO("[doa4][SETUP] user data: {} ({}{}), cache {}", doa4::Utf8(user_data_),
                 kSource[int(user_data_source_)], used_legacy_fallback_ ? ", legacy fallback" : "",
@@ -1144,6 +1154,9 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     }
 
     SetUpUiAndHotkeys();
+    if (!update_start_.complete && !had_handoff_ && HasUIWindow() && !update_start_.notes.empty()) {
+      FindUI()->ShowMessage(rex::MessageType::kError, "The update is not complete", update_start_.notes.front());
+    }
     TellAboutConfigRepair();
     FinalizeStartPaths();
     return {};
@@ -1346,6 +1359,31 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     if (gfx_test_thread_.joinable()) gfx_test_thread_.join();
     if (extras_thread_.joinable()) extras_thread_.join();
     TitleApp::OnStop();
+  }
+
+  // The files of a cut-off update were put right under this process, which may have loaded some old and some new ones: the
+  // same command line runs again, and this process ends. When that fails the game goes on as it is, and the log says so.
+  void StartAgainAfterRepair() {
+    std::string note;
+    for (const std::string& line : update_start_.notes) note += (note.empty() ? "" : " ") + line;
+#if defined(_WIN32)
+    _putenv_s(kUpdateNoteEnv, note.c_str());
+    const wchar_t* h = _wgetenv(L"DOA4_NP_HANDOFF");
+#else
+    setenv(kUpdateNoteEnv, note.c_str(), 1);
+    const char* h = std::getenv("DOA4_NP_HANDOFF");
+#endif
+    const std::filesystem::path handoff = h ? std::filesystem::path(h) : std::filesystem::path();
+    const char* after = std::getenv("DOA4_NP_AFTER_SESSION");
+    std::string error;
+    if (doa4::np::restart::Relaunch(handoff.empty() ? nullptr : &handoff, after && *after, &error)) {
+#if defined(_WIN32)
+      TerminateProcess(GetCurrentProcess(), 0);  // nothing was started yet; the new process waits for this one to be gone
+#else
+      _exit(0);
+#endif
+    }
+    update_start_.notes.push_back("The game could not be started again (" + error + "): close it and start it yourself.");
   }
 
   // The setting that makes the game look for the saves (else: the game files) in the portable folder. "" or the error.
@@ -2331,6 +2369,12 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       REXLOG_INFO("[doa4][UPDATE] title: Start pressed on the title at swap {}, confirmed by sprite {:#x}, PRESS START last "
                   "drawn at swap {} (now {}; {} visible, {} hidden submissions): the notice ends for this run",
                   w.PressSwap() - 1, w.ConfirmSprite(), w.LastVisibleSwap() - 1, now, w.VisibleCount(), w.HiddenCount());
+    }
+    if (!update_title_reached_ && w.LastVisibleSwap() != 0) {
+      update_title_reached_ = true;
+      if (doa4::updater::StartTitleReached()) {
+        REXLOG_INFO("[doa4][UPDATE] title reached: the .old files of the version before this one are deleted");
+      }
     }
     // PRESS START's own comings and goings (the attract), logged whether or not there is a notice (capped)
     const uint32_t last = w.LastVisibleSwap();
@@ -4227,6 +4271,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
   std::string update_remembered_;
   std::string update_notice_tag_;
   bool update_title_ended_ = false;
+  bool update_title_reached_ = false;
   bool update_title_drawn_ = false;
   bool update_title_pending_ = false;
   int update_title_lines_ = 0;
@@ -4250,6 +4295,8 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
   ManagedDialog<doa4::PortableDialog> portable_dialog_;
   bool used_legacy_fallback_ = false;
   doa4::ConfigRepair config_repair_;
+  static constexpr const char* kUpdateNoteEnv = "DOA4_UPDATE_NOTE";
+  doa4::updater::StartCleanUp update_start_;
   std::vector<std::string> portable_cleanup_notes_;
   std::unique_ptr<doa4::suits_import::Flow> suits_flow_;
   std::thread suits_worker_;
