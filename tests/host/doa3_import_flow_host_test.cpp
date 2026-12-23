@@ -17,6 +17,9 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#if defined(_WIN32)
+#include <share.h>  // _SH_DENYRW
+#endif
 
 #include "../../src/doa4_doa2u_import_runner.h"
 #include "../../src/doa4_doa3_import_swap.h"
@@ -1563,6 +1566,70 @@ static void TestFailedCostumes() {
   CHECK(OutcomeName(Outcome::kKeptInstalled) == "kKeptInstalled");
 }
 
+#if defined(_WIN32)
+// `file` opened for this test alone, so that nothing else can read it; close it with fclose.
+static std::FILE* HoldAlone(const fs::path& file) {
+  std::FILE* held = nullptr;
+  for (int i = 0; i < 100 && !held; ++i) {  // the PC's own scanner may hold a file just written
+    if (i > 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    held = _fsopen(file.string().c_str(), "rb", _SH_DENYRW);
+  }
+  CHECK(held != nullptr);
+  return held;
+}
+#endif
+
+// 0.4.46 review: an installed library with a damaged file never stops the import that repairs it; one that cannot be read
+// just now is kept when the import has failures. 5 costumes are installed.
+static void TestInstalledFiles() {
+  struct Case {
+    const char* row;
+    int made;
+    bool failed;
+    const char* damaged;  // a file of the installed library with wrong content; "" for none
+    const char* busy;     // a file under <ud> that cannot be read while the import is judged; "" for none
+    Outcome want;
+    const char* line;  // part of the result text
+  };
+  const std::vector<Case> cases = {
+      {"installed_damaged", 4, true, "a.tpr", "", Outcome::kReady, "Importing again after the restart may fix it."},
+#if defined(_WIN32)
+      {"installed_busy", 4, true, "", "costumes/doa3/a.tpr", Outcome::kKeptInstalled,
+       "fewer costumes (4) than the ones you have (5)."},
+      {"installed_busy_manifest", 6, true, "", "costumes/doa3/manifest.txt", Outcome::kKeptInstalled,
+       "fewer costumes or hairstyles than the ones you have."},
+#endif
+  };
+  const std::string file_line = "file a.tpr 3 a9993e364706816aba3e25717850c26c9cd0d89d\n";  // "abc"
+  for (const Case& c : cases) {
+    g_row = c.row;
+    Env e = MakeEnv(c.row);
+    const fs::path work = e.ud / "costumes_work", report = work / "doa3-import-1.json", C = e.ud / "costumes" / "doa3";
+    WriteFile(C / "manifest.txt", ManifestOf(5) + file_line);
+    WriteFile(C / "a.tpr", "abc");
+    if (*c.damaged) WriteFile(C / c.damaged, std::string(3, '\0'));
+    Fake f;
+    std::FILE* held = nullptr;
+    f.chunks = {"@phase ready\n@result ready " + doa4::Utf8Generic(report) + "\n"};
+    f.writes = [&] {
+      WriteFile(work / "doa3.new" / "manifest.txt", ManifestOf(c.made) + file_line);
+      WriteFile(work / "doa3.ready", "marker\n");
+      WriteFile(report, ReportText(c.failed));
+#if defined(_WIN32)
+      if (*c.busy) held = HoldAlone(e.ud / c.busy);
+#endif
+    };
+    Flow flow(f.Make());
+    flow.SetSource(e.src);
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    if (held) std::fclose(held);
+    CHECK(flow.result() && flow.result()->outcome == c.want);
+    CHECK(fs::exists(work / "doa3.ready") == (c.want == Outcome::kReady));
+    CHECK(AnyHas(flow.ResultLines(), c.line));
+    if (*c.damaged) CHECK(AnyHas(f.logs, "a.tpr does not hold what the import wrote"));
+  }
+}
+
 // 0.4.46 review B5: as the DOA2U suite's TestFinishedLibraryKept.
 static void TestFinishedLibraryKept() {
   g_row = "finished_then_failed";
@@ -1606,6 +1673,7 @@ int main() {
   TestStartChecksAndQueue();
   TestReadyMarkerAndShutdown();
   TestFailedCostumes();
+  TestInstalledFiles();
   TestFinishedLibraryKept();
   TestOldBytes();
   TestSharedDownloadAndExtractCancel();
