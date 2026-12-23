@@ -321,6 +321,26 @@ func TestGraceRunsPerDeparture(t *testing.T) {
 	wantPenalty(t, "claimed, then moved on", one(t, "20 s", d.tick(time.Second)), duelB, duelA)
 }
 
+// Leaving the room by request stays that when the connection ends after it.
+func TestLeavingThenClosingTheGameIsLeaving(t *testing.T) {
+	d := newDuel(t)
+	d.tbl.OnMemberLeft(d.sid, duelA)
+	d.quiet("a second", time.Second)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	wantPenalty(t, "left the fight", one(t, "20 s", d.tick(19*time.Second)), duelA, duelB)
+}
+
+// He claimed that the other one left and lost his own connection after that.
+// He does not pay, and the match does not wait ten minutes for him.
+func TestLostAfterHisOwnClaimEndsTheMatch(t *testing.T) {
+	d := newDuel(t)
+	d.report(duelA, 1, wire.MatchOutcomeForfeitByOther)
+	d.quiet("a second", time.Second)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.quiet("19.999 s", 19_999*time.Millisecond)
+	wantUntouched(t, "his time is over", one(t, "20 s", d.tick(time.Millisecond)), duelA, duelB)
+}
+
 // Leaving a fight costs without a report only when an opponent was connected
 // all the time and could have sent one. When his connection was lost, his game
 // may have frozen for the one who leaves, and his report is lost with it.
@@ -352,6 +372,26 @@ func TestLeavingADeadFightIsFree(t *testing.T) {
 	d.quiet("in the lobby", time.Minute)
 	d.tbl.OnMemberLeft(d.sid, duelA)
 	wantUntouched(t, "left the lobby", one(t, "20 s", d.tick(20*time.Second)), duelA, duelB)
+
+	// 2v2: one opponent was cut off, the other one was there all the time.
+	d = &duel{t: t, clk: newClock(), sid: [8]byte{0xDF}}
+	d.tbl = New(d.clk.now)
+	for _, x := range []uint64{1, 2} {
+		d.startAs(x, 1, ModeTag, 2, []uint64{1, 3}, []uint64{2, 4})
+	}
+	d.tbl.OnMemberLost(d.sid, 2)
+	d.quiet("3 s", 3*time.Second)
+	d.tbl.OnMemberReturned(d.sid, 2)
+	d.tbl.OnMemberLeft(d.sid, 1)
+	wantPenalty(t, "4 could have spoken", one(t, "20 s", d.tick(20*time.Second)), 1, 2, 3, 4)
+
+	// An opponent who left the lobby and came back was connected all the time.
+	d = newDuel(t)
+	d.tbl.OnMemberLeft(d.sid, duelA)
+	d.quiet("3 s", 3*time.Second)
+	d.tbl.OnMemberReturned(d.sid, duelA)
+	d.tbl.OnMemberLeft(d.sid, duelB)
+	wantPenalty(t, "a could have spoken", one(t, "20 s", d.tick(20*time.Second)), duelB, duelA)
 
 	// The one he left is back and says so.
 	d = newDuel(t)
