@@ -76,6 +76,26 @@ func TestTooFastWinIsUnrated(t *testing.T) {
 	wantRated(t, d.play(1, a, b, 0))
 }
 
+// With one report only, the match is as old as the second START: a changed
+// client that sends its own START early wins nothing 1 s after the other one's.
+// Agreed by both sides the win counts from the first START as before.
+func TestTooFastWinOverAVanishedPlayer(t *testing.T) {
+	a, b := []uint64{duelA}, []uint64{duelB}
+	won := func(after time.Duration) *Settlement {
+		d := newLimited(t, limits.MatchLimits{MinDuration: 5 * time.Second})
+		d.startAs(duelA, 1, ModeSingle, 1, a, b)
+		d.clk.advance(6 * time.Second)
+		d.startAs(duelB, 1, ModeSingle, 1, a, b)
+		d.clk.advance(after)
+		d.report(duelA, 1, wire.MatchOutcomeTeamAWin)
+		d.tbl.OnMemberLost(d.sid, duelB)
+		return one(t, "20 s", d.tick(20*time.Second))
+	}
+	wantUnrated(t, won(time.Second), UnratedTooFast)
+	wantUnrated(t, won(4_999*time.Millisecond), UnratedTooFast)
+	wantRated(t, won(5*time.Second))
+}
+
 // Quitting early is not winning early: the penalty is as before.
 func TestEarlyForfeitStillCosts(t *testing.T) {
 	d := newLimited(t, limits.MatchLimits{MinDuration: 8 * time.Second, PairPerHour: 1})

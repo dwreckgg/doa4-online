@@ -1046,6 +1046,10 @@ func (t *Table) Tick(now time.Time) []Settlement {
 			out = append(out, t.settleNormalLocked(m, m.agreedOut))
 			t.removeMatchLocked(m)
 		case agreed && !pending:
+			// Nobody of the other side vouches for the time: it counts from his START.
+			for _, at := range m.resultAt {
+				m.tooFast = m.tooFast || at.Sub(m.confirmAt) < t.lim.MinDuration
+			}
 			out = append(out, t.settleNormalLocked(m, outcome))
 			t.removeMatchLocked(m)
 		case !pending && m.contradicted():
