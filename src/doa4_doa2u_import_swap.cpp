@@ -8,7 +8,6 @@
 #include <chrono>
 #include <cstdint>
 #include <fstream>
-#include <iterator>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -150,6 +149,15 @@ bool MarkerMatches(const fs::path& marker, const fs::path& new_folder) {
   return hex && first == *hex;
 }
 
+// MarkerMatches with the third answer: kUnread when the marker or the manifest is there and cannot be opened now, so that
+// they cannot be compared. kDamaged: they do not match.
+static LibraryState MarkerState(const fs::path& marker, const fs::path& folder) {
+  for (const fs::path& p : {marker, folder / "manifest.txt"}) {
+    if (!std::ifstream(p, std::ios::binary) && FileThere(p) != LibraryState::kDamaged) return LibraryState::kUnread;
+  }
+  return MarkerMatches(marker, folder) ? LibraryState::kWhole : LibraryState::kDamaged;
+}
+
 std::optional<LibrarySize> CountCostumes(const fs::path& folder) {
   std::ifstream in(folder / "manifest.txt", std::ios::binary);
   if (!in) return std::nullopt;
@@ -178,20 +186,18 @@ std::string SetFinishedAside(const SwapGame& game, const fs::path& user_data,
   const fs::path F = work / (id + ".finished"), FM = work / (id + ".finished.ready");
   std::error_code ec;
   if (!fs::is_directory(N, ec) || !MarkerMatches(M, N)) return std::string();
-  std::string why, f_marker;
+  std::string why, f_marker;  // what FM holds when it matches
   fs::path archived;  // where F went
   if (LExists(F)) {  // an earlier one still; renaming N needs the name free, so F itself must go
-    if (MarkerMatches(FM, F)) {
+    if (MarkerState(FM, F) != LibraryState::kDamaged) {
       LibraryState n_state, f_state = LibraryState::kDamaged;
       const std::string problem = LibraryProblem(N, nullptr, &n_state);
       if (n_state != LibraryState::kWhole) LibraryProblem(F, nullptr, &f_state);
       if (f_state != LibraryState::kDamaged) {  // N is not sure to be any good, and F may well be
         return Utf8(N) + (n_state == LibraryState::kDamaged ? " is damaged (" : " was not set aside (") + problem + ")";
       }
+      if (const std::optional<std::string> hex = Sha1HexOfFile(F / "manifest.txt")) f_marker = *hex + "\n";
     }
-    std::ifstream in(FM, std::ios::binary);
-    f_marker.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-    in.close();
     const std::string stamp = seams.stamp ? seams.stamp() : LocalStamp();
     if (!ArchiveAside(F, FM, user_data / "costumes_old", id, stamp, rename, kNewer, say, &why, &archived)) {
       return Utf8(F) + " could not be moved away (" + why + ")";
@@ -239,7 +245,7 @@ std::optional<LibrarySize> CountInstalled(const SwapGame& game, const fs::path& 
     return size ? *size : LibrarySize{0, 0, /*unread=*/true};
   };
   const fs::path F = user_data / "costumes_work" / (id + ".finished");
-  if (MarkerMatches(user_data / "costumes_work" / (id + ".finished.ready"), F)) {
+  if (MarkerState(user_data / "costumes_work" / (id + ".finished.ready"), F) != LibraryState::kDamaged) {
     if (const std::optional<LibrarySize> size = size_of(F)) return size;
   }
   const fs::path C = user_data / "costumes" / id;
@@ -394,8 +400,10 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
   const bool m = LExists(M);
   const bool c = fs::is_directory(C, ec);
 
-  // F, the library SetFinishedAside kept from the import before the last one.
-  const bool f = fs::is_directory(F, ec) && MarkerMatches(FM, F);
+  // F, the library SetFinishedAside kept from the import before the last one. With a C, a marker that cannot be read now
+  // waits for the next start; without one F counts, since only a finished library is ever there.
+  const LibraryState f_marker = fs::is_directory(F, ec) ? MarkerState(FM, F) : LibraryState::kDamaged;
+  const bool f = f_marker == LibraryState::kWhole || (f_marker == LibraryState::kUnread && !c);
 
   // A finished library's files, before the library in use is touched.
   struct Check {

@@ -29,7 +29,8 @@
 // | N put in place, and there is an F       | first F to costumes_old/doa2u.new-<stamp>[-n], then FM removed: N is    |
 // |                                         | newer (an F that cannot be moved only loses FM)                         |
 // | no N to put in place (none, unfinished  | F, when FM matches it and its files are whole, is put in place as N     |
-// |  or damaged), F                         | would be; a damaged F, or one that cannot be read now, as such an N     |
+// |  or damaged), F                         | would be; a damaged F, or one that cannot be read now, as such an N.    |
+// |                                         | Without C, an FM that cannot be read now counts as matching             |
 // | M without N; FM without F               | the marker removed                                                      |
 // | N without a matching M                  | left alone (logged): the next import's leftover rule handles it         |
 // | anything else                           | nothing                                                                 |

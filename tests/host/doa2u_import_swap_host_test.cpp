@@ -839,6 +839,43 @@ void TestBusyFile() {
     CHECK(Which(p.old / ("doa2u.new-" + kStamp)) == "sec");
     CHECK(Snap(p.work).empty());
   }
+  for (const char* name : {"doa2u.finished.ready", "doa2u.finished/manifest.txt"}) {
+    // Nothing installed, N is damaged, and F's marker or manifest cannot be read, so they cannot be compared: F.
+    const Aside p(Row(name[14] == '.' ? "busy_f_marker" : "busy_f_manifest"));
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    WriteAll(p.N / "a.tpr", "sec");
+    CHECK(Has(StartWhileBusy(p, p.work / name, &renames), "are damaged (a.tpr has 3 bytes, not 6)"));
+    CHECK(Which(p.C) == "first");
+    CHECK(Which(p.old / ("doa2u.new-" + kStamp)) == "sec");
+    CHECK(start(p).empty());
+    CHECK(Which(p.C) == "first");
+  }
+  {
+    const Aside p(Row("busy_f_marker_installed"));  // with an installed library F waits for its marker
+    MakeFinished(p.F, p.FM, "first");
+    MakeC(p);
+    const auto before = Snap(p.ud);
+    CHECK(StartWhileBusy(p, p.FM, &renames).empty());
+    CHECK(renames == 0);
+    CHECK(Snap(p.ud) == before);
+    CHECK(start(p).empty());
+    CHECK(Which(p.C) == "first");
+  }
+  {
+    const Aside p(Row("busy_aside_marker"));  // SetFinishedAside and CountInstalled: F is still a finished library
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    WriteAll(p.N / "a.tpr", "sec");
+    const auto before = Snap(p.ud);
+    {
+      const Busy busy(p.FM);
+      CHECK(Has(imp::SetFinishedAside(imp::kSwapGame, p.ud, nullptr, Fixed()), "doa2u.new is damaged"));
+      const std::optional<imp::LibrarySize> have = imp::CountInstalled(imp::kSwapGame, p.ud);
+      CHECK(have && have->costumes == 1);
+    }
+    CHECK(Snap(p.ud) == before);
+  }
   {
     const Aside p(Row("busy_aside"));  // SetFinishedAside: a damaged N does not push away an F that may be whole
     MakeFinished(p.F, p.FM, "first");
