@@ -2301,6 +2301,27 @@ static void TestFailedCostumes() {
                        "have. The ones you have stay in use.",
                        "Importing again may fix it.", "Log: " + doa4::Utf8(LogOf(x.e))}));
   }
+  // An installed manifest that can never be read stops only imports with failures; one without them is installed, and the
+  // old library goes to costumes_old as always.
+  for (const int made : {6, 4}) {
+    g_row = made == 6 ? "clean_over_busy_manifest" : "clean_smaller_over_busy_manifest";
+    FailedRun x("clean_over_busy", made, 5, ReportText(false, false));
+    x.busy = x.C / "manifest.txt";
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(fs::exists(x.M));
+    CHECK_LINES(x.flow->ResultLines(), (Lines{S(kReadyLine), S(kRestartLine)}));
+    const std::string manifest = ManifestOf(made);  // the fake importer's marker and files, made to match
+    WriteFile(x.N / "outfit.tpr", "abc");
+    WriteFile(x.M, doa4::gamefiles::Sha1Hex(manifest.data(), manifest.size()) + "\n");
+    CHECK(CompleteSwapAtStart(x.e.ud, nullptr).empty());
+    CHECK(ReadAll(x.C / "manifest.txt") == manifest);
+    int kept = 0;
+    for (const auto& entry : fs::directory_iterator(x.e.ud / "costumes_old")) {
+      kept += ReadAll(entry.path() / "manifest.txt") == ManifestOf(5);
+    }
+    CHECK(kept == 1);
+  }
   g_row = "failed_new_busy_first";  // nothing installed: ready, as ever
   {
     FailedRun x("failed_new_busy_first", 1, -1, ReportText(true, false));

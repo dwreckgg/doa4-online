@@ -1599,6 +1599,10 @@ static void TestInstalledFiles() {
       {"installed_busy_manifest", 6, true, "", "costumes/doa3/manifest.txt", Outcome::kKeptInstalled,
        "1 costume could not be converted, and this import could not be compared with the costumes you have. The ones you "
        "have stay in use."},
+      // ... but an import without failures is installed, smaller or larger: only failures need the comparison
+      {"clean_over_busy_manifest", 6, false, "", "costumes/doa3/manifest.txt", Outcome::kReady, kReadyLine.data()},
+      {"clean_smaller_over_busy_manifest", 4, false, "", "costumes/doa3/manifest.txt", Outcome::kReady,
+       kReadyLine.data()},
       {"new_busy_manifest", 1, true, "", "costumes_work/doa3.new/manifest.txt", Outcome::kKeptInstalled,
        "1 costume could not be converted, and this import could not be compared with the costumes you have. The ones you "
        "have stay in use."},
