@@ -178,6 +178,11 @@ struct CarrierConfig {
   // Lobby rollback capability peer signal (0xFFB3, rpo_rollback.h): called on the carrier I/O thread when a chan 0
   // datagram starts with 0xFFB3 (never enters DOA4's inbound ring). Must not call back into Carrier.
   std::function<void(uint32_t from, std::span<const uint8_t> payload)> on_rb_cap;
+  // Whether member `from` may send type-9 datagrams (a fighter's inputs, resend requests, control codes) that name
+  // `sender`: false drops the datagram whole and counts input_forged. The server and the direct path vouch for `from`; the
+  // id inside is only the sender's word, and without this any member of the room, a spectator included, could play a
+  // fighter's inputs. Called under the carrier's lock: must not call back into Carrier. Empty = no check (tests).
+  std::function<bool(uint32_t from, uint64_t sender)> owns_sender;
 };
 
 struct CarrierCounters {
@@ -213,6 +218,7 @@ struct CarrierCounters {
   uint32_t repeats_used = 0;   // repeats received that were news (put in the inbound ring)
   uint32_t repeats_dup = 0;    // repeats received whose frame the arrival table had already seen
   uint32_t bundles_bad = 0;    // bundles received and refused whole (nothing delivered)
+  uint32_t input_forged = 0;   // type-9 datagrams (plain or bundle) naming a sender that is not `from`: dropped whole
   uint32_t spectator_resends = 0;  // staggered plain 0x29D spectator resends sent
   uint32_t keepalive_resends = 0;  // staggered plain 0x15 room-keepalive resends sent
   uint32_t pre_probes_answered = 0;  // creator KindPreProbe replies echoed
@@ -220,7 +226,7 @@ struct CarrierCounters {
   uint32_t DroppedTotal() const {
     return drop_malformed + drop_kind + drop_source + drop_no_room + drop_token + drop_to + drop_from + drop_payload +
            held_expired + held_overflow + held_cleared + in_full + direct_blocked + direct_drop_source +
-           direct_drop_unusable + direct_drop_unsolicited + bundles_bad;
+           direct_drop_unusable + direct_drop_unsolicited + bundles_bad + input_forged;
   }
 };
 

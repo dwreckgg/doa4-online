@@ -636,6 +636,7 @@ StartReport AtPostSetup(const rp::Switch& sw, const std::filesystem::path& user_
           g_peer_rb_windows[from] = payload[4];
         }
       };
+      c.owns_sender = XuidIsOf;  // a member speaks for itself only
       p.carrier_loopback = ip[0] == 127;
       if (!p.carrier) p.carrier = new Carrier;
       p.carrier->Start(c, log);

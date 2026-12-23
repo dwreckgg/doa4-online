@@ -1683,8 +1683,11 @@ static void RoomStartedHookOnce() {
 // buffer given to SetMatchBlock, its offsets literals (+0 state, +4 members, +8 match id, +24 the ids, big-endian;
 // rpo_match.h's table, the game's step sub_8242F6E0). Inputs are built by hand from rpo_match.h's layout.
 static constexpr uint64_t kMwMatchA = 0x00000A11CE000077ull, kMwMatchB = 0x00000B0B0B000099ull;
-static constexpr uint64_t kMwMe = 0x00000C0C0C000011ull, kMwOther = 0x00000D0D0D000022ull;
-static constexpr uint64_t kMwStranger = 0x00000E0E0E000033ull;  // in no match table
+// The host is the other fighter; the stranger is the room's third member, in no match table. Their ids are their numbers'
+// own (rpo_addr.h XuidOf, by hand): the live carrier drops a type-9 that names anyone but its sender.
+static constexpr uint32_t kMwStrangerNumber = 0x0D0E0F;
+static constexpr uint64_t kMwMe = 0x00000C0C0C000011ull, kMwOther = 0x00090000000A0B0Cull;
+static constexpr uint64_t kMwStranger = 0x00090000000D0E0Full;
 static uint8_t g_mw_block[14616];  // match::kNetmatchReadSize; static: a block must outlive every Recv
 
 static void MwPut(uint8_t* p, uint64_t v, int n) {
@@ -1700,8 +1703,9 @@ static Bytes MwInput(uint64_t match_id, uint64_t sender, uint32_t frame) {  // 5
   MwPut(b.data() + 21, frame, 4);
   return b;
 }
-// An online start that is in the room kRoomSid with the host as its other member; true once the carrier has the room.
-static bool MwJoin(FakeServer& fake, const Env& extra = {}) {
+// An online start that is in the room kRoomSid with the host as its other member (and the stranger as a third when
+// asked for); true once the carrier has the room.
+static bool MwJoin(FakeServer& fake, const Env& extra = {}, bool with_stranger = false) {
   if (!fake.Start() || !StartOnline(fake, extra)) return false;
   At(2000);
   const uint32_t t = live::BeginJoin(kRoomSid);
@@ -1710,27 +1714,28 @@ static bool MwJoin(FakeServer& fake, const Env& extra = {}) {
   ms.sid = live::SidBytes(kRoomSid);
   ms.token = Tok77();
   ms.members = {M(kHostNumber, "HOST", 1), M(0x010203, "ME", 0)};
+  if (with_stranger) ms.members.push_back(M(kMwStrangerNumber, "THIRD", 0));
   fake.PushMembers(ms);
   return WaitUntil([&] { Frame(2100); return live::CurrentMembers().has_value(); }, 500) &&
          WaitUntil([&] { return fake.udp_count(wire::kKindHello0) >= 1; }, 500) && live::MatchCarrier() != nullptr;
 }
-// The host's `payload` into the carrier's ring; true once the carrier delivered it.
-static bool MwFeed(FakeServer& fake, const Bytes& payload) {
+// Member `from`'s `payload` into the carrier's ring; true once the carrier delivered it.
+static bool MwFeed(FakeServer& fake, const Bytes& payload, uint32_t from = kHostNumber) {
   doa4::rpo::Carrier* k = live::MatchCarrier();
   if (k == nullptr) return false;
   const uint32_t d0 = k->counters().delivered;
   wire::Relay r;
   r.token = Tok77();
-  r.from = kHostNumber;
+  r.from = from;
   r.to = 0x010203;
   r.chan = 0;
   r.payload = payload;
   return fake.SendUdp(wire::Encode(r)) && WaitUntil([&] { return k->counters().delivered == d0 + 1; }, 500);
 }
-static bool MwRecvIs(const Bytes& want) {
+static bool MwRecvIs(const Bytes& want, uint32_t want_from = kHostNumber) {
   Bytes d;
   uint32_t from = 0;
-  return live::GamePort().Recv(&d, &from) && d == want && from == kHostNumber;
+  return live::GamePort().Recv(&d, &from) && d == want && from == want_from;
 }
 static bool MwRecvNone() {
   Bytes d;
@@ -1747,7 +1752,7 @@ static void InputsOnlyRecv() {
   short21[2] = 4;  // not a type-9 (the guard refuses a short one): a steady small datagram of the game
   {
     FakeServer fake({});
-    CHECK(MwJoin(fake));
+    CHECK(MwJoin(fake, {}, true));
     MwPut(g_mw_block + 0, 3, 4);
     MwPut(g_mw_block + 4, 2, 4);
     MwPut(g_mw_block + 8, kMwMatchA, 8);
@@ -1755,7 +1760,8 @@ static void InputsOnlyRecv() {
     MwPut(g_mw_block + 32, kMwOther, 8);
     CHECK(!live::MatchGuardOn() && live::NonmemberInputs() == 0);
     live::SetMatchBlock(g_mw_block);
-    for (const Bytes& b : {ctl, a5, strange, a6, short21, b7}) CHECK(MwFeed(fake, b));
+    CHECK(MwFeed(fake, ctl) && MwFeed(fake, a5) && MwFeed(fake, strange, kMwStrangerNumber));
+    for (const Bytes& b : {a6, short21, b7}) CHECK(MwFeed(fake, b));
     {
       live::InputsOnly only(kMwMatchA);
       CHECK(MwRecvIs(a5));
@@ -1780,10 +1786,23 @@ static void InputsOnlyRecv() {
   }
   {  // m6: after the reset no block is set (a stranger's input passes, the guard stays off) and K is 4 again
     FakeServer fake({});
-    CHECK(MwJoin(fake));
-    CHECK(MwFeed(fake, strange));
-    CHECK(MwRecvIs(strange));
+    CHECK(MwJoin(fake, {}, true));
+    CHECK(MwFeed(fake, strange, kMwStrangerNumber));
+    CHECK(MwRecvIs(strange, kMwStrangerNumber));
     CHECK(!live::MatchGuardOn() && live::NonmemberInputs() == 0);
+    {  // the wiring of owns_sender: the third member plays the host's input; the host's own one after it arrives
+      const uint32_t f0 = live::MatchCarrier()->counters().input_forged;
+      wire::Relay forged;
+      forged.token = Tok77();
+      forged.from = kMwStrangerNumber;
+      forged.to = 0x010203;
+      forged.chan = 0;
+      forged.payload = a6;
+      CHECK(fake.SendUdp(wire::Encode(forged)));
+      CHECK(MwFeed(fake, a5));
+      CHECK(live::MatchCarrier()->counters().input_forged == f0 + 1);
+      CHECK(MwRecvIs(a5) && MwRecvNone());
+    }
     const Bytes s1 = MwInput(kMwMatchA, kMwMe, 1), s2 = MwInput(kMwMatchA, kMwMe, 2);
     CHECK(live::GamePort().Send(kHostNumber, s1) && live::GamePort().Send(kHostNumber, s2));
     std::vector<Bytes> sent;

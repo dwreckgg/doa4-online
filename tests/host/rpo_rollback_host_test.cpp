@@ -165,6 +165,26 @@ void TestPredictionHitAndMispredictionRollback() {
   (void)neutral;
 }
 
+// A packet 128 ticks late shares its slot with a newer input: the newer one stays (rollback review B5).
+void TestLateInputKeepsNewerSlot() {
+  RollbackEngine eng;
+  const uint64_t xuids[4] = {0x1001, 0x2002, 0, 0};
+  eng.SyncMatch(0xCC05, 3, 2, xuids, 0, 1, 4);
+  for (uint32_t t = 1; t <= 140; ++t) {
+    eng.RecordLocalInput(t, MakeInput(t));
+    if (t <= 138) eng.OnRemoteInput(0xCC05, 0x2002, t, MakeInput(t));
+  }
+  eng.OnRemoteInput(0xCC05, 0x2002, 140, MakeInput(0x140));  // 139 is still missing
+  CHECK(eng.ConfirmedTick() == 138);
+  eng.OnRemoteInput(0xCC05, 0x2002, 12, MakeInput(0xBAD));  // 140 - 128: the slot of 140
+  eng.OnRemoteInput(0xCC05, 0x2002, 139, MakeInput(0x139));
+  CHECK(eng.ConfirmedTick() == 140);
+  std::array<InputBytes, kMaxParticipants> out{};
+  bool pred = true;
+  CHECK(eng.PrepareTickInputs(140, true, out, &pred) == StepDecision::kAdvanceReal);
+  CHECK(!pred && out[1] == MakeInput(0x140));
+}
+
 void TestWindowCapAndResendHistory128() {
   RollbackEngine eng;
   const uint64_t xuids[4] = {0x1001, 0x2002, 0, 0};
@@ -1155,6 +1175,7 @@ void TestZeroDelayRollbackAndPacing() {
 int main() {
   TestSyncMatchAndCutKeys();
   TestPredictionHitAndMispredictionRollback();
+  TestLateInputKeepsNewerSlot();
   TestWindowCapAndResendHistory128();
   TestFourPlayerTagConfirmedTick();
   TestFramePaceAndRbCapWire();

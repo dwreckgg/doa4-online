@@ -59,6 +59,9 @@ int main() {
                           0, 0, 0};                                   // 33-35 zero
     CHECK(XnAddrOf(n) == want);
     CHECK(NumberOfXuid(0x0009000000010203ull) == std::optional<uint32_t>(n));
+    CHECK(XuidIsOf(n, 0x0009000000010203ull));
+    CHECK(!XuidIsOf(n, 0x0009000000010204ull) && !XuidIsOf(n + 1, 0x0009000000010203ull));
+    CHECK(!XuidIsOf(0, 0x0009000000000000ull) && !XuidIsOf(0, 0));  // no player, no id: never a match
     CHECK(NumberOfGameAddress(0x0A010203u) == std::optional<uint32_t>(n));
     CHECK(Inv(want) == std::optional<uint32_t>(n));
     CHECK(ValidNumber(n));

@@ -3426,6 +3426,37 @@ int main() {
     CHECK(mt::ResendDelayOverride(11u, 10, 1, 11) == 0u);                // normal frame, not resend request
     CHECK(mt::ResendDelayOverride(0xFFFFFFFDu, 10, 1, 11) == 0u);        // control frame >= 0xFFFFFFFC
   }
+  {  // 1b: frame 0 is neutral at a delay of 0. Addresses by hand: ring 0x830C1CFC, 0xE00 a member, 0x1C a sub-slot.
+    mt::NetmatchView v;
+    v.state = 3;
+    v.members = 2;
+    v.ids[0] = kOther;
+    v.ids[1] = kLocal;
+    v.tick = 0;
+    v.delay = 0;
+    const std::optional<uint32_t> none;
+    CHECK(mt::FirstTickInputAt(v, kLocal, 0) == std::optional<uint32_t>(0x830C2AFCu));  // member 1, sub-slot 0 (joiner)
+    CHECK(mt::FirstTickInputAt(v, kLocal, 1) == std::optional<uint32_t>(0x830C2B18u));  // sub-slot 1
+    CHECK(mt::FirstTickInputAt(v, kOther, 1) == std::optional<uint32_t>(0x830C1D18u));  // member 0 (the host starts at 1)
+    CHECK(mt::FirstTickInputAt(v, kLocal, 3) == std::optional<uint32_t>(0x830C2B50u));  // the last sub-slot
+    CHECK(mt::FirstTickInputAt(v, kLocal, 4) == none);                                  // past the slot
+    CHECK(mt::FirstTickInputAt(v, kThird, 0) == none);                                  // a spectator stores nothing
+    CHECK(mt::FirstTickInputAt(v, 0, 0) == none);
+    v.delay = 1;  // the store went to frame 1: a real input
+    CHECK(mt::FirstTickInputAt(v, kLocal, 0) == none);
+    v.delay = 0;
+    v.tick = 1;
+    CHECK(mt::FirstTickInputAt(v, kLocal, 0) == none);
+    v.tick = 32;  // the same ring slot 32 ticks later
+    CHECK(mt::FirstTickInputAt(v, kLocal, 0) == none);
+    v.tick = 0xFFFFFFFFu;  // tick + delay wraps to 0
+    v.delay = 1;
+    CHECK(mt::FirstTickInputAt(v, kLocal, 0) == none);
+    v.tick = 0;
+    v.delay = 0;
+    v.state = 2;  // no match runs
+    CHECK(mt::FirstTickInputAt(v, kLocal, 0) == none);
+  }
   {  // 5.2: room_HostOnClientRequest (82434D48) case 0x0F mode 3 XUID roster bounds check
     const uint64_t roster[2] = {kLocal, kOther};
     CHECK(mt::Mode3ChoiceHasMember(0x0F, 3, 7, 7, 2, roster, kOther));

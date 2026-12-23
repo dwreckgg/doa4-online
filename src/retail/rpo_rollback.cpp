@@ -246,7 +246,7 @@ void RollbackEngine::OnRemoteInput(uint64_t match_id, uint64_t sender_xuid, uint
   if (tick > p.max_remote_frame) p.max_remote_frame = tick;
 
   Slot& s = p.ring[tick & kHistoryMask];
-  if (s.has_real && s.real_tick == tick) return;  // already received
+  if (s.has_real && s.real_tick >= tick) return;  // already received, or a packet so late that its slot holds a newer tick
   s.has_real = true;
   s.real_tick = tick;
   s.real_bytes = bytes;

@@ -337,6 +337,7 @@ struct Rig {
   // Match-wait Task 4: set before Up (empty = the carrier's defaults: K 4, no simulator)
   std::function<int()> repeats;
   std::function<void(uint32_t, std::span<const uint8_t>)> on_rb_cap;
+  std::function<bool(uint32_t, uint64_t)> owns_sender;
   std::string sim;
   // Task 24b: the direct tests pass allow_private (loopback members usable), block_direct, their own number and a log
   // of their own (each carrier's log is grepped on its own: a carrier's start line names its own port, which is another
@@ -352,6 +353,7 @@ struct Rig {
     c.block_direct = block_direct;
     c.repeats = repeats;
     c.on_rb_cap = on_rb_cap;
+    c.owns_sender = owns_sender;
     c.sim = sim;
     c.now_ms = [this] {
       ++reads;
@@ -2233,7 +2235,7 @@ Bytes SendWire(Rig& r, uint32_t to, const Bytes& d) {
   return p ? *p : Bytes{};
 }
 // Every game datagram the carrier takes off the wire moves exactly one of these.
-uint32_t Taken(const CarrierCounters& c) { return c.delivered + c.in_full + c.bundles_bad; }
+uint32_t Taken(const CarrierCounters& c) { return c.delivered + c.in_full + c.bundles_bad + c.input_forged; }
 // The fake server relays `payload` from member `from` to r's carrier (number `to`); true once the carrier took it.
 bool Feed(Rig& r, const wire::Token& tok, uint32_t from, const Bytes& payload, uint32_t to = kMe) {
   const uint32_t t0 = Taken(r.car.counters());
@@ -2421,6 +2423,50 @@ void HostileBundleDeliversNothing() {
   CHECK(c2.repeats_used == c0.repeats_used + 1 && c2.delivered == c0.delivered + 1 && c2.bundles_bad == c1.bundles_bad);
   CHECK(r.car.InputArrived(kMwMatch, kMwSender, kMwF + 2) && r.car.InputArrived(kMwMatch, kMwSender, kMwF + 1));
   r.car.Stop();
+}
+
+// Member 3 (a spectator) names member 2 in a type-9: dropped whole and counted, plain, bundled, as a resend request and as
+// a control code, before the ring, the arrival table and the game see it, so member 2's own input for the same frame still
+// arrives. What names its real sender, and every datagram that is no type-9, passes as before. Wrong versions: only plain
+// inputs checked; only bundles; a control code let through; every datagram of another type refused; the frame noted.
+void ForgedInputSenderIsDropped() {
+  Lines* log = OwnLog();
+  Rig r;
+  r.owns_sender = [](uint32_t from, uint64_t sender) {
+    return (from == kMwFrom && sender == kMwSender) || (from == kMwThird && sender == kMwSender3);
+  };
+  const wire::Token tok = Tok(0xAE);
+  CHECK(r.Up(false, false, log));
+  r.car.SetRoom(Room(tok, {kMe, kMwFrom, kMwThird}));
+  const CarrierCounters c0 = r.car.counters();
+  Bytes request = In(5), ended = In(5);
+  request[21] = 0x80;                                        // a resend request for the same frame
+  for (size_t i = 21; i < 25; ++i) ended[i] = 0xFF;          // a control code
+  CHECK(Feed(r, tok, kMwThird, In(5)));
+  CHECK(Feed(r, tok, kMwThird, Bundle(In(6), {In(5)})));
+  CHECK(Feed(r, tok, kMwThird, request));
+  CHECK(Feed(r, tok, kMwThird, ended));
+  CHECK(GameDrain(r).empty());
+  const CarrierCounters c1 = r.car.counters();
+  CHECK(c1.input_forged == c0.input_forged + 4 && c1.delivered == c0.delivered && c1.bundles_bad == c0.bundles_bad);
+  CHECK(c1.DroppedTotal() == c0.DroppedTotal() + 4);
+  CHECK(!r.car.InputArrived(kMwMatch, kMwSender, kMwF + 5) && r.car.LastInputSeq(kMwSender) == 0);
+  // the real ones, in any form
+  const Bytes own3 = In(5, kMwMatch, kMwSender3);
+  Bytes chat = In(5);
+  chat[2] = 4;  // another type of the game's, naming whoever it likes
+  Bytes small = {0, 3, 9, 1, 2};  // too short to name a sender: the game's own size check has it
+  CHECK(Feed(r, tok, kMwFrom, Bundle(In(6), {In(5)})));
+  CHECK(Feed(r, tok, kMwFrom, request));
+  CHECK(Feed(r, tok, kMwThird, own3));
+  CHECK(Feed(r, tok, kMwThird, chat));
+  CHECK(Feed(r, tok, kMwThird, small));
+  const auto got = GameDrain(r);
+  CHECK(got == (std::vector<Bytes>{In(5), In(6), request, own3, chat, small}));
+  CHECK(r.car.counters().input_forged == c1.input_forged);
+  CHECK(r.car.InputArrived(kMwMatch, kMwSender, kMwF + 5) && r.car.InputArrived(kMwMatch, kMwSender, kMwF + 6));
+  r.car.Stop();
+  CHECK(Count(log, "carrier: input refused: member 3 named another player") == 1);  // four in one second: one line
 }
 
 // The same three datagrams through each inbound point (a plain input; a bundle with one seen and one new repeat; a
@@ -3827,6 +3873,7 @@ int main() {
   RepeatNotDeliveredTwice();
   PrimaryDeliveredEvenIfSeen();
   HostileBundleDeliversNothing();
+  ForgedInputSenderIsDropped();
   BundleAppliesOnDirectAndRelay();
   HistoryClearedOnNewMatch();
   InputArrivedAndWaitInputWake();

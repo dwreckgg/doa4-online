@@ -201,6 +201,8 @@ struct Carrier::Impl {
   std::deque<PendingKeepaliveResend> keepalive_resends;
   uint32_t bad_logged_at = 0;  // D14: when the last "bundle refused from <n>" line was queued
   bool bad_ever_logged = false;
+  uint32_t forged_logged_at = 0;  // the same for "input refused: member <n> named another player"
+  bool forged_ever_logged = false;
 
   // Pre-join ping probe (Feature 3): joiner active probe + creator responder rate-limit / hole-punch table.
   // Never touches `members`, `room`, `token`, `in`, or `table`.
@@ -302,6 +304,18 @@ struct Carrier::Impl {
 #endif
   }
 
+  // Under mu: true when `from` may not speak for `sender` (CarrierConfig::owns_sender): counted, at most one line a second.
+  bool RefuseSenderLocked(uint32_t from, uint64_t sender, uint32_t now) {
+    if (!cfg.owns_sender || cfg.owns_sender(from, sender)) return false;
+    ++c.input_forged;
+    if (!forged_ever_logged || uint32_t(now - forged_logged_at) >= 1000) {
+      pending_lines.push_back("input refused: member " + std::to_string(from) + " named another player");
+      forged_logged_at = now;
+      forged_ever_logged = true;
+    }
+    return true;
+  }
+
   // D5: a chan 0 payload from member `from` (RELAY or DIRECT) into the inbound ring. Under mu. The invariant (review
   // F5): `in` has one producer path set, this function, and every caller of it holds mu, so no other writer can add to
   // the ring between the pieces of one datagram: there the ring can only shrink (RecvForGame, RecvInputForGame), never
@@ -325,6 +339,7 @@ struct Carrier::Impl {
     }
     bool primary_in = false, raised = false;
     if (!match::IsBundle(payload)) {
+      if (const auto sender = match::InputSender(payload); sender && RefuseSenderLocked(from, *sender, now)) return false;
       std::lock_guard<std::mutex> l(in_mu);
       if (in.size() >= kRing) {
         ++c.in_full;
@@ -349,6 +364,8 @@ struct Carrier::Impl {
         }
         return false;
       }
+      // UnpackBundle refused a bundle whose pieces name two senders: the primary's is every piece's.
+      if (const auto sender = match::InputSender(u->primary); sender && RefuseSenderLocked(from, *sender, now)) return false;
       std::lock_guard<std::mutex> l(in_mu);
       for (Bytes& rep : u->repeats) {
         if (in.size() + 2 > kRing) break;  // fewer than two free slots: this and every later repeat are skipped

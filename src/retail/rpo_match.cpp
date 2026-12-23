@@ -44,6 +44,11 @@ std::optional<InputInfo> ParseInput(std::span<const uint8_t> d) {
   return info;
 }
 
+std::optional<uint64_t> InputSender(std::span<const uint8_t> d) {
+  if (d.size() < 21 || d[2] != 9) return std::nullopt;
+  return ReadBE(d, 13, 8);
+}
+
 bool IsBundle(std::span<const uint8_t> d) { return d.size() >= 2 && ReadBE(d, 0, 2) == kBundleMagic; }
 
 Bytes PackBundle(std::span<const uint8_t> primary, std::span<const Bytes> repeats_oldest_first) {

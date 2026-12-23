@@ -12,6 +12,8 @@ bool ValidNumber(uint32_t n) {
 
 uint64_t XuidOf(uint32_t n) { return kXuidBase + uint64_t(n); }
 
+bool XuidIsOf(uint32_t n, uint64_t xuid) { return NumberOfXuid(xuid) == std::optional<uint32_t>(n); }
+
 std::optional<uint32_t> NumberOfXuid(uint64_t xuid) {
   if (xuid < kXuidBase || xuid - kXuidBase > kMaxNumber) return std::nullopt;
   const uint32_t n = uint32_t(xuid - kXuidBase);

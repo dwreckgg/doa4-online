@@ -72,6 +72,10 @@ struct InputInfo {  // from a type-9 input
 // with count in 1..4; size == BE16(+0) + 2; the frame's top bit clear. Safe on any size, 0 bytes included.
 std::optional<InputInfo> ParseInput(std::span<const uint8_t> d);
 
+// The sender id a type-9 datagram claims (BE64 at +13): inputs, resend requests and the control codes alike. nullopt: not
+// a type-9, or too short to name one. The game always writes its own id there (sub_8242F368, sub_8242FA90, sub_824302F8).
+std::optional<uint64_t> InputSender(std::span<const uint8_t> d);
+
 // The first u16 (big-endian) is kBundleMagic. False for fewer than 2 bytes.
 bool IsBundle(std::span<const uint8_t> d);
 
@@ -620,6 +624,22 @@ inline constexpr uint32_t ResendDelayOverride(uint32_t raw_frame, uint32_t tick,
   const uint32_t guest_max = delay > 0 ? (tick + delay - 1u) : 0u;
   if (delay > 0 && req <= guest_max) return 0;
   return req - tick + 1u;
+}
+
+// 1b. The first tick at an input delay of 0 (0-frame auto delay in rollback fights). Tick 0 has no input from anyone: the
+//    receiver drops a frame below tick + 1, so no player ever sees another's frame 0 and both must take it as neutral.
+//    With a delay of 1 or more nothing is stored for frame 0. At 0 the game's own store (sub_8242F270) writes this
+//    player's pad there, and the joiner, whose latch reads the sub-slot just written, would run tick 0 with a pad the
+//    host never got. Returns the guest address of the 28 bytes to clear after that store, or nothing for any other
+//    frame, state, player or sub-slot. store_sub = the block's word at kNmStoreSub.
+inline constexpr uint32_t kNmStoreSub = 60;             // the sub-slot (0..3) sub_8242F270 writes
+inline constexpr uint32_t kInputRingAt = 0x830C1CFCu;   // per member 32 slots of 4 sub-slots of 28 bytes
+inline constexpr uint32_t kInputSubBytes = 28;
+inline std::optional<uint32_t> FirstTickInputAt(const NetmatchView& v, uint64_t local_id, uint32_t store_sub) {
+  if (v.state != 3 || v.tick != 0 || v.delay != 0 || store_sub >= 4) return std::nullopt;
+  const LocalMember local = FindLocal(v, local_id);
+  if (!local.is_member) return std::nullopt;
+  return kInputRingAt + local.index * (32u * 4u * kInputSubBytes) + store_sub * kInputSubBytes;
 }
 
 // 2. sub_82434D48 (room_HostOnClientRequest) case 0x0F mode 3 OOB write: scans the roster at 0x833FBFA6

@@ -284,6 +284,10 @@ REX_HOOK_RAW(sub_8242F270) {
   }
   __imp__sub_8242F270(ctx, base);
   if (g_in_room.load(std::memory_order_relaxed)) {
+    const mt::NetmatchView v = mt::ReadNetmatch(base + kMwNetmatch);
+    if (const auto at = mt::FirstTickInputAt(v, MwLocalId(base), MwLoad32(base, kMwNetmatch + mt::kNmStoreSub))) {
+      for (uint32_t i = 0; i < mt::kInputSubBytes; i += 4) MwStore32(base, *at + i, 0);
+    }
     doa4::rpo::rollback::OnLocalInputStored(base);
   }
 }

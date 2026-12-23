@@ -36,6 +36,8 @@ bool ValidNumber(uint32_t n);
 
 uint64_t XuidOf(uint32_t n);
 std::optional<uint32_t> NumberOfXuid(uint64_t xuid);
+// The id is exactly player number n's. False for a number that is not valid.
+bool XuidIsOf(uint32_t n, uint64_t xuid);
 
 uint32_t GameAddressOf(uint32_t n);
 std::optional<uint32_t> NumberOfGameAddress(uint32_t address);
