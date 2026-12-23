@@ -250,12 +250,20 @@ std::deque<std::pair<uint32_t, desync::Check>> g_desync_in;
 constexpr size_t kDesyncInMax = 256;
 desync::Watch g_desync_watch;
 
+// Lobby datagrams and rollback (rpo_live.h LobbyReplayHead). A leaf lock: nothing else is taken under it.
+std::mutex g_replay_mu;
+match::LobbyReplay g_replay;
+
 void ClearDesync() {
   std::lock_guard<std::mutex> l(g_desync_mu);
   g_desync_in.clear();
   g_desync_watch.Reset();
 }
 
+void ClearReplay() {
+  std::lock_guard<std::mutex> l(g_replay_mu);
+  g_replay.Clear();
+}
 
 // Match-wait Task 7 (rpo_live.h): the netmatch block SetMatchBlock gave, the refused total, and whether Recv has judged
 // a datagram against the block yet
@@ -830,6 +838,7 @@ void ResetForTest() {
   }
   g_local_rb_window.store(0, std::memory_order_relaxed);
   ClearDesync();
+  ClearReplay();
   {
     std::lock_guard<std::mutex> l(g_end_ack_mu);
     g_end_ack_dropper = {};
@@ -1121,6 +1130,7 @@ void EndRoomLocked(Rooms& r, uint64_t sid) {
     g_peer_rb_windows.clear();
   }
   ClearDesync();
+  ClearReplay();
 }
 
 // Task 21 (rpo_costume_gate.h): the gate's events, each under mu (fix round 2, review F3: so a leave or delete of the
@@ -2849,6 +2859,15 @@ class LivePort final : public net::CarrierPort {
     return k != nullptr && k->SendFromGame(to, d);
   }
   bool Recv(std::vector<uint8_t>* d, uint32_t* from) override {
+    if (!t_inputs_only) {  // what a rollback undid comes first (LobbyReplayHead)
+      std::lock_guard<std::mutex> l(g_replay_mu);
+      if (auto g = g_replay.Next()) {
+        g_replay.Took(g->from, g->d);
+        *from = g->from;
+        *d = std::move(g->d);
+        return true;
+      }
+    }
     Carrier* k = TheCarrier();
     uint32_t refused = 0;
     const bool got = match::RecvGuarded(
@@ -2870,6 +2889,10 @@ class LivePort final : public net::CarrierPort {
         },
         d, from, &refused);
     if (refused != 0) g_nonmember_inputs.fetch_add(refused, std::memory_order_relaxed);
+    if (got) {
+      std::lock_guard<std::mutex> l(g_replay_mu);
+      g_replay.Took(*from, *d);
+    }
     return got;
   }
   bool IsMember(uint32_t n) const override {
@@ -2955,6 +2978,21 @@ void BroadcastRbCap(std::span<const uint8_t> bytes) {
       k->SendFromGame(mb.number, bytes);
     }
   }
+}
+
+void LobbyReplayHead(uint32_t tick) {
+  std::lock_guard<std::mutex> l(g_replay_mu);
+  g_replay.Head(tick);
+}
+
+std::vector<uint8_t> LobbyReplayRewind(uint32_t cut_tick) {
+  std::lock_guard<std::mutex> l(g_replay_mu);
+  return g_replay.Rewind(cut_tick);
+}
+
+void LobbyReplayOff() {
+  std::lock_guard<std::mutex> l(g_replay_mu);
+  g_replay.Off();
 }
 
 void OnFightRow(uint64_t match_id, uint32_t tick, uint64_t side0, uint64_t side1, uint64_t random) {

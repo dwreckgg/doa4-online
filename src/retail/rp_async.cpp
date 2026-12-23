@@ -126,6 +126,42 @@ size_t Queue::Running() const {
   return size_t(std::count_if(q_.begin(), q_.end(), [](const Entry& e) { return e.running; }));
 }
 
+bool Queue::Has(uint32_t overlapped) const {
+  return std::any_of(q_.begin(), q_.end(), [&](const Entry& e) { return e.r.overlapped == overlapped; });
+}
+
+void Delivered::Head(uint32_t tick) {
+  on_ = true;
+  tick_ = tick;
+  std::erase_if(done_, [&](const Entry& e) { return e.tick + kKeepTicks < tick; });
+}
+
+void Delivered::Off() {
+  on_ = false;
+  done_.clear();
+}
+
+void Delivered::Note(uint32_t app, uint32_t message, uint32_t overlapped, const Completion& c) {
+  if (!on_) return;
+  if (done_.size() >= kMaxKept) done_.erase(done_.begin());
+  done_.push_back({tick_, app, message, overlapped, c});
+}
+
+std::vector<Delivered::Entry> Delivered::Undone(uint32_t cut_tick) {
+  std::vector<Entry> undone;
+  if (!on_) return undone;
+  for (const Entry& e : done_) {
+    if (e.tick < cut_tick) continue;
+    // the request that was pending at the cut is the first one completed after it
+    if (std::none_of(undone.begin(), undone.end(), [&](const Entry& u) { return u.overlapped == e.overlapped; })) {
+      undone.push_back(e);
+    }
+  }
+  std::erase_if(done_, [&](const Entry& e) { return e.tick >= cut_tick; });
+  tick_ = cut_tick;
+  return undone;
+}
+
 Completion CompletionFor(uint32_t result) { return Completion{result, result, result == 0 ? 0u : 0xFFFFFFFFu}; }
 
 Completion CancelledCompletion() { return Completion{kCancelled, kCancelledExtended, 0}; }

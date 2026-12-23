@@ -235,4 +235,11 @@ bool BoardDropHold(uint32_t overlapped);
 // ThreadNumber: the OS thread id on Windows); the board hooks' "board ui: <hook> thread 0x<n>" lines.
 uint32_t CurrentThreadNumber();
 
+// Completions and rollback (rp_async.h Delivered), called by rpo_rollback_runtime.cpp on the frame step's thread: at every
+// live frame head of a fight under rollback, before OnFrame; after a savestate load (the requests that read pending again
+// are completed again, one log line each); and when no rollback runs.
+void RollbackHead(uint32_t tick);
+void RollbackLoaded(uint32_t cut_tick);
+void RollbackOff();
+
 }  // namespace doa4::rp::live

@@ -897,6 +897,63 @@ bool IsJoinPacket(std::span<const uint8_t> d) {
   return d[2] == 1 && d.size() > 0xDA && d.size() == 0xDA + size_t(0x3E) * d[0xD5];
 }
 
+bool ReplaysAfterRollback(std::span<const uint8_t> d) {
+  if (d.size() < 21) return false;  // the game's header
+  switch (d[2]) {
+    case 4:   // probe
+    case 5:   // room keepalive
+    case 7:   // voice
+    case 9:   // fight input
+    case 12:  // search probe
+    case 13:  // its answer
+    case 22:  // chat
+      return false;
+    default:
+      return true;
+  }
+}
+
+void LobbyReplay::Head(uint32_t tick) {
+  on_ = true;
+  tick_ = tick;
+  while (!taken_.empty() && taken_.front().tick + kKeepTicks < tick) taken_.pop_front();
+}
+
+std::vector<uint8_t> LobbyReplay::Rewind(uint32_t cut_tick) {
+  std::vector<uint8_t> types;
+  if (!on_) return types;
+  while (!taken_.empty() && taken_.back().tick >= cut_tick) {  // the newest first, each in front of the one after it
+    types.insert(types.begin(), taken_.back().g.d[2]);
+    owed_.push_front(std::move(taken_.back().g));
+    taken_.pop_back();
+  }
+  tick_ = cut_tick;
+  return types;
+}
+
+void LobbyReplay::Off() {
+  on_ = false;
+  taken_.clear();
+}
+
+void LobbyReplay::Took(uint32_t from, std::span<const uint8_t> d) {
+  if (!on_ || !ReplaysAfterRollback(d)) return;
+  taken_.push_back({tick_, {from, Bytes(d.begin(), d.end())}});
+  if (taken_.size() > kMaxNoted) taken_.pop_front();
+}
+
+std::optional<LobbyReplay::Datagram> LobbyReplay::Next() {
+  if (owed_.empty()) return std::nullopt;
+  Datagram g = std::move(owed_.front());
+  owed_.pop_front();
+  return g;
+}
+
+void LobbyReplay::Clear() {
+  Off();
+  owed_.clear();
+}
+
 bool ShouldRefreshKeepaliveSilence(uint32_t doa4_silence_frames, std::optional<uint32_t> game_silence_ms) {
   return game_silence_ms.has_value() && doa4_silence_frames >= kKeepaliveRefreshFrames &&
          *game_silence_ms < kKeepaliveGameFreshMs;

@@ -1935,6 +1935,48 @@ static void FightDesync() {
   live::OnFightRow(kMwMatchA, 30, h, 0, 0);  // offline: nothing to do, no crash
 }
 
+// ---- lobby datagrams and rollback: what GamePort().Recv gives after a load (the rule is rpo_match_host_test.cpp's) ----
+static void LobbyReplayRecv() {
+  const auto lobby = [](uint8_t type, uint8_t mark) {
+    Bytes b(43, mark);
+    MwPut(b.data(), 41, 2);
+    b[2] = type;
+    MwPut(b.data() + 11, 0, 2);
+    return b;
+  };
+  const Bytes join = lobby(0, 1), list = lobby(10, 2), later = lobby(6, 3), beat = lobby(8, 4);
+  const Bytes a5 = MwInput(kMwMatchA, kMwOther, 5);
+  FakeServer fake({});
+  CHECK(MwJoin(fake, {}, true));
+  CHECK(MwFeed(fake, beat) && MwRecvIs(beat));  // no fight yet: not noted
+  live::LobbyReplayHead(20);
+  CHECK(MwFeed(fake, join, kMwStrangerNumber) && MwRecvIs(join, kMwStrangerNumber));
+  live::LobbyReplayHead(21);
+  CHECK(MwFeed(fake, list) && MwRecvIs(list));
+  CHECK(MwRecvNone());
+  CHECK(MwFeed(fake, later) && MwFeed(fake, a5));  // came, not taken yet
+  CHECK(live::LobbyReplayRewind(20).size() == 2);
+  {
+    live::InputsOnly only(kMwMatchA);  // the fight's own wait for inputs gets none of them
+    CHECK(MwRecvIs(a5));
+  }
+  CHECK(MwRecvIs(join, kMwStrangerNumber));  // the undone ones first, then what is new
+  CHECK(MwRecvIs(list));
+  CHECK(MwRecvIs(later));
+  CHECK(MwRecvNone());
+  CHECK(live::LobbyReplayRewind(20).size() == 3);  // a second load undoes them all
+  live::LobbyReplayOff();                   // the fight ends: they are still given
+  CHECK(MwRecvIs(join, kMwStrangerNumber) && MwRecvIs(list) && MwRecvIs(later) && MwRecvNone());
+  live::LobbyReplayHead(5);
+  CHECK(MwFeed(fake, join) && MwRecvIs(join));
+  CHECK(live::LobbyReplayRewind(5).size() == 1);
+  live::ResetForTest();  // out of the room: nothing is owed to the next one
+  FakeServer next({});
+  CHECK(MwJoin(next));
+  CHECK(MwRecvNone());
+  live::ResetForTest();
+}
+
 // ---- match-wait Task 8b, Part 1: the test switch DOA4_RPO_SIM_DROP_END_ACKS, from the start to GamePort().Send ----
 // The rule itself is rpo_match_host_test.cpp's (EndAckDropper); here: the switch's route, the clock (SetClockForTest),
 // what reaches the wire, the line, and what ResetForTest clears. The end acks are the shortest (25 bytes), told apart by
@@ -4819,6 +4861,7 @@ int main() {
   RoomStartedHookOnce();  // release plan Task 3
   InputsOnlyRecv();       // match-wait Task 8a
   FightDesync();
+  LobbyReplayRecv();
   DropEndAcks();          // match-wait Task 8b
   EndNoticeKeptAndResent();        // match-wait Task 8b Part 2
   EndNoticeKeptOnlyWhenCurrent();

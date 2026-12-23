@@ -516,6 +516,53 @@ int main() {
     CHECK(CancelledCompletion() == (Completion{0x4C7u, 0x800704C7u, 0}));
     CHECK(kPending == 997u && kRefused == 0x80004005u && kCancelled == 0x4C7u && kCancelledExtended == 0x800704C7u);
   }
+  {  // Has: pending and running, by the overlapped
+    Queue q;
+    CHECK(!q.Has(0x404D7E14));
+    const Request r = Req(0x404D7E14, 10, 2);
+    CHECK(q.Add(r, nullptr) == Added::kTaken && q.Has(0x404D7E14) && !q.Has(0x833FEAB4));
+    CHECK(q.TakeDue(12, 0).size() == 1 && q.Has(0x404D7E14));
+    CHECK(q.Finish(r) == Finished::kComplete && !q.Has(0x404D7E14));
+  }
+  {  // completions a rollback undid (Delivered): the savestate of a tick is made before the tick's completions
+    using Entry = Delivered::Entry;
+    const uint32_t kWrite = 0x404D7E14, kFlush = 0x833FEAB4;
+    Delivered d;
+    d.Note(0xFB, 0xB0025, kWrite, CompletionFor(0));  // no rollback runs: not kept
+    CHECK(d.Undone(0).empty());
+    d.Head(100);
+    d.Note(0xFB, 0xB0025, kWrite, CompletionFor(0));
+    d.Head(102);
+    d.Note(0xFB, 0xB0026, kFlush, CompletionFor(5));
+    CHECK(d.Undone(103).empty());  // a later savestate holds both completions
+    CHECK((d.Undone(102) == std::vector<Entry>{{102, 0xFB, 0xB0026, kFlush, CompletionFor(5)}}));
+    CHECK(d.Undone(102).empty());                      // handed out once
+    d.Note(0xFB, 0xB0026, kFlush, CompletionFor(5));  // completed again: under the tick that was loaded
+    d.Head(104);
+    CHECK((d.Undone(99) == std::vector<Entry>{{100, 0xFB, 0xB0025, kWrite, CompletionFor(0)},
+                                              {102, 0xFB, 0xB0026, kFlush, CompletionFor(5)}}));
+    // two requests after each other on one overlapped: the one that was pending at the cut is the first
+    d.Head(110);
+    d.Note(0xFB, 0xB0025, kWrite, CompletionFor(0));
+    d.Head(113);
+    d.Note(0xFB, 0xB0025, kWrite, CancelledCompletion());
+    CHECK((d.Undone(110) == std::vector<Entry>{{110, 0xFB, 0xB0025, kWrite, CompletionFor(0)}}));
+    CHECK(d.Undone(0).empty());
+    // the end of the fight, and old ones, and too many
+    d.Note(0xFB, 0xB0025, kWrite, CompletionFor(0));
+    d.Off();
+    d.Head(1);
+    CHECK(d.Undone(0).empty());
+    d.Note(0xFB, 0xB0025, kWrite, CompletionFor(0));  // under 0, the tick just loaded
+    d.Head(Delivered::kKeepTicks);
+    CHECK(d.Undone(0).size() == 1);
+    d.Note(0xFB, 0xB0025, kWrite, CompletionFor(0));
+    d.Head(Delivered::kKeepTicks + 1);
+    CHECK(d.Undone(0).empty());
+    for (uint32_t i = 0; i < Delivered::kMaxKept + 3; ++i) d.Note(0xFB, 0xB0025, 0x1000 + i, CompletionFor(0));
+    const std::vector<Entry> all = d.Undone(0);
+    CHECK(all.size() == Delivered::kMaxKept && !all.empty() && all[0].overlapped == 0x1003);
+  }
   std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
   return g_failures ? 1 : 0;
 }

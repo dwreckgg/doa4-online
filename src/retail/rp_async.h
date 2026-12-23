@@ -173,6 +173,7 @@ class Queue {
   Cancelled Cancel(uint32_t overlapped, std::optional<Request>* removed);
   size_t Size() const { return q_.size(); }  // pending and running
   size_t Running() const;
+  bool Has(uint32_t overlapped) const;  // a request on it, pending or running
 
  private:
   struct Entry {
@@ -193,5 +194,37 @@ struct Completion {
 Completion CompletionFor(uint32_t result);
 // A cancelled request (fork: kernel_state.cc:1350-1351).
 Completion CancelledCompletion();
+
+// Completions and rollback (DOA ONLINE lobbies). The frame step completes a request after the savestate of that tick was
+// made, so a rollback to that tick or one before it, back to the request's start, puts the overlapped back to pending,
+// and the queue has forgotten the request: the game then waits for it for good (a player who joins during a fight makes
+// the host start a stats write and its flush). So the completions of the last ticks are kept, each under the tick of the
+// frame head before it, and those a load undid are given once more, without running the answer again.
+// NOT thread-safe: the caller locks.
+class Delivered {
+ public:
+  struct Entry {
+    uint32_t tick = 0, app = 0, message = 0, overlapped = 0;
+    Completion c;
+    bool operator==(const Entry&) const = default;
+  };
+  // A live frame head of a fight under rollback: what is completed from now on belongs to `tick`.
+  void Head(uint32_t tick);
+  // No rollback any more: nothing is kept.
+  void Off();
+  // The overlapped was completed (as cancelled too).
+  void Note(uint32_t app, uint32_t message, uint32_t overlapped, const Completion& c);
+  // The savestate of `cut_tick` was loaded: the first completion of each overlapped given under it or later, the oldest
+  // first; they are forgotten. The caller completes those that read pending again and notes them again.
+  std::vector<Entry> Undone(uint32_t cut_tick);
+
+  static constexpr uint32_t kKeepTicks = 128;  // far more than a load can reach back
+  static constexpr size_t kMaxKept = 64;
+
+ private:
+  bool on_ = false;
+  uint32_t tick_ = 0;
+  std::vector<Entry> done_;
+};
 
 }  // namespace doa4::rp::async

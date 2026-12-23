@@ -34,6 +34,7 @@
 #include "../rollback/rb_list.h"
 #include "../rollback/rb_sfx.h"
 #include "rp_hash.h"
+#include "rp_live.h"
 #include "rp_switch.h"
 #include "rpo_addr.h"
 #include "rpo_carrier.h"
@@ -415,6 +416,8 @@ FrameHeadAction OnFrameHead(::PPCContext& ctx, uint8_t* base) {
       s.last_known_rtt_ms = 0;
       s.last_fight_state = 0;
     }
+    doa4::rpo::live::LobbyReplayOff();
+    doa4::rp::live::RollbackOff();
     g_active.store(false, std::memory_order_release);
     g_resim_active.store(false, std::memory_order_release);
     g_current_cut_key.store(-1, std::memory_order_release);
@@ -494,6 +497,8 @@ FrameHeadAction OnFrameHead(::PPCContext& ctx, uint8_t* base) {
         std::lock_guard<std::mutex> lk(s.mu);
         s.eng.NoteCutSaved(cut_key);
       }
+      // the lobby datagrams the game takes in this frame: under the tick that is done, as its savestate is
+      if (resim_next > 0) doa4::rpo::live::LobbyReplayHead(resim_next - 1);
       g_current_sim_tick_key.store(rb_core::MakeCutKey(epoch, resim_next), std::memory_order_release);
       return FrameHeadAction::kSkipRecordAndRp;
     }
@@ -583,6 +588,8 @@ FrameHeadAction OnFrameHead(::PPCContext& ctx, uint8_t* base) {
     }
   }
   if (!active_now) {
+    doa4::rpo::live::LobbyReplayOff();
+    doa4::rp::live::RollbackOff();
     g_current_cut_key.store(-1, std::memory_order_release);
     g_current_sim_tick_key.store(-1, std::memory_order_release);
     return FrameHeadAction::kInactive;
@@ -613,6 +620,14 @@ FrameHeadAction OnFrameHead(::PPCContext& ctx, uint8_t* base) {
     if (lr == doa4::rb::RbLoad::kOk) {
       RestoreRoomKeepalive(base, keepalive_snap);
       doa4::rpo::chat::RestoreAfterRollback(base, chat_snap);
+      doa4::rp::live::RollbackLoaded(plan->load_cut_tick);  // console calls that were done since read pending again
+      // The rest of the lobby state is as it was at the cut: what came in since then is handled again (rpo_match.h "10.").
+      if (const auto again = doa4::rpo::live::LobbyReplayRewind(plan->load_cut_tick); !again.empty()) {
+        std::string types;
+        for (const uint8_t t : again) types += (types.empty() ? "" : " ") + std::to_string(t);
+        REXLOG_INFO("[doa4][RPO] rb lobby: {} datagram(s) undone by the load {} -> {}, given to the game again (types {})",
+                    again.size(), current_tick, plan->load_cut_tick, types);
+      }
       uint32_t local_sent_max = 0;
       bool after_hold = false;
       {
@@ -682,6 +697,8 @@ FrameHeadAction OnFrameHead(::PPCContext& ctx, uint8_t* base) {
     }
   }
 
+  doa4::rpo::live::LobbyReplayHead(current_tick);
+  doa4::rp::live::RollbackHead(current_tick);
   // Normal live pass: flush confirmed fight hashes & SFX, save savestate cut if new tick, apply time-sync pacing.
   doa4::rp::hash::FlushConfirmed(confirmed_tick);
   doa4::rb::sfx::TheSfx().PruneConfirmed(static_cast<int32_t>(confirmed_tick));

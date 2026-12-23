@@ -48,6 +48,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <optional>
 #include <span>
@@ -853,6 +854,55 @@ bool IsRoomKeepalivePacket(std::span<const uint8_t> d);
 // two datagrams with equal bytes are copies of one, never two joins. The host's refusal (type 2) carries none and is not one.
 bool IsJoinPacket(std::span<const uint8_t> d);
 bool ShouldRefreshKeepaliveSilence(uint32_t doa4_silence_frames, std::optional<uint32_t> game_silence_ms);
+
+// 10. Lobby datagrams and rollback. The game handles a lobby datagram (a join, a leave, a member list, room settings)
+//     inside the fight tick it came in, and what it writes (the member table 0x833F81D0 with its list version, the room
+//     state after it) lies in the memory a rollback rewinds. A rollback to before that tick undid the handling, and the
+//     datagram was gone: a player who joined during a fight was missing from the host's list, and the next list went out
+//     under a version the others already had. So what the game took in the undone ticks is given to it once more.
+//
+// Whether an undone datagram is given again. Not: a fight input (type 9: the rollback engine's own), a room keepalive (5)
+// and chat (22), whose guest state is put back after the load (rpo_rollback_runtime.cpp), voice (7: played already), and
+// the probes (4, 12, 13: a search's, which does nothing while a fight runs; a lost answer is asked for again).
+bool ReplaysAfterRollback(std::span<const uint8_t> d);
+
+// The datagrams the game took lately, each under the tick of the frame head before it, and the ones it is owed. The
+// savestate of tick T is made at the first frame head of T, so everything taken under T or later is undone by a load of T.
+// NOT thread-safe: the caller locks.
+class LobbyReplay {
+ public:
+  struct Datagram {
+    uint32_t from = 0;
+    Bytes d;
+  };
+  // A frame head of a fight under rollback (a re-simulated one too): what the game takes from now on belongs to `tick`.
+  void Head(uint32_t tick);
+  // The savestate of `cut_tick` was loaded: everything taken under it or later is owed again, in the order it came and
+  // before what is still owed. The packet types of those that became owed.
+  std::vector<uint8_t> Rewind(uint32_t cut_tick);
+  // No rollback any more (the fight's end, another match): nothing is noted; what is owed stays owed.
+  void Off();
+  // The game took this datagram (from the wire or from Next).
+  void Took(uint32_t from, std::span<const uint8_t> d);
+  // The next one owed.
+  std::optional<Datagram> Next();
+  void Clear();
+  size_t noted() const { return taken_.size(); }
+
+  // How far back a load can reach, with room to spare (the window is 8 ticks, the savestate at most a few before it).
+  static constexpr uint32_t kKeepTicks = 128;
+  static constexpr size_t kMaxNoted = 256;
+
+ private:
+  struct Taken {
+    uint32_t tick = 0;
+    Datagram g;
+  };
+  bool on_ = false;
+  uint32_t tick_ = 0;
+  std::deque<Taken> taken_;
+  std::deque<Datagram> owed_;
+};
 
 // Whether send-before-wait / frame-top wait applies to this match step: fights always, scope=1 everywhere,
 // and low-delay (1..2) select scenes so character/stage select runs at 60 Hz instead of stalling to ~40 Hz.

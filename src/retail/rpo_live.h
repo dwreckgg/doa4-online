@@ -739,6 +739,13 @@ void BroadcastRbCap(std::span<const uint8_t> bytes);
 // nothing else happens to the match. A copy that only watches neither sends nor compares.
 void OnFightRow(uint64_t match_id, uint32_t tick, uint64_t side0, uint64_t side1, uint64_t random);
 
+// Lobby datagrams and rollback (rpo_match.h LobbyReplay, "10."): called by rpo_rollback_runtime.cpp at every frame head of
+// a fight under rollback, after a savestate load, and when no rollback runs. GamePort's Recv notes what the game takes and
+// gives what a load undid once more, before anything new (not under an InputsOnly).
+void LobbyReplayHead(uint32_t tick);
+std::vector<uint8_t> LobbyReplayRewind(uint32_t cut_tick);  // the types given again
+void LobbyReplayOff();
+
 // Server promos: thread-safe accessors over PromoState populated via ClientConfig::on_promos and reset on
 // ResetForTest() / AtPostSetup(). CompletePromoPopup and CompletePromoLobby mark the stage claimed locally and
 // dispatch ClaimPromo through the live client (outside the promos mutex).

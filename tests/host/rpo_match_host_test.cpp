@@ -3864,6 +3864,129 @@ int main() {
     CHECK(!mt::ShouldRefreshKeepaliveSilence(1200u, 5000u));
     CHECK(!mt::ShouldRefreshKeepaliveSilence(1200u, std::nullopt));
   }
+  {  // The join request (type 0) and accept (type 1), by type and exact length
+    const auto packet = [](uint8_t type, size_t size) {
+      mt::Bytes d(size, 0);
+      d[0] = uint8_t((size - 2) >> 8);
+      d[1] = uint8_t(size - 2);
+      d[2] = type;
+      return d;
+    };
+    const mt::Bytes request = packet(0, 43);
+    CHECK(mt::IsJoinPacket(request));
+    for (size_t n = 1; n <= 8; ++n) {
+      mt::Bytes accept = packet(1, 0xDA + 0x3E * n);
+      accept[0xD5] = uint8_t(n);
+      CHECK(mt::IsJoinPacket(accept));
+      accept[0xD5] = uint8_t(n + 1);  // the count and the length disagree
+      CHECK(!mt::IsJoinPacket(accept));
+    }
+    CHECK(!mt::IsJoinPacket(packet(0, 42)) && !mt::IsJoinPacket(packet(0, 44)));
+    CHECK(!mt::IsJoinPacket(packet(1, 43)) && !mt::IsJoinPacket(packet(1, 0xDA)));
+    for (const uint8_t type : {2, 5, 8, 9, 10}) CHECK(!mt::IsJoinPacket(packet(type, 43)));
+    mt::Bytes voice = request;  // a voice part
+    voice[12] = 1;
+    CHECK(!mt::IsJoinPacket(voice));
+    mt::Bytes bad_len = request;
+    bad_len[1] = 40;
+    CHECK(!mt::IsJoinPacket(bad_len));
+    CHECK(!mt::IsJoinPacket({}) && !mt::IsJoinPacket(std::span<const uint8_t>(request.data(), 2)));
+  }
+  {  // lobby datagrams and rollback: LobbyReplay
+    const auto packet = [](uint8_t type, uint8_t mark = 0, size_t size = 43) {
+      mt::Bytes d(size, mark);
+      d[0] = uint8_t((size - 2) >> 8);
+      d[1] = uint8_t(size - 2);
+      d[2] = type;
+      return d;
+    };
+    for (int type = 0; type < 32; ++type) {
+      const bool no = type == 4 || type == 5 || type == 7 || type == 9 || type == 12 || type == 13 || type == 22;
+      CHECK(mt::ReplaysAfterRollback(packet(uint8_t(type))) == !no);
+    }
+    CHECK(!mt::ReplaysAfterRollback({}) && !mt::ReplaysAfterRollback(mt::Bytes(20, 0)));  // shorter than a header
+
+    // everything the replay owes, by its mark byte; `take`: the game takes it (as LivePort::Recv does)
+    const auto owed = [](mt::LobbyReplay& r, bool take = false) {
+      std::string s;
+      while (const auto g = r.Next()) {
+        s += char(g->d[20]);
+        if (take) r.Took(g->from, g->d);
+      }
+      return s;
+    };
+    {  // the cut is made at the head of its tick: what was taken under it or later is undone, what was before is not
+      mt::LobbyReplay r;
+      r.Head(10);
+      r.Took(7, packet(0, 'a'));
+      r.Head(11);
+      r.Took(7, packet(0, 'b'));
+      r.Took(8, packet(10, 'c'));
+      r.Head(11);  // a stalled frame: the same tick again
+      r.Took(8, packet(10, 'd'));
+      r.Head(12);
+      r.Took(9, packet(6, 'e'));
+      CHECK(!r.Next());
+      CHECK((r.Rewind(11) == std::vector<uint8_t>{0, 10, 10, 6}));  // the types, in the order they came
+      const auto g = r.Next();
+      CHECK(g && g->from == 7 && g->d == packet(0, 'b'));
+      if (g) r.Took(g->from, g->d);  // under tick 11: the first re-simulated tick
+      r.Head(12);
+      CHECK(owed(r, true) == "cde");
+      CHECK(r.Rewind(12).size() == 3);  // undone once more: only those of tick 12
+      CHECK(owed(r) == "cde");
+      CHECK(r.Rewind(0).size() == 2 && owed(r) == "ab");
+      CHECK(r.Rewind(0).size() == 0);
+    }
+    {  // a second load before the game took everything: the undone ones go in front of the ones still owed
+      mt::LobbyReplay r;
+      r.Head(5);
+      for (const char c : {'a', 'b', 'c'}) r.Took(1, packet(0, uint8_t(c)));
+      CHECK(r.Rewind(5).size() == 3);
+      const auto g = r.Next();
+      CHECK(g.has_value());
+      if (g) r.Took(g->from, g->d);
+      CHECK(r.Rewind(5).size() == 1 && owed(r) == "abc");
+    }
+    {  // off: nothing is noted, and what is owed is still given; a new fight starts with an empty note
+      mt::LobbyReplay r;
+      r.Took(1, packet(0, 'x'));  // before the first head
+      CHECK(r.noted() == 0 && r.Rewind(0).size() == 0);
+      r.Head(5);
+      r.Took(1, packet(0, 'a'));
+      r.Took(1, packet(0, 'b'));
+      CHECK(r.Rewind(5).size() == 2);
+      r.Off();
+      CHECK(owed(r, true) == "ab" && r.noted() == 0);
+      r.Head(3);
+      r.Took(1, packet(0, 'c'));
+      r.Off();
+      r.Head(3);
+      CHECK(r.Rewind(0).size() == 0 && owed(r).empty());
+      r.Head(3);
+      r.Took(1, packet(0, 'd'));
+      CHECK(r.Rewind(3).size() == 1);
+      r.Took(1, packet(0, 'e'));
+      r.Clear();
+      CHECK(!r.Next() && r.noted() == 0 && r.Rewind(0).size() == 0);
+    }
+    {  // inputs, keepalives and chat are not noted; old ones go, and a flood keeps the newest
+      mt::LobbyReplay r;
+      r.Head(1000);
+      for (const uint8_t type : {uint8_t(5), uint8_t(7), uint8_t(9), uint8_t(22)}) r.Took(1, packet(type));
+      CHECK(r.noted() == 0);
+      r.Took(1, packet(0, 'a'));
+      r.Head(1000 + mt::LobbyReplay::kKeepTicks);
+      CHECK(r.noted() == 1);
+      r.Head(1001 + mt::LobbyReplay::kKeepTicks);
+      CHECK(r.noted() == 0);
+      for (size_t i = 0; i < mt::LobbyReplay::kMaxNoted + 5; ++i) r.Took(1, packet(0, uint8_t(i)));
+      CHECK(r.noted() == mt::LobbyReplay::kMaxNoted);
+      CHECK(r.Rewind(0).size() == mt::LobbyReplay::kMaxNoted);
+      const auto g = r.Next();
+      CHECK(g && g->d[20] == 5);
+    }
+  }
   std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
   return g_failures ? 1 : 0;
 }

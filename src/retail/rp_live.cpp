@@ -204,6 +204,7 @@ struct State {
   // (rpo::live::BoardWantFirst), the kernel's object table (LookupObject), the memory's lock (Mapped) and
   // CompleteOverlappedEx: never mu, never a store or rooms call, never a log write.
   std::mutex overlapped_mu;
+  async::Delivered delivered;  // under overlapped_mu: the completions a rollback can undo (RollbackLoaded)
   // Live in-place XNQOS RTT refresh (never taken with mu or overlapped_mu held).
   std::mutex live_qos_mu;
   net::LiveQosTracker live_qos;
@@ -2614,7 +2615,9 @@ void Complete(const async::Request& r, uint32_t frame) {
       }
       if (retried == async::Retried::kCancelled) {
         const async::Completion c = async::CancelledCompletion();
-        CompleteOverlapped(r.overlapped, c.result, c.extended, c.length);
+        if (CompleteOverlapped(r.overlapped, c.result, c.extended, c.length)) {
+          s.delivered.Note(r.app, r.message, r.overlapped, c);
+        }
       }
     }
     if (retried == async::Retried::kRequeued) {
@@ -2652,6 +2655,7 @@ void Complete(const async::Request& r, uint32_t frame) {
         why += " (overlapped not writable: not completed)";
       } else {
         delivered = finished == async::Finished::kComplete;
+        s.delivered.Note(r.app, r.message, r.overlapped, c);
       }
     }
   }
@@ -2718,6 +2722,8 @@ bool CancelHook(uint32_t overlapped) {
     if (cancelled == async::Cancelled::kRemoved && r) {
       if (!CompleteOverlapped(overlapped, c.result, c.extended, c.length)) {
         why = " (overlapped not writable: not completed)";
+      } else {
+        s.delivered.Note(r->app, r->message, overlapped, c);
       }
     }
   }
@@ -3532,6 +3538,48 @@ bool BindRemapped() {
 void ScreenUpdate(uint32_t r3, uint32_t r4, uint32_t lr) { AtScreenUpdate(r3, r4, lr); }
 void Entry(const char* function, uint32_t r3, uint32_t r4, uint32_t lr) { AtEntry(function, r3, r4, lr); }
 void StatsMachine() { AtStatsMachine(); }
+
+// ---- completions and rollback (rp_live.h; rp_async.h Delivered decides) ----
+
+void RollbackHead(uint32_t tick) {
+  State& s = St();
+  std::lock_guard<std::mutex> olock(s.overlapped_mu);
+  s.delivered.Head(tick);
+}
+
+void RollbackOff() {
+  State& s = St();
+  std::lock_guard<std::mutex> olock(s.overlapped_mu);
+  s.delivered.Off();
+}
+
+//   stand-in async done again after a rollback to <tick>: <app>:<message> @<overlapped> -> 0x<code>
+// One whose overlapped does not read pending needs nothing: the request itself was undone, and the game starts it again.
+// One with a newer request in the queue is completed by that.
+void RollbackLoaded(uint32_t cut_tick) {
+  State& s = St();
+  std::vector<async::Delivered::Entry> again;
+  {
+    std::lock_guard<std::mutex> olock(s.overlapped_mu);
+    for (const async::Delivered::Entry& e : s.delivered.Undone(cut_tick)) {
+      if (!Readable(e.overlapped, kOverlappedSize) ||
+          rex::kernel::XOverlappedGetResult(Host(e.overlapped)) != async::kPending) {
+        continue;
+      }
+      {
+        std::lock_guard<std::mutex> lock(s.mu);
+        if (s.pending.Has(e.overlapped)) continue;
+      }
+      if (!CompleteOverlapped(e.overlapped, e.c.result, e.c.extended, e.c.length)) continue;
+      s.delivered.Note(e.app, e.message, e.overlapped, e.c);
+      again.push_back(e);
+    }
+  }
+  for (const async::Delivered::Entry& e : again) {
+    rp::LogLine(fmt::format("stand-in async done again after a rollback to {}: {:X}:{:08X} @{} -> {:#x}", cut_tick, e.app,
+                            e.message, Hex8(e.overlapped), e.c.result));
+  }
+}
 
 }  // namespace doa4::rp::live
 
