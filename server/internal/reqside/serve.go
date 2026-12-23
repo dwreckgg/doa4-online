@@ -1301,7 +1301,10 @@ func (s *Server) dispatch(c *conn, f wire.Frame) bool {
 		if !s.okBody(err) {
 			return false
 		}
-		if s.rooms.InAnyRoom(n) {
+		// A player inside another room may ask: the Friends menu measures first
+		// and leaves its lobby only when the ping is good. The join itself still
+		// needs him to have left (rooms.StatusInRoom).
+		if sid, _, _, in := s.rooms.MemberRoom(n); in && sid == m.Sid {
 			return s.reply(c, wire.TypeRoomProbeGrant, wire.RoomProbeGrant{Req: f.Seq, Status: rooms.StatusInRoom})
 		}
 		lr := s.rooms.Lookup(n, c.sess.BuildId, m.Sid, false)

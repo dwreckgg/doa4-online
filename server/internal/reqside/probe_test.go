@@ -1,6 +1,7 @@
 package reqside
 
-// ROOM_PROBE_REQ rules of the 0.4.46 review: whose address it gives away (B6).
+// ROOM_PROBE_REQ rules of the 0.4.46 review: whose address it gives away (B6)
+// and who may ask (a player inside another room).
 
 import (
 	"net/netip"
@@ -70,5 +71,64 @@ func TestProbeBypassNamesNoAddress(t *testing.T) {
 	}
 	if g := capped.probe(c, sidA); g.Status != StatusOk || g.MaxPingMs != 0 || g.HostIp != ([4]byte{}) || g.HostPort != 0 {
 		t.Fatalf("invited friend: grant = %+v, want a bypass without an address", g)
+	}
+}
+
+// The Friends menu measures the ping to a lobby before it leaves the lobby the
+// player is in, so that a refusal does not cost him his seat.
+func TestProbeFromInsideAnotherRoom(t *testing.T) {
+	e := newProbeEnv(t, "100")
+	b := e.se.signIn("HAYATE", 0x20, signOpt{})
+	sidB := [8]byte{'S', 'I', 'D', 'B', 1}
+	b.create(sidB)
+
+	g := e.probe(b, sidA)
+	if g.Status != StatusOk || g.MaxPingMs != 100 || g.HostNumber != e.host.w.Number || g.ProbeToken == ([16]byte{}) {
+		t.Fatalf("grant = %+v, want a probe of the other room", g)
+	}
+	// He is still in his room, and measuring did not put him into the other one.
+	if sid, _, _, ok := e.se.srv.rooms.MemberRoom(b.w.Number); !ok || sid != sidB {
+		t.Fatalf("the prober is in room %q (%v), want his own", sid, ok)
+	}
+	// Joining still needs him to leave first; then the measured ping admits him.
+	join := func() wire.RoomJoined {
+		t.Helper()
+		b.send(wire.TypeRoomJoinPing, wire.RoomJoinPing{Sid: sidA, ProbeToken: g.ProbeToken, MeasuredRttMs: 40, Path: 2}.Marshal())
+		rj, err := wire.UnmarshalRoomJoined(nextType(b, wire.TypeRoomJoined).Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rj
+	}
+	seq := b.send(wire.TypeRoomDelete, wire.RoomDelete{Sid: sidB}.Marshal())
+	if st := ack(t, nextType(b, wire.TypeAck), seq); st != StatusOk {
+		t.Fatalf("ROOM_DELETE status %d", st)
+	}
+	if rj := join(); rj.Status != StatusOk {
+		t.Fatalf("ROOM_JOINED after leaving = %+v", rj)
+	}
+	nextType(e.host, wire.TypeMembers)
+
+	// Inside a capped room, a probe of a third room does not admit anybody twice.
+	c := e.se.signIn("AYANE", 0x30, signOpt{})
+	sidC := [8]byte{'S', 'I', 'D', 'C', 1}
+	c.create(sidC)
+	g = e.probe(c, sidA)
+	c.send(wire.TypeRoomJoinPing, wire.RoomJoinPing{Sid: sidA, ProbeToken: g.ProbeToken, MeasuredRttMs: 40, Path: 2}.Marshal())
+	if rj, err := wire.UnmarshalRoomJoined(nextType(c, wire.TypeRoomJoined).Body); err != nil || rj.Status != rooms.StatusInRoom {
+		t.Fatalf("ROOM_JOIN_PING while in a room = (%+v, %v), want status 5", rj, err)
+	}
+}
+
+// The room he is in himself is not one he can probe.
+func TestProbeOfOwnRoomIsRefused(t *testing.T) {
+	e := newProbeEnv(t, "")
+	if g := e.probe(e.host, sidA); g.Status != rooms.StatusInRoom || g.HostNumber != 0 {
+		t.Fatalf("host's own room: grant = %+v, want status 5", g)
+	}
+	b := e.se.signIn("HAYATE", 0x20, signOpt{})
+	b.join(sidA)
+	if g := e.probe(b, sidA); g.Status != rooms.StatusInRoom || g.HostNumber != 0 {
+		t.Fatalf("member's own room: grant = %+v, want status 5", g)
 	}
 }
