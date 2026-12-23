@@ -20,10 +20,12 @@
 // |                                         | N renamed to C; M removed                                               |
 // | N with M matching, a file damaged       | N to costumes_old/doa2u.new-<stamp>[-n], then M removed; a text for the |
 // |                                         | player, this once (again at the next start when N cannot be moved)      |
-// |  and there is no C and no whole F       | put in place all the same, with a text: the game leaves out only the    |
-// |                                         | outfits whose files are bad (library::Load). An F as well               |
+// |  and there is no C and no F, or a       | put in place all the same, with a text: the game leaves out only the    |
+// |  damaged one                            | outfits whose files are bad (library::Load). An F as well               |
 // | N with M matching, a file that is there | nothing moved, no F put in place; a text for the player; the next start |
-// |  and cannot be read now                 | looks again. A damaged N without a C waits too while F cannot be read   |
+// |  and cannot be read now, C              | looks again: C is the better one until then                             |
+// | the same without C                      | a whole F is put in place and N stays for the next start, with a text;  |
+// |                                         | without one N is put in place all the same, with a text                 |
 // | N put in place, and there is an F       | first F to costumes_old/doa2u.new-<stamp>[-n], then FM removed: N is    |
 // |                                         | newer (an F that cannot be moved only loses FM)                         |
 // | no N to put in place (none, unfinished  | F, when FM matches it and its files are whole, is put in place as N     |

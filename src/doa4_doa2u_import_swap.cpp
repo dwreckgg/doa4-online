@@ -389,7 +389,7 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
     const auto ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
     if (made.state != LibraryState::kWhole) {
-      say(Utf8(from) + (made.state == LibraryState::kDamaged ? " is damaged: " : " left alone: ") + made.problem);
+      say(Utf8(from) + (made.state == LibraryState::kDamaged ? " is damaged: " : ": ") + made.problem);
     } else if (files > 0) {
       say(Utf8(from) + ": " + std::to_string(files) + " files are whole (checked in " + std::to_string(ms) + " ms)");
     } else {
@@ -397,7 +397,8 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
     }
     return made;
   };
-  // A library with a file that is there and cannot be read now is not damaged: it stays as it is for the next start.
+  // A library with a file that is there and cannot be read now is not damaged: it stays as it is for the next start, but
+  // only while there is another one to use (place_anyway).
   const auto wait = [&](const std::string& problem) {
     return "The new " + title + " costumes will be put in place at the next start (" + problem + ")";
   };
@@ -454,12 +455,16 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
     say(Utf8(marker) + " removed");
     return std::string();
   };
-  // A damaged library when there is no other one: better than nothing, since library::Load leaves out only the outfits
-  // whose files are bad.
-  const auto place_damaged = [&](const fs::path& from, const fs::path& marker, const std::string& problem) {
+  // A library that is damaged or cannot be read now, when there is no better one: more than nothing, since library::Load
+  // checks the files at every start and leaves out only the outfits whose files are bad.
+  const auto place_anyway = [&](const fs::path& from, const fs::path& marker, const Check& made) {
     const std::string why = place(from, marker);
-    if (!why.empty()) return why;
-    return "The new " + title + " costumes are in place, but a file is damaged (" + problem +
+    if (!why.empty() || made.state == LibraryState::kWhole) return why;
+    if (made.state == LibraryState::kUnread) {
+      return "The new " + title + " costumes are in place, but " + made.problem +
+             ", so some of them may be missing. If they stay missing, import them again";
+    }
+    return "The new " + title + " costumes are in place, but a file is damaged (" + made.problem +
            "), so some of them are left out. Import them again";
   };
 
@@ -470,11 +475,12 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
   };
   std::string text;  // about N or M, for the player
   if (n && m && MarkerMatches(M, N)) {
-    const auto [problem, state] = check(N);
-    if (state == LibraryState::kUnread) return wait(problem);
-    if (state == LibraryState::kDamaged && !c && f_is(LibraryState::kUnread)) return wait(f_check->problem);
-    if (state == LibraryState::kDamaged && (c || f_is(LibraryState::kWhole))) {
-      text = refuse(N, M, problem);
+    const Check made = check(N);
+    if (made.state == LibraryState::kUnread && c) return wait(made.problem);
+    if (made.state == LibraryState::kUnread && f_is(LibraryState::kWhole)) {
+      text = wait(made.problem);  // F until then
+    } else if (made.state == LibraryState::kDamaged && (c || (f && !f_is(LibraryState::kDamaged)))) {
+      text = refuse(N, M, made.problem);
     } else {
       // N is newer than F, so F must not be what a later start finds: moved away or without its marker, one is enough.
       std::string why;
@@ -487,7 +493,7 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
         }
         say(Utf8(FM) + " removed (a newer import takes its place)");
       }
-      return problem.empty() ? place(N, M) : place_damaged(N, M, problem);
+      return place_anyway(N, M, made);
     }
   } else if (n) {
     say(Utf8(N) + " left alone: " + (m ? "its marker " + Utf8(M) + " does not match it" : "it has no marker") +
@@ -503,10 +509,9 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
   }
 
   if (f) {
-    const std::string placed = f_is(LibraryState::kWhole)    ? place(F, FM)
-                               : f_is(LibraryState::kUnread) ? wait(f_check->problem)
-                               : c                           ? refuse(F, FM, f_check->problem)
-                                                             : place_damaged(F, FM, f_check->problem);
+    const std::string placed = f_is(LibraryState::kWhole) || !c ? place_anyway(F, FM, *f_check)
+                               : f_is(LibraryState::kUnread)    ? wait(f_check->problem)
+                                                                : refuse(F, FM, f_check->problem);
     return text.empty() ? placed : text;
   }
   if (LExists(F)) {

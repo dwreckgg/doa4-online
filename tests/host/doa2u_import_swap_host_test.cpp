@@ -726,15 +726,53 @@ void TestBusyFile() {
     CHECK(Snap(p.work).empty());
   }
   {
-    const Paths p(Row("busy_first"));  // nothing else installed: it waits too
+    // Nothing installed to protect: in place as it is, or a file that can never be read would keep it out for good. The
+    // game reads the files again at every start and leaves out only the costumes it cannot read.
+    const Paths p(Row("busy_first"));
     MakeLibrary(p.N);
     WriteAll(p.M, marker);
-    const auto before = Snap(p.ud);
-    CHECK(Has(StartWhileBusy(p, p.N / "a.tpr", &renames), "will be put in place at the next start"));
-    CHECK(renames == 0);
-    CHECK(Snap(p.ud) == before);
-    CHECK(start(p).empty());
+    CHECK(StartWhileBusy(p, p.N / "a.tpr", &renames) ==
+          "The new DOA2U costumes are in place, but a.tpr cannot be read right now, so some of them may be missing. If "
+          "they stay missing, import them again");
     CHECK(ReadAll(p.C / "a.tpr") == "abc");
+    CHECK(Snap(p.work).empty());
+    CHECK(start(p).empty());
+  }
+  {
+    const Aside p(Row("busy_newer_first"));  // nothing installed, N cannot be read, F is whole: F now, N when it can be
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    CHECK(Has(StartWhileBusy(p, p.N / "a.tpr", &renames), "will be put in place at the next start"));
+    CHECK(Which(p.C) == "first");
+    CHECK(Which(p.N) == "second" && fs::exists(p.M));
+    CHECK(start(p).empty());
+    CHECK(Which(p.C) == "second");
+    CHECK(Which(p.old / ("doa2u-" + kStamp)) == "first");
+  }
+  {
+    const Aside p(Row("busy_f_first"));  // nothing installed and only F
+    MakeFinished(p.F, p.FM, "first");
+    CHECK(Has(StartWhileBusy(p, p.F / "a.tpr", &renames), "are in place, but a.tpr cannot be read right now"));
+    CHECK(Which(p.C) == "first");
+    CHECK(Snap(p.work).empty());
+  }
+  {
+    const Aside p(Row("busy_both_first"));  // nothing installed, neither can be read: the newer one
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    Busy f(p.F / "a.tpr"), n(p.N / "a.tpr");
+    imp::SwapSeams seams = Fixed();
+    seams.rename = [&](const fs::path& from, const fs::path& to, std::string* why) {
+      f.Free();
+      n.Free();
+      return imp::RenameNoReplace(from, to, why);
+    };
+    CHECK(Has(imp::CompleteSwapAtStart(p.ud, nullptr, seams), "are in place, but a.tpr cannot be read right now"));
+    f.Free();
+    n.Free();
+    CHECK(Which(p.C) == "second");
+    CHECK(Which(p.old / ("doa2u.new-" + kStamp)) == "first");
+    CHECK(Snap(p.work).empty());
   }
   {
     const Aside p(Row("busy_newer"));  // N cannot be read: F is not put in place for it
@@ -760,17 +798,14 @@ void TestBusyFile() {
     CHECK(Which(p.C) == "first");
   }
   {
-    const Aside p(Row("busy_f_n_damaged"));  // N is damaged and F may be whole: the damaged one is not put in place
+    const Aside p(Row("busy_f_n_damaged"));  // nothing installed, N is damaged and F may be whole: F
     MakeFinished(p.F, p.FM, "first");
     MakeFinished(p.N, p.M, "second");
     WriteAll(p.N / "a.tpr", "sec");
-    const auto before = Snap(p.ud);
-    CHECK(Has(StartWhileBusy(p, p.F / "a.tpr", &renames), "will be put in place at the next start"));
-    CHECK(renames == 0);
-    CHECK(Snap(p.ud) == before);
-    CHECK(Has(start(p), "are damaged (a.tpr has 3 bytes, not 6)"));
+    CHECK(Has(StartWhileBusy(p, p.F / "a.tpr", &renames), "are damaged (a.tpr has 3 bytes, not 6)"));
     CHECK(Which(p.C) == "first");
     CHECK(Which(p.old / ("doa2u.new-" + kStamp)) == "sec");
+    CHECK(Snap(p.work).empty());
   }
   {
     const Aside p(Row("busy_aside"));  // SetFinishedAside: a damaged N does not push away an F that may be whole
