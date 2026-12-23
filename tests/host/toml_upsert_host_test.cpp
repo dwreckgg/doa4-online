@@ -733,6 +733,6 @@ int main() {
     std::printf("%d check(s) failed\n", g_failures);
     return 1;
   }
-  std::printf("toml_upsert: all checks passed (%d checks)\n", g_checks);
+  std::printf("%d checks run\ntoml_upsert: all checks passed\n", g_checks);
   return 0;
 }
