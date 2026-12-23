@@ -12,7 +12,8 @@ import (
 
 // The fight is over and a result is in; the other side's never came. Whoever
 // leaves the lobby then has not run away from a fight and pays nothing,
-// whether he won, lost, or his own report is the missing one.
+// whether he won, lost, or his own report is the missing one. Vanishing at the
+// KO is another matter (TestGoneWithoutAReport).
 func TestLeavingAfterTheResultIsFree(t *testing.T) {
 	for _, tc := range []struct {
 		what             string
@@ -48,6 +49,243 @@ func TestLeavingAfterTheResultIsFree(t *testing.T) {
 	d.clk.advance(30 * time.Second)
 	d.tbl.OnMemberLeft(d.sid, duelA)
 	wantPenalty(t, "left the fight", one(t, "30 s", d.tick(30*time.Second)), duelA, duelB)
+}
+
+// wantWinAndLoss checks a normal win and a normal loss, without the penalty.
+func wantWinAndLoss(t *testing.T, what string, s *Settlement, winner, loser uint64) {
+	t.Helper()
+	if s == nil || s.Status != wire.MatchStatusSettled {
+		t.Fatalf("%s: settlement %+v, want a rated match", what, s)
+	}
+	if ch := findChange(t, s, winner); !ch.Won || ch.GpDelta != 140 || ch.NewStreak != 5 {
+		t.Fatalf("%s: winner %+v, want +140 GP and streak 5", what, ch)
+	}
+	if ch := findChange(t, s, loser); ch.Won || ch.GpDelta != -100 || ch.NewStreak != 0 {
+		t.Fatalf("%s: loser %+v, want -100 GP and streak 0", what, ch)
+	}
+}
+
+// 2v1: 1 vanished at the KO, his teammate 3 is still in the room. 3 has 20 s
+// from the last result to report himself before the match settles without him.
+func TestPresentTeammateIsWaitedFor(t *testing.T) {
+	for how, goes := range map[string]func(*Table, [8]byte, uint64){"leaves": (*Table).OnMemberLeft, "lost": (*Table).OnMemberLost} {
+		t.Run(how, func(t *testing.T) {
+			ko := func() *duel {
+				d := &duel{t: t, clk: newClock(), sid: [8]byte{0xE3}}
+				d.tbl = New(d.clk.now)
+				for _, x := range []uint64{1, 2, 3} {
+					d.startAs(x, 1, ModeTag, 2, []uint64{1, 3}, []uint64{2})
+				}
+				d.clk.advance(40 * time.Second)
+				goes(d.tbl, d.sid, 1)
+				d.quiet("19 s", 19*time.Second)
+				d.report(2, 1, wire.MatchOutcomeTeamBWin)
+				d.quiet("1's time is over, 3 may still speak", 19_999*time.Millisecond)
+				return d
+			}
+			d := ko()
+			s := one(t, "20 s after the result", d.tick(time.Millisecond))
+			wantWinAndLoss(t, "3 kept silent", s, 2, 1)
+			wantWinAndLoss(t, "3 kept silent", s, 2, 3)
+
+			d = ko()
+			wantUntouched(t, "3 disagrees", d.report(3, 1, wire.MatchOutcomeTeamAWin), 1, 2, 3)
+
+			d = ko()
+			d.report(3, 1, wire.MatchOutcomeTeamBWin)
+			wantWinAndLoss(t, "3 agrees", one(t, "2 s later", d.tick(2*time.Second)), 2, 3)
+		})
+	}
+
+	// The result comes when 1 has been away for longer than his 20 s.
+	d := &duel{t: t, clk: newClock(), sid: [8]byte{0xE4}}
+	d.tbl = New(d.clk.now)
+	for _, x := range []uint64{1, 2, 3} {
+		d.startAs(x, 1, ModeTag, 2, []uint64{1, 3}, []uint64{2})
+	}
+	d.tbl.OnMemberLost(d.sid, 1)
+	d.quiet("25 s", 25*time.Second)
+	d.report(2, 1, wire.MatchOutcomeTeamBWin)
+	d.quiet("0.1 s", 100*time.Millisecond)
+	wantUntouched(t, "3 disagrees", d.report(3, 1, wire.MatchOutcomeTeamAWin), 1, 2, 3)
+}
+
+// He vanished around the KO, is gone for good and never reported a result, and
+// the other side reported a finished one: that counts, as a normal match
+// without the penalty.
+func TestGoneWithoutAReport(t *testing.T) {
+	for how, goes := range map[string]func(*Table, [8]byte, uint64){"leaves": (*Table).OnMemberLeft, "lost": (*Table).OnMemberLost} {
+		t.Run(how, func(t *testing.T) {
+			// He goes at the KO; the winner's report comes 3 s later.
+			d := newDuel(t)
+			d.clk.advance(40 * time.Second)
+			goes(d.tbl, d.sid, duelA)
+			d.quiet("3 s", 3*time.Second)
+			d.report(duelB, 1, wire.MatchOutcomeTeamBWin)
+			d.quiet("19.999 s", 16_999*time.Millisecond)
+			wantWinAndLoss(t, "gone at the KO", one(t, "20 s", d.tick(time.Millisecond)), duelB, duelA)
+			d.quiet("nothing left", time.Hour)
+
+			// The loser's word for the other one's win counts as well, up to
+			// 20 s after it.
+			d = newDuel(t)
+			d.clk.advance(40 * time.Second)
+			d.report(duelB, 1, wire.MatchOutcomeTeamAWin)
+			d.quiet("in the lobby", 20*time.Second)
+			goes(d.tbl, d.sid, duelA)
+			wantWinAndLoss(t, "the winner's report is missing", one(t, "20 s", d.tick(20*time.Second)), duelA, duelB)
+
+			// Going later is leaving the lobby: the match stays unrated.
+			unrated := func(d *duel) {
+				t.Helper()
+				got := d.tick(20 * time.Second)
+				if how == "lost" { // it waits for him or for a claim
+					if len(got) != 0 {
+						t.Fatalf("a lost connection long after the KO settled %+v", got)
+					}
+					got = d.tick(staleMatchTimeout)
+				}
+				wantUntouched(t, "left the lobby", one(t, "in the end", got), duelA, duelB)
+			}
+			d = newDuel(t)
+			d.clk.advance(40 * time.Second)
+			d.report(duelB, 1, wire.MatchOutcomeTeamBWin)
+			d.quiet("in the lobby", 20_001*time.Millisecond)
+			goes(d.tbl, d.sid, duelA)
+			unrated(d)
+
+			// Away at the KO and his report lost with it, but back in time.
+			for _, away := range []time.Duration{2 * time.Second, 7 * time.Second} {
+				d = newDuel(t)
+				d.clk.advance(40 * time.Second)
+				d.tbl.OnMemberLost(d.sid, duelA)
+				d.report(duelB, 1, wire.MatchOutcomeTeamBWin)
+				d.quiet("away", away)
+				d.tbl.OnMemberReturned(d.sid, duelA)
+				d.quiet("in the lobby", 5*time.Minute)
+				goes(d.tbl, d.sid, duelA)
+				unrated(d)
+			}
+
+			// The winner goes on to another match, or leaves, before the 20 s are over.
+			d = newDuel(t)
+			d.clk.advance(40 * time.Second)
+			goes(d.tbl, d.sid, duelA)
+			d.report(duelB, 1, wire.MatchOutcomeTeamBWin)
+			d.quiet("5 s", 5*time.Second)
+			d.startAs(duelB, 2, ModeSingle, 2, []uint64{duelB}, []uint64{3})
+			d.startAs(3, 1, ModeSingle, 2, []uint64{duelB}, []uint64{3})
+			d.quiet("the next match", 14*time.Second)
+			wantWinAndLoss(t, "the winner moved on", one(t, "20 s", d.tick(time.Second)), duelB, duelA)
+			d = newDuel(t)
+			d.clk.advance(40 * time.Second)
+			goes(d.tbl, d.sid, duelA)
+			d.report(duelB, 1, wire.MatchOutcomeTeamBWin)
+			d.quiet("5 s", 5*time.Second)
+			d.tbl.OnMemberLeft(d.sid, duelB)
+			d.quiet("24.999 s", 19_999*time.Millisecond)
+			wantWinAndLoss(t, "the winner left, too", one(t, "25 s", d.tick(time.Millisecond)), duelB, duelA)
+
+			// Back in time: his own report is waited for.
+			d = newDuel(t)
+			d.clk.advance(40 * time.Second)
+			goes(d.tbl, d.sid, duelA)
+			d.report(duelB, 1, wire.MatchOutcomeTeamBWin)
+			d.quiet("19 s", 19*time.Second)
+			d.tbl.OnMemberReturned(d.sid, duelA)
+			d.quiet("back", time.Minute)
+
+			// A draw changes nobody.
+			d = newDuel(t)
+			d.clk.advance(40 * time.Second)
+			goes(d.tbl, d.sid, duelA)
+			d.report(duelB, 1, wire.MatchOutcomeDraw)
+			s := one(t, "20 s", d.tick(20*time.Second))
+			if a, b := findChange(t, s, duelA), findChange(t, s, duelB); s.Status != wire.MatchStatusSettled || a.GpDelta != 0 || b.GpDelta != 0 {
+				t.Fatalf("a draw = %+v, want it settled without a change", s)
+			}
+		})
+	}
+
+	// The server gave up a connection silent since the KO a minute later: his
+	// 20 s to come back run from there.
+	silent := func() *duel {
+		d := newDuel(t)
+		d.clk.advance(40 * time.Second)
+		ko := d.clk.now()
+		d.report(duelB, 1, wire.MatchOutcomeTeamBWin)
+		d.quiet("a minute", time.Minute)
+		d.tbl.OnMemberSilent(d.sid, duelA, ko)
+		d.quiet("19.999 s", 19_999*time.Millisecond)
+		return d
+	}
+	wantWinAndLoss(t, "silent from the KO", one(t, "20 s", silent().tick(time.Millisecond)), duelB, duelA)
+	d := silent()
+	d.tbl.OnMemberReturned(d.sid, duelA)
+	d.quiet("back in time", time.Minute)
+
+	// He reported himself: the reports decide, and one alone settles nothing.
+	d = newDuel(t)
+	d.report(duelA, 1, wire.MatchOutcomeTeamAWin)
+	d.quiet("a second", time.Second)
+	d.tbl.OnMemberLeft(d.sid, duelA)
+	wantUntouched(t, "b never spoke", one(t, "20 s", d.tick(20*time.Second)), duelA, duelB)
+
+	// 2v1: 1 reported and is gone; 3 still has his 2 s to disagree.
+	d = &duel{t: t, clk: newClock(), sid: [8]byte{0xE2}}
+	d.tbl = New(d.clk.now)
+	for _, x := range []uint64{1, 2} {
+		d.startAs(x, 1, ModeTag, 2, []uint64{1, 3}, []uint64{2})
+	}
+	d.clk.advance(40 * time.Second)
+	d.report(1, 1, wire.MatchOutcomeTeamAWin)
+	d.tbl.OnMemberLost(d.sid, 1)
+	d.clk.advance(21 * time.Second)
+	d.report(2, 1, wire.MatchOutcomeTeamAWin)
+	d.quiet("waiting for 3", time.Second)
+	wantUntouched(t, "3 disagrees", d.report(3, 1, wire.MatchOutcomeTeamBWin), 1, 2, 3)
+
+	// 2v1: 1 vanished at the KO and 3 reported their win, but 2's report was
+	// lost and 2 left the lobby later. 3 is no opponent of 1's: his result says
+	// nothing about 1, and 2 went too late for it to count against him.
+	d = &duel{t: t, clk: newClock(), sid: [8]byte{0xE5}}
+	d.tbl = New(d.clk.now)
+	for _, x := range []uint64{1, 2} {
+		d.startAs(x, 1, ModeTag, 2, []uint64{1, 3}, []uint64{2})
+	}
+	d.clk.advance(40 * time.Second)
+	d.tbl.OnMemberLost(d.sid, 1)
+	d.report(3, 1, wire.MatchOutcomeTeamAWin)
+	d.quiet("in the lobby", 100*time.Second)
+	d.tbl.OnMemberLeft(d.sid, 2)
+	wantUntouched(t, "2 left the lobby", one(t, "20 s", d.tick(20*time.Second)), 1, 2, 3)
+
+	// 2v2, 1 is gone: everybody who spoke must agree, and both opponents speak.
+	tag := func(reports map[uint64]uint8) *duel {
+		d := &duel{t: t, clk: newClock(), sid: [8]byte{0xE1}}
+		d.tbl = New(d.clk.now)
+		for _, x := range []uint64{1, 2} {
+			d.startAs(x, 1, ModeTag, 2, []uint64{1, 3}, []uint64{2, 4})
+		}
+		d.clk.advance(40 * time.Second)
+		d.tbl.OnMemberLost(d.sid, 1)
+		for _, x := range []uint64{2, 4, 3} {
+			if o, ok := reports[x]; ok {
+				d.report(x, 1, o)
+			}
+		}
+		return d
+	}
+	d = tag(map[uint64]uint8{2: wire.MatchOutcomeTeamBWin, 4: wire.MatchOutcomeTeamBWin})
+	s := one(t, "both opponents", d.tick(20*time.Second))
+	wantWinAndLoss(t, "tag", s, 2, 1)
+	wantWinAndLoss(t, "tag", s, 4, 3)
+	d = tag(map[uint64]uint8{2: wire.MatchOutcomeTeamBWin})
+	d.quiet("4 has not spoken", time.Minute)
+	d.tbl.OnMemberLeft(d.sid, 4)
+	wantWinAndLoss(t, "4 is gone, too", one(t, "20 s later", d.tick(20*time.Second)), 2, 1)
+	d = tag(map[uint64]uint8{2: wire.MatchOutcomeTeamBWin, 3: wire.MatchOutcomeTeamAWin})
+	d.quiet("the teammate disagreed: ended as a conflict", time.Hour)
 }
 
 // He reported his result and went more than 20 s later: the fight had long

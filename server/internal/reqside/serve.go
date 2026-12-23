@@ -63,6 +63,7 @@ const (
 	DefaultReqBurst     = 100.0
 	DefaultIdle         = 60 * time.Second
 	DefaultPingAfter    = 20 * time.Second
+	pingLate            = 2 * time.Second  // a released client sends a frame at least every 20 s (in a room 10 s)
 	DefaultWriteStall   = 10 * time.Second // ledger R16: one frame write may take this long
 	DefaultJoinerGrace  = 5 * time.Second  // ledger R25: covers 1s+2s reconnects without blocking rage-quit eviction
 	DefaultExpireEvery  = time.Second      // how often the room table's Expire runs
@@ -839,14 +840,17 @@ func (s *Server) register(c *conn) bool {
 		p = &player{}
 		s.players[n] = p
 	}
-	replaced := p.cur != nil
+	old := p.cur
 	p.cur = c
 	p.gen++
 	s.mu.Unlock()
 	s.tmu.Lock()
 	s.tickets[n] = c.sess.UdpTicket
 	s.tmu.Unlock()
-	if replaced {
+	if old != nil {
+		if sid, ok := s.rooms.RoomOf(n); ok {
+			s.lostInRoom(sid, old)
+		}
 		s.dropPlayer(n)
 	}
 	s.backInRoom(n)
@@ -854,6 +858,18 @@ func (s *Server) register(c *conn) bool {
 		s.pushPresenceToFriends(n)
 	}
 	return true
+}
+
+// lostInRoom tells the match table that c, the connection of a player in room
+// sid, is over. One silent for longer than a healthy client ever is was dead
+// since its last frame.
+func (s *Server) lostInRoom(sid [8]byte, c *conn) {
+	last := time.Unix(0, c.lastRecv.Load())
+	if s.now().Sub(last) > s.lim.PingAfter+pingLate {
+		s.matches.OnMemberSilent(sid, c.sess.Player.Xuid, last)
+	} else {
+		s.matches.OnMemberLost(sid, c.sess.Player.Xuid)
+	}
 }
 
 // backInRoom tells the match table that a connected player n still has, or has
@@ -904,7 +920,7 @@ func (s *Server) ended(c *conn) {
 			s.hookLost(n)
 		}
 		if sid, ok := s.rooms.RoomOf(n); ok {
-			s.matches.OnMemberLost(sid, c.sess.Player.Xuid)
+			s.lostInRoom(sid, c)
 			// A newer session may have registered since s.mu was released: its
 			// backInRoom ran before this loss was recorded.
 			s.mu.Lock()

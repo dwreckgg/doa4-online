@@ -248,8 +248,9 @@ type activeMatch struct {
 // departure is a participant who is not in the room now. Coming back
 // (OnMemberReturned) deletes it.
 type departure struct {
-	at   time.Time // when he went; postDisconnectGrace runs from here
-	left bool      // he left the room himself; false: his connection or his seat was lost
+	at    time.Time // when he went; postDisconnectGrace runs from here
+	heard time.Time // when he was last heard: at, or earlier for a connection that had fallen silent
+	left  bool      // he left the room himself; false: his connection or his seat was lost
 }
 
 // pays reports whether x is gone and is charged for it, by what is known now.
@@ -322,6 +323,56 @@ func (m *activeMatch) judge(now time.Time) (payers map[uint64]bool, pending, fre
 		}
 	}
 	return payers, pending, free
+}
+
+// agreedWithout looks for a player who vanished around the KO: he is gone, never
+// reported, and went before his opponents' last finished result or within 20
+// seconds after it. Once nobody's grace runs, the match settles by that result.
+// One who went later only left the lobby. Every report held must say the same,
+// and every opponent who is still there must have reported. wait tells that
+// somebody who is still there has not: he has 20 seconds from the last result to
+// say something else.
+func (m *activeMatch) agreedWithout(now time.Time) (outcome uint8, ok, wait bool) {
+	for _, o := range m.reports {
+		if o > wire.MatchOutcomeDraw || (outcome != 0 && o != outcome) {
+			return 0, false, false
+		}
+		outcome = o
+	}
+	all := slices.Concat(m.teamA, m.teamB)
+	for x, d := range m.departed {
+		if _, reported := m.reports[x]; reported {
+			continue
+		}
+		opponents := m.opponents(x)
+		last := m.lastResult(opponents)
+		if last.IsZero() || d.heard.After(last.Add(postDisconnectGrace)) {
+			continue
+		}
+		if !slices.ContainsFunc(opponents, m.silentHere) {
+			wait = slices.ContainsFunc(all, m.silentHere) && now.Before(m.lastResult(all).Add(postDisconnectGrace))
+			return outcome, !wait, wait
+		}
+	}
+	return 0, false, false
+}
+
+// silentHere reports whether x is in the room and has not reported.
+func (m *activeMatch) silentHere(x uint64) bool {
+	_, reported := m.reports[x]
+	_, gone := m.departed[x]
+	return !reported && !gone
+}
+
+// lastResult is the time of the last finished result of a player in team, zero
+// for none.
+func (m *activeMatch) lastResult(team []uint64) (last time.Time) {
+	for _, x := range team {
+		if at := m.resultAt[x]; at.After(last) {
+			last = at
+		}
+	}
+	return last
 }
 
 // contradicted reports whether the reports held can never agree: both sides
@@ -841,16 +892,22 @@ func (t *Table) findMatchForReportLocked(sid [8]byte, matchSeq uint32, sender ui
 // ROOM_DELETE): a confirmed match with him gives him 20 seconds to come back,
 // and an opponent's forfeit_by_other settles it before that. Unconfirmed
 // matches with him are dropped.
-func (t *Table) OnMemberLeft(sid [8]byte, xuid uint64) { t.memberGone(sid, xuid, true) }
+func (t *Table) OnMemberLeft(sid [8]byte, xuid uint64) { t.memberGone(sid, xuid, true, t.now()) }
 
 // OnMemberLost records that xuid's connection to the server, or his seat in
 // room sid, was lost. He pays only when an opponent reports forfeit_by_other
 // (the released game does 6 to 20 s after the other side fell silent), and not
 // if he is back in the room (OnMemberReturned) within 20 seconds from the first
 // loss: the fight runs between the players and may go on without the server.
-func (t *Table) OnMemberLost(sid [8]byte, xuid uint64) { t.memberGone(sid, xuid, false) }
+func (t *Table) OnMemberLost(sid [8]byte, xuid uint64) { t.memberGone(sid, xuid, false, t.now()) }
 
-func (t *Table) memberGone(sid [8]byte, xuid uint64, left bool) {
+// OnMemberSilent is OnMemberLost for a connection given up because nothing came
+// from it after heard. The 20 seconds to come back run from now all the same.
+func (t *Table) OnMemberSilent(sid [8]byte, xuid uint64, heard time.Time) {
+	t.memberGone(sid, xuid, false, heard)
+}
+
+func (t *Table) memberGone(sid [8]byte, xuid uint64, left bool, heard time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -877,7 +934,7 @@ func (t *Table) memberGone(sid [8]byte, xuid uint64, left bool) {
 			if m.superseded { // the fight was over before he went
 				continue
 			}
-			d.at = now
+			d.at, d.heard = now, heard
 			if at, ok := m.resultAt[xuid]; ok && now.After(at.Add(postDisconnectGrace)) {
 				m.excused[xuid] = true
 			}
@@ -947,7 +1004,8 @@ func (t *Table) OnRoomRemoved(sid [8]byte, memberXuids []uint64) {
 }
 
 // Tick settles elapsed 20s post-disconnect grace windows (charging only players
-// whose own window is over), 2s 2v2 tag collection windows, and aborts matches
+// whose own window is over), 2s 2v2 tag collection windows, matches one player
+// is gone from without a report while the others agree, and aborts matches
 // that can no longer settle: contradicting reports, a newer match of the same
 // players, 30s after the room's removal, or the 10m stale timeout.
 func (t *Table) Tick(now time.Time) []Settlement {
@@ -978,12 +1036,21 @@ func (t *Table) Tick(now time.Time) []Settlement {
 		}
 
 		payers, pending, free := m.judge(now)
+		outcome, agreed, wait := m.agreedWithout(now)
+		pending = pending || wait
 		switch {
 		case len(payers) > 0:
 			out = append(out, t.settleForfeitLocked(m, payers))
 			t.removeMatchLocked(m)
 		case m.hasTagWin && !now.Before(m.tagAt):
 			out = append(out, t.settleNormalLocked(m, m.agreedOut))
+			t.removeMatchLocked(m)
+		case agreed && !pending:
+			// Nobody of the other side vouches for the time: it counts from his START.
+			for _, at := range m.resultAt {
+				m.tooFast = m.tooFast || at.Sub(m.confirmAt) < t.lim.MinDuration
+			}
+			out = append(out, t.settleNormalLocked(m, outcome))
 			t.removeMatchLocked(m)
 		case !pending && m.contradicted():
 			out = append(out, t.settleNoOpLocked(m, wire.MatchStatusConflict))

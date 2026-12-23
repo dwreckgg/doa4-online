@@ -367,6 +367,92 @@ func (f *fight) leave(c *sclient) {
 	}
 }
 
+// The joiner pulls the cable at the KO, or shuts the server out: the server
+// hears nothing more and closes his connection a minute later. He went when he
+// fell silent, not when the server noticed. Silent only later, he went from the
+// lobby.
+func TestMatchSilentFromTheKO(t *testing.T) {
+	for _, inTheLobby := range []bool{false, true} {
+		f := newFight(t, func(c *ServeConfig) { c.Tcp.Idle, c.Tcp.PingAfter = 60*time.Second, 20*time.Second })
+		pass := func(seconds int, cs ...*sclient) {
+			for i := 0; i < seconds; i += 10 {
+				f.pass(10)
+				for _, c := range cs {
+					c.send(wire.TypePing, nil)
+				}
+			}
+		}
+		pass(30, f.a, f.b)
+		f.result(f.a, 1, wire.MatchOutcomeTeamAWin)
+		if inTheLobby {
+			pass(30, f.a, f.b)
+		}
+		pass(60, f.a)
+		if n := <-f.se.ended; n != f.b.w.Number {
+			t.Fatalf("the session of %d ended, want the joiner's", n)
+		}
+		pass(30, f.a)
+		want := []int64{10_100, 9_900}
+		if inTheLobby {
+			want = []int64{10_000, 10_000}
+		}
+		for i, c := range []*sclient{f.a, f.b} {
+			if gp, _ := f.gp(c); gp != want[i] {
+				t.Errorf("silent in the lobby only %v: %s holds %d GP, want %d", inTheLobby, c.srvEnd.name, gp, want[i])
+			}
+		}
+	}
+}
+
+// The same when the server learns of it before its minute is over: the end of
+// the connection gets through, or he signs in again and stays out of the room.
+// A released client sends something every 20 s at the latest, so one that was
+// silent for longer went with his last frame, and one that was not went now.
+func TestMatchSilentFromTheKOThenHeard(t *testing.T) {
+	for _, tc := range []struct {
+		lastFrame, end int // s after the result
+		rated          bool
+	}{
+		{0, 23, true},
+		{0, 45, true},
+		{3, 24, false}, // 21 s: his next frame may be on the way
+		{30, 45, false},
+		{25, 55, false}, // silent for long, but from the lobby
+	} {
+		for how, ends := range map[string]func(f *fight){
+			"the connection ends": func(f *fight) { f.drop(f.b) },
+			"signs in again":      func(f *fight) { f.se.signIn("HAYATE", 0x21, signOpt{player: f.b.player}) },
+		} {
+			f := newFight(t, func(c *ServeConfig) { c.Tcp.Idle, c.Tcp.PingAfter = 60*time.Second, 20*time.Second })
+			pass := func(from, to int) {
+				for i := from + 1; i <= to; i++ {
+					f.pass(1)
+					if i%10 == 0 {
+						f.a.send(wire.TypePing, nil)
+					}
+					if i == tc.lastFrame || i < tc.lastFrame && i%10 == 0 {
+						f.b.send(wire.TypePing, nil)
+					}
+				}
+			}
+			pass(-30, 0)
+			f.result(f.a, 1, wire.MatchOutcomeTeamAWin)
+			pass(0, tc.end)
+			ends(f)
+			pass(tc.end, tc.end+30)
+			want := []int64{10_000, 10_000}
+			if tc.rated {
+				want = []int64{10_100, 9_900}
+			}
+			for i, c := range []*sclient{f.a, f.b} {
+				if gp, _ := f.gp(c); gp != want[i] {
+					t.Errorf("last frame at %d s, %s at %d s: %s holds %d GP, want %d", tc.lastFrame, how, tc.end, c.srvEnd.name, gp, want[i])
+				}
+			}
+		}
+	}
+}
+
 // The joiner's result is lost with a short drop at the end of the fight. Both
 // stay a while, then one of them leaves the lobby as everybody does.
 func TestMatchLeaveAfterALostResultIsFree(t *testing.T) {
@@ -451,10 +537,7 @@ func TestRematchAfterARestartOverTheWire(t *testing.T) {
 	f.pass(40)
 	f.drop(f.b)
 	f.result(f.a, 1, wire.MatchOutcomeTeamAWin)
-	for i := 0; i < 5; i++ {
-		f.pass(10)
-		f.a.send(wire.TypePing, nil)
-	}
+	f.pass(18)
 	b2 := f.se.signIn("HAYATE", 0x21, signOpt{player: f.b.player})
 	if rj := b2.join(sidA); rj.Status != 0 {
 		t.Fatalf("join: %+v", rj)
