@@ -90,24 +90,27 @@ int LooksOf(const std::string& line) {
   return (underwear[0] - '0') * int(1 + std::count(rows.begin(), rows.end(), ','));
 }
 
-// F out of the way of a newer library: to costumes_old/<id>.new-<stamp>[-n] (importer.py's name for a library it moves
-// away), then its marker FM removed. False with *why when F could not be moved; FM then stays, so F is not lost.
-bool ArchiveAside(const fs::path& F, const fs::path& FM, const fs::path& old, const std::string& id,
-                  const std::string& stamp, const RenameFn& rename,
+// A library that waits (N or F) out of the way: to costumes_old/<id>.new-<stamp>[-n] (importer.py's name for a library
+// it moves away), then its marker removed. False with *why when it could not be moved; the marker then stays, so the
+// library is not lost. `reason` is for the log.
+bool ArchiveAside(const fs::path& from, const fs::path& marker, const fs::path& old, const std::string& id,
+                  const std::string& stamp, const RenameFn& rename, const char* reason,
                   const std::function<void(const std::string&)>& say, std::string* why) {
-  if (LExists(F)) {
+  if (LExists(from)) {
     std::error_code mk;
     fs::create_directories(old, mk);
     const fs::path dest = FreeName(old, id + ".new-" + stamp);
-    const bool moved = rename(F, dest, why);
-    say(Utf8(F) + (moved ? " moved to " + Utf8(dest) + " (a newer import takes its place)"
-                         : " could not be moved to " + Utf8(dest) + " (" + *why + ")"));
+    const bool moved = rename(from, dest, why);
+    say(Utf8(from) + (moved ? " moved to " + Utf8(dest) + " (" + reason + ")"
+                            : " could not be moved to " + Utf8(dest) + " (" + *why + ")"));
     if (!moved) return false;
   }
   std::error_code rm;
-  fs::remove(FM, rm);
+  fs::remove(marker, rm);
   return true;
 }
+constexpr char kNewer[] = "a newer import takes its place";
+constexpr char kDamaged[] = "it is damaged";
 
 }  // namespace
 
@@ -166,7 +169,7 @@ std::string SetFinishedAside(const SwapGame& game, const fs::path& user_data,
       if (!problem.empty() && LibraryProblem(F).empty()) return Utf8(N) + " is damaged (" + problem + ")";
     }
     const std::string stamp = seams.stamp ? seams.stamp() : LocalStamp();
-    if (!ArchiveAside(F, FM, user_data / "costumes_old", id, stamp, rename, say, &why)) {
+    if (!ArchiveAside(F, FM, user_data / "costumes_old", id, stamp, rename, kNewer, say, &why)) {
       return Utf8(F) + " could not be moved away (" + why + ")";
     }
   }
@@ -353,7 +356,11 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
     }
     return problem;
   };
-  const auto refused = [&](const std::string& problem) {
+  // A damaged library while there is another one: kept in costumes_old, where no later start reads it again. When it
+  // cannot be moved, the next start tries again.
+  const auto refuse = [&](const fs::path& from, const fs::path& marker, const std::string& problem) {
+    std::string why;
+    ArchiveAside(from, marker, old, id, stamp(), rename, kDamaged, say, &why);
     return "The new " + title + " costumes are damaged (" + problem +
            ") and were not put in place; the previous ones stay in use. Import them again";
   };
@@ -420,11 +427,11 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
   if (n && m && MarkerMatches(M, N)) {
     const std::string problem = check(N);
     if (!problem.empty() && (c || f_whole())) {
-      text = refused(problem);
+      text = refuse(N, M, problem);
     } else {
       // N is newer than F, so F must not be what a later start finds: moved away or without its marker, one is enough.
       std::string why;
-      if (!ArchiveAside(F, FM, old, id, stamp(), rename, say, &why)) {
+      if (!ArchiveAside(F, FM, old, id, stamp(), rename, kNewer, say, &why)) {
         std::error_code rm;
         fs::remove(FM, rm);
         if (LExists(FM)) {
@@ -449,7 +456,9 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
   }
 
   if (f) {
-    const std::string placed = f_whole() ? place(F, FM) : c ? refused(*f_problem) : place_damaged(F, FM, *f_problem);
+    const std::string placed = f_whole() ? place(F, FM)
+                               : c       ? refuse(F, FM, *f_problem)
+                                         : place_damaged(F, FM, *f_problem);
     return text.empty() ? placed : text;
   }
   if (LExists(F)) {

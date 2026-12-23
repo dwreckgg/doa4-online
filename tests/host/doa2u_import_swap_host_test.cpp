@@ -285,23 +285,52 @@ void TestDamagedLibrary() {
     WriteAll(p.M, doa4::gamefiles::Sha1Hex(GoodManifest().data(), GoodManifest().size()) + "\n");
     WriteAll(p.N / "a.tpr", std::string(3, '\0'));
     MakeC(p);
-    const auto before = Snap(p.ud);
+    const auto library = Snap(p.N), in_use = Snap(p.C);
     Log log;
     const std::string why = imp::CompleteSwapAtStart(p.ud, log.Fn(), Fixed());
     CHECK(why ==
           "The new DOA2U costumes are damaged (a.tpr does not hold what the import wrote) and were not put in place; the "
           "previous ones stay in use. Import them again");
-    CHECK(Snap(p.ud) == before);  // the good library is where it was, nothing else moved or made
-    CHECK(log.Any("doa2u.new"));
-    CHECK(imp::CompleteSwapAtStart(p.ud, nullptr, Fixed()) == why);  // the next start says it again
-    // a file that only could not be read right that once: the next start puts the library in place
-    WriteAll(p.N / "a.tpr", "abc");
+    CHECK(Snap(p.C) == in_use);  // the good library is where it was
+    // the damaged one is kept in costumes_old, so the next start neither reads it again nor says it again
+    CHECK(Snap(p.old / ("doa2u.new-" + kStamp)) == library);
+    CHECK(!fs::exists(p.N) && !fs::exists(p.M));
+    CHECK(log.Any("doa2u.new-" + kStamp));
+    const auto after = Snap(p.ud);
     Log again;
     CHECK(imp::CompleteSwapAtStart(p.ud, again.Fn(), Fixed()).empty());
+    CHECK(Snap(p.ud) == after);
+    CHECK(!again.Any("damaged"));
+  }
+  {
+    const Paths p(Row("damaged_held"));  // it cannot be moved: it waits with its marker, and the next start tries again
+    MakeLibrary(p.N);
+    WriteAll(p.M, doa4::gamefiles::Sha1Hex(GoodManifest().data(), GoodManifest().size()) + "\n");
+    WriteAll(p.N / "a.tpr", "ab");
+    MakeC(p);
+    const auto before = Snap(p.work);
+    imp::SwapSeams seams = Fixed();
+    seams.rename = [](const fs::path&, const fs::path&, std::string* why) {
+      *why = "held";
+      return false;
+    };
+    CHECK(Has(imp::CompleteSwapAtStart(p.ud, nullptr, seams), "are damaged (a.tpr has 2 bytes, not 3)"));
+    CHECK(Snap(p.work) == before);
+    CHECK(Has(imp::CompleteSwapAtStart(p.ud, nullptr, Fixed()), "are damaged (a.tpr has 2 bytes, not 3)"));
+    CHECK(!fs::exists(p.N) && !fs::exists(p.M));
+    CHECK(ReadAll(p.C / "old.txt") == "the old library");
+  }
+  {
+    const Paths p(Row("whole"));  // and a whole one takes the old one's place
+    MakeLibrary(p.N);
+    WriteAll(p.M, doa4::gamefiles::Sha1Hex(GoodManifest().data(), GoodManifest().size()) + "\n");
+    MakeC(p);
+    Log log;
+    CHECK(imp::CompleteSwapAtStart(p.ud, log.Fn(), Fixed()).empty());
     CHECK(ReadAll(p.C / "a.tpr") == "abc");
     CHECK(ReadAll(p.old / ("doa2u-" + kStamp) / "old.txt") == "the old library");
     CHECK(!fs::exists(p.N) && !fs::exists(p.M));
-    CHECK(again.Any("2 files"));
+    CHECK(log.Any("2 files"));
   }
   {
     // No library before it: in place, damaged as it is (the game leaves out only the costumes whose files are bad).
@@ -490,18 +519,22 @@ void TestFinishedAtStart() {
     CHECK(Has(why, "are damaged (a.tpr does not hold what the import wrote)"));
     CHECK(Has(why, "the previous ones stay in use"));
     CHECK(Which(p.C) == "first");
-    CHECK(fs::exists(p.N) && fs::exists(p.M));
+    CHECK(Which(p.old / ("doa2u.new-" + kStamp)) == std::string(6, '\0'));  // kept there, out of the next start's way
+    CHECK(Snap(p.work).empty());
+    CHECK(start(p).empty());
   }
   {
     const Aside p(Row("f_damaged"));
     MakeFinished(p.F, p.FM, "first");
     WriteAll(p.F / "a.tpr", "fir");
     MakeC(p);
-    const auto before = Snap(p.ud);
     CHECK(start(p) ==
           "The new DOA2U costumes are damaged (a.tpr has 3 bytes, not 5) and were not put in place; the previous ones "
           "stay in use. Import them again");
-    CHECK(Snap(p.ud) == before);
+    CHECK(ReadAll(p.C / "old.txt") == "the old library");
+    CHECK(Which(p.old / ("doa2u.new-" + kStamp)) == "fir");
+    CHECK(Snap(p.work).empty());
+    CHECK(start(p).empty());
   }
   {
     const Aside p(Row("f_damaged_first"));  // damaged, and there is nothing else

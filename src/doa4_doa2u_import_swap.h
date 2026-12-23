@@ -18,14 +18,14 @@
 // | State                                   | Action                                                                  |
 // | N with M matching, its files whole      | costumes/ and costumes_old/ made when absent; C, if any, to the archive; |
 // |                                         | N renamed to C; M removed                                               |
-// | N with M matching, a file damaged       | nothing moved; a text for the player at every start until the next      |
-// |                                         | import, whose leftover rule moves N to costumes_old                     |
+// | N with M matching, a file damaged       | N to costumes_old/doa2u.new-<stamp>[-n], then M removed; a text for the |
+// |                                         | player, this once (again at the next start when N cannot be moved)      |
 // |  and there is no C and no whole F       | put in place all the same, with a text: the game leaves out only the    |
 // |                                         | outfits whose files are bad (library::Load). An F as well               |
 // |  and there is an F                      | first F to costumes_old/doa2u.new-<stamp>[-n], then FM removed: N is    |
 // |                                         | newer (an F that cannot be moved only loses FM)                         |
 // | no N to put in place (none, unfinished  | F, when FM matches it and its files are whole, is put in place as N     |
-// |  or damaged), F                         | would be                                                                |
+// |  or damaged), F                         | would be; a damaged F is handled as a damaged N                         |
 // | M without N; FM without F               | the marker removed                                                      |
 // | N without a matching M                  | left alone (logged): the next import's leftover rule handles it         |
 // | anything else                           | nothing                                                                 |

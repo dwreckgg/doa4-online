@@ -141,16 +141,15 @@ void TestDamagedLibrary() {
   WriteAll(p.N / "a.tpr", std::string(3, '\0'));
   WriteAll(p.M, doa4::gamefiles::Sha1Hex(manifest.data(), manifest.size()) + "\n");
   MakeC(p);
-  const auto before = Snap(p.ud);
+  const auto library = Snap(p.N), in_use = Snap(p.C);
   Log log;
   CHECK(imp::CompleteSwapAtStart(p.ud, log.Fn(), Fixed()) ==
         "The new DOA3 costumes are damaged (a.tpr does not hold what the import wrote) and were not put in place; the "
         "previous ones stay in use. Import them again");
-  CHECK(Snap(p.ud) == before);
-  WriteAll(p.N / "a.tpr", "abc");
-  CHECK(imp::CompleteSwapAtStart(p.ud, log.Fn(), Fixed()).empty());
-  CHECK(ReadAll(p.C / "a.tpr") == "abc");
-  CHECK(ReadAll(p.old / ("doa3-" + kStamp) / "old.txt") == "the old DOA3 library");
+  CHECK(Snap(p.C) == in_use);
+  CHECK(Snap(p.old / ("doa3.new-" + kStamp)) == library);
+  CHECK(!fs::exists(p.N) && !fs::exists(p.M));
+  CHECK(imp::CompleteSwapAtStart(p.ud, log.Fn(), Fixed()).empty());  // said once
 }
 
 // 0.4.46 review B5 (the rest of its rows are in the DOA2U suite): DOA3's names, and DOA2U's folders are not touched.
