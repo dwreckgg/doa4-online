@@ -88,6 +88,8 @@ static dl::LeadPlan Plan(bool online, bool room_host, std::optional<int> manual,
 // ---- LastMatchStore: first, so the production initial value is read (no note has run) ----
 static void LastMatchStore() {
   CHECK(!dl::LastMatchDelay().has_value());
+  dl::NoteMatchDelay(0);
+  CHECK(dl::LastMatchDelay() == std::optional<uint32_t>(0));
   dl::NoteMatchDelay(5);
   CHECK(dl::LastMatchDelay() == std::optional<uint32_t>(5));
   dl::NoteMatchDelay(2);
@@ -545,13 +547,13 @@ static void Constants() {
 }
 
 static void Alert() {
-  CHECK(!dl::DelayInRange(0));
+  CHECK(dl::DelayInRange(0));
   CHECK(!dl::DelayInRange(11));
   CHECK(!dl::DelayInRange(dl::Mark(2)));
   CHECK(dl::DelayInRange(1));
   CHECK(dl::DelayInRange(4));
   CHECK(dl::DelayInRange(10));
-  CHECK(dl::AlertLine(dl::Mark(2)) == "[doa4][F1] ALERT: match delay 1177616386 is outside 1-10");
+  CHECK(dl::AlertLine(dl::Mark(2)) == "[doa4][F1] ALERT: match delay 1177616386 is outside 0-10");
 }
 
 static void RestoreAfterKeepsNewerValue() {
@@ -564,6 +566,7 @@ static void Texts() {
   CHECK(std::string_view(dl::kNoteWatch) ==
         "In Retail DOA Online rooms of 3 or more players, a match the host watches is set to Auto unless both fighters "
         "in a 1v1 singles match, or all fighters in a tag match of 2+ players, have set a lower Manual delay.");
+  CHECK(dl::LastMatchText(0) == "Last match: delay 0 frames");
   CHECK(dl::LastMatchText(4) == "Last match: delay 4 frames");
   CHECK(dl::LastMatchText(1) == "Last match: delay 1 frame");
   CHECK(dl::LastMatchText(10) == "Last match: delay 10 frames");
@@ -644,7 +647,7 @@ static void Lines() {
   CHECK(dl::StartLine(false, 4) == "[doa4][F1] start: role=joiner delay=4");
   // R-P2: delay= always decimal, a marker value included (review round 1)
   CHECK(dl::StartLine(true, dl::Mark(2)) == "[doa4][F1] start: role=lead delay=1177616386");
-  CHECK(dl::AlertLine(dl::Mark(2)) == "[doa4][F1] ALERT: match delay 1177616386 is outside 1-10");
+  CHECK(dl::AlertLine(dl::Mark(2)) == "[doa4][F1] ALERT: match delay 1177616386 is outside 0-10");
 }
 
 static void ReadyResendClamp() {
@@ -658,13 +661,27 @@ static void ReadyResendClamp() {
 }
 
 static void RollbackAutoDelayPick() {
-  // Fight scene + all fighters rollback-capable -> uses rollback auto delay.
+  // Fight scene + all fighters rollback-capable -> uses rollback auto delay (including 0 on low-ping links).
   CHECK(dl::PickAutoDelay(true, true, 4, 2) == 2);
+  CHECK(dl::PickAutoDelay(true, true, 2, 0) == 0);
   // Select screen (not fight scene) -> stays on lockstep RoomAutoDelay even if all support rollback.
   CHECK(dl::PickAutoDelay(false, true, 4, 2) == 4);
+  CHECK(dl::PickAutoDelay(false, true, 2, 0) == 2);
   // Mixed room (at least one fighter lacks rollback) -> stays on lockstep RoomAutoDelay even in fight scene.
   CHECK(dl::PickAutoDelay(true, false, 4, 2) == 4);
+  CHECK(dl::PickAutoDelay(true, false, 2, 0) == 2);
   CHECK(dl::PickAutoDelay(false, false, 4, 2) == 4);
+  // Auto 0 flows through PlanLead cleanly (Auto wins; host Manual still overrides).
+  {
+    std::array<uint32_t, 1> w = {2};
+    dl::LeadPlan p = Plan(true, true, std::nullopt, 2, w, 0);
+    CHECK(p.frames == std::optional<int>(0) && p.source == Source::kAuto);
+  }
+  {
+    std::array<uint32_t, 1> w = {2};
+    dl::LeadPlan p = Plan(true, true, 1, 2, w, 0);
+    CHECK(p.frames == std::optional<int>(1) && p.source == Source::kHostSelf);
+  }
 }
 
 int main() {

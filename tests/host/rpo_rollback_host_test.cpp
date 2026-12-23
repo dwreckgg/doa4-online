@@ -1104,6 +1104,52 @@ void TestLoadRefuserPicksAttempts() {
   }
 }
 
+void TestZeroDelayRollbackAndPacing() {
+  RollbackEngine eng;
+  const uint64_t xuids[4] = {0x1001, 0x2002, 0, 0};
+  eng.SyncMatch(0xEE01, 3, 2, xuids, 0, 0, 7);
+  CHECK(eng.Active());
+  CHECK(eng.Delay() == 0u);
+  CHECK(eng.ConfirmedTick() == 0u);
+
+  const InputBytes p0_a = MakeInput(0x00001000, 1);
+  const InputBytes p1_a = MakeInput(0x00002000, 2);
+  const InputBytes p1_b = MakeInput(0x00004000, 3);
+
+  // Tick 1: local recorded for same tick (send_tick = next_tick + 0 = 1), remote arrives -> kAdvanceReal.
+  eng.RecordLocalInput(1u, p0_a);
+  eng.OnRemoteInput(0xEE01, 0x2002, 1u, p1_a);
+  std::array<InputBytes, kMaxParticipants> out{};
+  bool pred = false;
+  CHECK(eng.PrepareTickInputs(1u, true, out, &pred) == StepDecision::kAdvanceReal);
+  CHECK(!pred);
+  CHECK(out[0] == p0_a);
+  CHECK(out[1] == p1_a);
+  CHECK(eng.ConfirmedTick() == 1u);
+
+  // Tick 2: local input recorded immediately for tick 2; remote still in flight -> predicted p1_a, local is real p0_a.
+  eng.RecordLocalInput(2u, p0_a);
+  CHECK(eng.PrepareTickInputs(2u, true, out, &pred) == StepDecision::kAdvancePredicted);
+  CHECK(pred);
+  CHECK(out[0] == p0_a);
+  CHECK(out[1] == p1_a);
+
+  // Remote tick 2 arrives with p1_b != p1_a -> 1-frame rollback cleanly planned.
+  eng.OnRemoteInput(0xEE01, 0x2002, 2u, p1_b);
+  const auto plan = eng.CheckRollback(2u);
+  CHECK(plan.has_value());
+  if (plan) {
+    CHECK(plan->load_cut_tick == 1u);
+    CHECK(plan->first_resim_tick == 2u);
+    CHECK(plan->depth == 1u);
+  }
+
+  // Time-sync pacer at delay == 0: remote sends tick+1, so at local_tick=100, RTT=20 ms (~0.60f one-way),
+  // synced remote max frame is ~100 -> raw_ahead = 100 - (100 - 0) - 0.6 = -0.6 (inside deadband -> 16667 us).
+  float ema = 0.0f;
+  CHECK(ComputeFramePaceUs(100u, 100u, 0u, 20u, &ema) == 16667);
+}
+
 }  // namespace
 
 int main() {
@@ -1132,6 +1178,7 @@ int main() {
   TestLostCutGivesUpAtOnce();
   TestRefusedLoadHoldEndsWithTheMatch();
   TestLoadRefuserPicksAttempts();
+  TestZeroDelayRollbackAndPacing();
   if (g_failures == 0) {
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);
     return 0;

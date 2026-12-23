@@ -829,7 +829,7 @@ bool OnType9Receive(uint8_t* base, uint32_t pkt_addr, uint32_t from_addr) {
 void OnLocalInputStored(uint8_t* base) {
   if (!Active()) return;
   const mt::NetmatchView v = mt::ReadNetmatch(base + kNetmatch);
-  if (v.state != 3u || v.delay < 1u) return;
+  if (v.state != 3u) return;
   const uint32_t send_tick = v.tick + v.delay;
   RuntimeState& s = St();
   std::lock_guard<std::mutex> lk(s.mu);
@@ -854,7 +854,7 @@ bool OnMatchStepPre(::PPCContext& ctx, uint8_t* base, bool fight, uint32_t pad_b
   const uint32_t copy_count = Load32(base, kNetmatch + 14604u);
   const uint32_t mode_word = Load32(base, 0x830C1B70u);
   const bool can_step_advance = (mode_word & 0x80000001u) == 0u && copy_count == 1u && consumed >= 1u;
-  if (v.state != 3u || !can_step_advance || v.delay < 1u) return false;
+  if (v.state != 3u || !can_step_advance) return false;
 
   RuntimeState& s = St();
 

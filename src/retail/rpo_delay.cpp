@@ -10,7 +10,8 @@ namespace doa4::rpo::delay {
 
 namespace {
 
-std::atomic<uint32_t> g_last_delay{0};  // 0 = none; written on a guest thread, read on the UI thread
+constexpr uint32_t kNoLastDelay = ~uint32_t(0);
+std::atomic<uint32_t> g_last_delay{kNoLastDelay};  // kNoLastDelay = none; written on a guest thread, read on the UI thread
 
 // An F1 marker prints "mark N", a legal fighter marker "fighter N (wish W)", any other value in decimal (wish=, own=,
 // words=, sent=).
@@ -196,10 +197,10 @@ std::string StartLine(bool lead, uint32_t delay) {
 }
 
 std::string AlertLine(uint32_t delay) {
-  return "[doa4][F1] ALERT: match delay " + std::to_string(delay) + " is outside 1-10";
+  return "[doa4][F1] ALERT: match delay " + std::to_string(delay) + " is outside 0-10";
 }
 
-bool DelayInRange(uint32_t delay) { return delay >= 1 && delay <= 10; }
+bool DelayInRange(uint32_t delay) { return delay <= 10; }
 
 int PickAutoDelay(bool fight_scene, bool all_rollback, int room_auto_delay, int rb_auto_delay) {
   return (fight_scene && all_rollback) ? rb_auto_delay : room_auto_delay;
@@ -209,7 +210,7 @@ void NoteMatchDelay(uint32_t frames) { g_last_delay.store(frames, std::memory_or
 
 std::optional<uint32_t> LastMatchDelay() {
   const uint32_t v = g_last_delay.load(std::memory_order_relaxed);
-  if (v == 0) return std::nullopt;
+  if (v == kNoLastDelay) return std::nullopt;
   return v;
 }
 

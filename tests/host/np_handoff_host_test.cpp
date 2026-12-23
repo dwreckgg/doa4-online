@@ -1147,6 +1147,7 @@ static void TestFieldLimits() {
     const Bytes b = ho::Pack(h);
     Raw r;
     r.delay = uint8_t(d);
+    r.rollback_window = 0;  // match Full() (lockstep): delay 0 is refused without rollback
     g_ctx = "delay " + std::to_string(d);
     if (d >= 1 && d <= 8) {
       CHECK(!b.empty() && ho::Unpack(S(b), &out).empty() && out.delay == d);
@@ -1157,6 +1158,18 @@ static void TestFieldLimits() {
     }
   }
   g_ctx.clear();
+  {  // delay 0 accepted when rollback_window > 0, still refused when rollback_window == 0 (lockstep)
+    ho::Handoff h = Full();
+    h.delay = 0;
+    h.rollback_window = 7;
+    ho::Handoff out;
+    const Bytes b = ho::Pack(h);
+    CHECK(!b.empty() && ho::Unpack(S(b), &out).empty() && out.delay == 0 && out.rollback_window == 7);
+    Raw r;
+    r.delay = 0;
+    r.rollback_window = 7;
+    CHECK(ho::Unpack(S(Encode(r)), &out).empty() && out.delay == 0 && out.rollback_window == 7);
+  }
   {
     ho::Handoff h = Full();
     h.session_token = 1;

@@ -476,9 +476,9 @@ static_assert(delay::kGameWishMax == kReadyWishMax);
 bool LegalStart(std::span<const uint8_t> d) {
   if (d.size() < 45) return false;
   if (ReadBE(d, 37, 4) != 0x3F800000u) return false;  // the copy count, 1.0f
-  const float frames = std::bit_cast<float>(static_cast<uint32_t>(ReadBE(d, 41, 4)));
+  const uint32_t bits = static_cast<uint32_t>(ReadBE(d, 41, 4));
   for (int n = kStartDelayMin; n <= kStartDelayMax; ++n) {
-    if (frames == static_cast<float>(n)) return true;
+    if (bits == std::bit_cast<uint32_t>(static_cast<float>(n))) return true;
   }
   return false;
 }
