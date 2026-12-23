@@ -1718,6 +1718,57 @@ static void TestOldFilesStayWhenTheSwapIsNotAsked() {
   up::ResetForTest();
 }
 
+// A .old file is put back only when it is the file that was there before the update: one that something else has changed
+// since then (it is the only copy left once the new file is in place) must not become a game file.
+static void TestBrokenOldFileIsNotPutBack() {
+  for (const char* broken : {"SDL3.dll.old", "rexapp.dll.old"}) {
+    const fs::path d = NewDir("broken_old");
+    MakeCut(d);
+    CutAt(d, "rename rexapp.dll");
+    std::error_code ec;
+    fs::remove_all(d / up::kStagingName, ec);  // so that the new version cannot be completed either
+    Write(d / broken, std::string(16, '\0'));
+    const auto before = Snapshot(d);
+    const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+    CHECK(!r.complete && !r.relaunch && !r.later && !r.notes.empty());
+    CHECK(Snapshot(d) == before);
+  }
+}
+
+#if defined(_WIN32)
+// The swap fails half way, and what it did cannot be undone either: the note and the download stay, and the next start,
+// when nobody holds the files any more, ends with one version.
+static void TestNoteStaysWhenTheUndoFails() {
+  static fs::path d;
+  static std::vector<std::unique_ptr<Held>> held;
+  up::ResetForTest();
+  FakeHttp h;
+  Serve(h);
+  d = GameDir("undo_fails");
+  doa4::durable::SetTraceForTest([](const char* s, const fs::path& p) {
+    if (std::string(s) != "rename" || p != d / kTestFiles[1] || !held.empty()) return;
+    for (const int i : {1, 2}) held.push_back(std::make_unique<Held>(d / kTestFiles[i], FILE_SHARE_READ));
+  });
+  const up::Result r = up::CheckAndUpdate(up::Request{}, MakeEnv(h, d, "netplay-v1.0.5"));
+  doa4::durable::SetTraceForTest(nullptr);
+  CHECK(held.size() == 2);
+  held.clear();
+  CHECK(!r.ok && r.message.find("failed too") != std::string::npos && !up::RestartPending());
+  CHECK(Holds(d / kTestFiles[1], "abc") && Holds(d / kTestFiles[2], kOld[2]));
+  CHECK(Exists(d / "update_swap.txt") && Exists(d / up::kStagingName));
+  up::ResetForTest();
+  CHECK(up::CleanUpAtStart(d, true, up::Platform::kWindows).complete);
+  int now = 0, was = 0;
+  for (int i = 0; i < 3; ++i) {
+    now += Holds(d / kTestFiles[i], "abc");
+    was += Holds(d / kTestFiles[i], kOld[i]);
+  }
+  CHECK(now == 3 || was == 3);
+  CHECK(!Exists(d / "update_swap.txt") && !Exists(d / up::kStagingName));
+  up::ResetForTest();
+}
+#endif
+
 // The app side, read from the source: the repair comes before anything else at start, and the title deletes the .old files.
 static void TestAppRepairsFirst() {
   const std::string app = OrNothing(fs::path(__FILE__).parent_path().parent_path().parent_path() / "src" / "dead_or_alive_4_app.h");
@@ -1787,6 +1838,10 @@ int main(int argc, char** argv) {
 #endif
   TestCheckAgainStopsWhenNotRepaired();
   TestOldFilesStayWhenTheSwapIsNotAsked();
+  TestBrokenOldFileIsNotPutBack();
+#if defined(_WIN32)
+  TestNoteStaysWhenTheUndoFails();
+#endif
   TestAppRepairsFirst();
   fs::remove_all(g_root, ec);
   CHECK(!ec && !Exists(g_root));
