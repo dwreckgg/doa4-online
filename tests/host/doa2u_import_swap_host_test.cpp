@@ -519,6 +519,12 @@ void TestCountInstalled() {
   CHECK(installed() == 1);
   fs::remove(p.FM);
   CHECK(installed() == 2);
+  // 0.4.46 review: a damaged library in use is no reason to keep it
+  WriteAll(p.C / "manifest.txt", "doa4-costumes 2\nfile a.tpr 3 " + kAbcHex + "\noutfit 1 a 1 none\nbody a.tpr a.tpr\n");
+  WriteAll(p.C / "a.tpr", "abc");
+  CHECK(installed() == 1);
+  WriteAll(p.C / "a.tpr", std::string(3, '\0'));
+  CHECK(installed() == -1);
 }
 
 // ---- the swap table ----------------------------------------------------------------------------------------------

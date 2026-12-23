@@ -180,13 +180,20 @@ std::string SetFinishedAside(const SwapGame& game, const fs::path& user_data,
   return std::string();
 }
 
-std::optional<LibrarySize> CountInstalled(const SwapGame& game, const fs::path& user_data) {
+std::optional<LibrarySize> CountInstalled(const SwapGame& game, const fs::path& user_data,
+                                          std::function<void(const std::string&)> log) {
   const std::string id = game.id;
   const fs::path F = user_data / "costumes_work" / (id + ".finished");
   if (MarkerMatches(user_data / "costumes_work" / (id + ".finished.ready"), F) && LibraryProblem(F).empty()) {
     return CountCostumes(F);
   }
-  return CountCostumes(user_data / "costumes" / id);
+  const fs::path C = user_data / "costumes" / id;
+  const std::optional<LibrarySize> size = CountCostumes(C);
+  if (!size) return std::nullopt;
+  const std::string problem = LibraryProblem(C);
+  if (problem.empty()) return size;
+  if (log) log(Utf8(C) + " is damaged: " + problem);
+  return std::nullopt;
 }
 
 std::string LibraryProblem(const fs::path& folder, int* checked) {

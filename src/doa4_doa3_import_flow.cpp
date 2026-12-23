@@ -338,7 +338,8 @@ struct FlowBridge {
     using doa2u_import::LibrarySize;
     const std::optional<LibrarySize> made =
         doa2u_import::CountCostumes(run->user_data / "costumes_work" / "doa3.new");
-    const std::optional<LibrarySize> have = doa2u_import::CountInstalled(kSwapGame, run->user_data);
+    const std::optional<LibrarySize> have = doa2u_import::CountInstalled(
+        kSwapGame, run->user_data, [&run](const std::string& line) { PostLog(run, line); });
     if (!made || !have || !made->Less(*have)) return;
     PostLog(run, "the new library has " + std::to_string(made->costumes) + " costumes and " +
                      std::to_string(made->looks) + " looks, the installed one " + std::to_string(have->costumes) +

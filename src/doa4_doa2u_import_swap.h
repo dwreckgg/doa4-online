@@ -85,8 +85,10 @@ struct LibrarySize {
 };
 
 // CountCostumes of the library the game has at its next start when no newer import is finished by then: F when FM
-// matches it and its files are whole (LibraryProblem, so this can take a second or two), else C.
-std::optional<LibrarySize> CountInstalled(const SwapGame& game, const std::filesystem::path& user_data);
+// matches it and its files are whole, else C. nullopt when C has a damaged file (logged): it is no reason to refuse an
+// import that would repair it. Reads the library (LibraryProblem), so this can take a second or two.
+std::optional<LibrarySize> CountInstalled(const SwapGame& game, const std::filesystem::path& user_data,
+                                          std::function<void(const std::string&)> log = nullptr);
 
 // A library folder against its own manifest.txt: every file a `file <name> <size> <sha1>` line names is there at that
 // size (all sizes first), then has that SHA-1. "" when they do, else the first file that does not and why. Lines it does

@@ -2172,7 +2172,10 @@ struct FailedRun {
     N = e.ud / "costumes_work" / "doa2u.new";
     M = e.ud / "costumes_work" / "doa2u.ready";
     C = e.ud / "costumes" / "doa2u";
-    if (have >= 0) WriteFile(C / "manifest.txt", ManifestOf(have, have_rows));
+    if (have >= 0) {
+      WriteFile(C / "manifest.txt", ManifestOf(have, have_rows));
+      WriteFile(C / "outfit.tpr", "abc");
+    }
     const fs::path report_path = e.ud / "costumes_work" / "doa2u-import-1.json";
     f.chunks = {"@phase writing\n", "@phase ready\n@result ready " + doa4::Utf8Generic(report_path) + "\n"};
     f.writes = [this, made, report, report_path] {
@@ -2247,6 +2250,16 @@ static void TestFailedCostumes() {
                 (Lines{"2 costumes could not be converted, so this import has fewer costumes or hairstyles than the ones "
                        "you have. The ones you have stay in use.",
                        "Importing again may fix it.", "Log: " + doa4::Utf8(LogOf(x.e))}));
+  }
+  g_row = "failed_installed_damaged";  // the installed library has a damaged file: the new one repairs it, though smaller
+  {
+    FailedRun x("failed_damaged", 4, 5, ReportText(true, false));
+    WriteFile(x.C / "outfit.tpr", std::string(3, '\0'));
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(fs::exists(x.M));
+    CHECK(AnyHas(x.flow->ResultLines(), "2 costumes could not be converted."));
+    CHECK(AnyHas(x.f.logs, "outfit.tpr does not hold what the import wrote"));
   }
   g_row = "failed_nothing_installed";
   {

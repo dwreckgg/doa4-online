@@ -373,7 +373,8 @@ struct FlowBridge {
   // 0.4.46 review B1: a ready run can have failed costumes (importer.py refuses only when no outfit survives). Reads the
   // report into r.failures; when some failed and the new library has fewer costumes or fewer looks than the installed
   // one (a model that fails often costs its outfits hairstyles, not the outfits), r becomes kKeptInstalled. Without a
-  // readable report nothing is known: r stays as it is, with a log line.
+  // readable report nothing is known: r stays as it is, with a log line. An installed library with a damaged file never
+  // stops the import that repairs it.
   static void CheckFailures(const std::shared_ptr<Run>& run, Result& r) {
     const std::optional<ImportFailures> failures = ReadFailures(r.report);
     if (!failures) {
@@ -384,7 +385,8 @@ struct FlowBridge {
     if (!failures->any()) return;
     PostLog(run, FailedText(*failures) + " (named in " + Utf8(r.report) + ")");
     const std::optional<LibrarySize> made = CountCostumes(run->user_data / "costumes_work" / "doa2u.new");
-    const std::optional<LibrarySize> have = CountInstalled(kSwapGame, run->user_data);
+    const std::optional<LibrarySize> have =
+        CountInstalled(kSwapGame, run->user_data, [&run](const std::string& line) { PostLog(run, line); });
     if (!made || !have || !made->Less(*have)) return;
     PostLog(run, "the new library has " + std::to_string(made->costumes) + " costumes and " +
                      std::to_string(made->looks) + " looks, the installed one " + std::to_string(have->costumes) +
