@@ -131,7 +131,8 @@ func TestDropAndReturnInGraceIsNotPenalised(t *testing.T) {
 	}
 }
 
-// The last moment that counts is 14.999 s; at 15 s the player pays.
+// Back at 14.999 s or not at all: without a claim nobody pays (the edge of the
+// grace is in TestPulledCableIsCharged).
 func TestDropGraceEdge(t *testing.T) {
 	d := newDuel(t)
 	d.tbl.OnMemberLost(d.sid, duelA)
@@ -141,10 +142,10 @@ func TestDropGraceEdge(t *testing.T) {
 
 	d = newDuel(t)
 	d.tbl.OnMemberLost(d.sid, duelA)
-	wantPenalty(t, "15 s away", one(t, "15 s away", d.tick(15*time.Second)), duelA, duelB)
+	d.quiet("15 s away, nobody claims", 15*time.Second)
 }
 
-// Leaving again after coming back starts a new 15 s, and that one counts.
+// Dropping again after coming back, without a claim (TestGraceRunsPerDeparture has one).
 func TestDropReturnAndLeaveAgain(t *testing.T) {
 	d := newDuel(t)
 	d.tbl.OnMemberLost(d.sid, duelA) // t = 0
@@ -153,38 +154,37 @@ func TestDropReturnAndLeaveAgain(t *testing.T) {
 	d.quiet("back", 2*time.Second)
 	d.tbl.OnMemberLost(d.sid, duelA) // t = 12 s
 	d.quiet("14 s after the second drop (26 s after the first)", 14*time.Second)
-	wantPenalty(t, "second drop", one(t, "15 s after the second drop", d.tick(time.Second)), duelA, duelB)
+	d.quiet("15 s after the second drop, nobody claims", time.Second)
 }
 
-// A seat given up 5 s after the connection was lost is the same departure: the
-// 15 s run from the loss.
+// A seat given up 5 s after the connection was lost is the same departure;
+// without a claim it costs nothing either.
 func TestSeatLostDoesNotRestartGrace(t *testing.T) {
 	d := newDuel(t)
 	d.tbl.OnMemberLost(d.sid, duelA) // the connection
 	d.quiet("5 s", 5*time.Second)
 	d.tbl.OnMemberLost(d.sid, duelA) // the seat (JoinerGrace)
 	d.quiet("9 s more", 9*time.Second)
-	wantPenalty(t, "15 s after the loss", one(t, "15 s after the loss", d.tick(time.Second)), duelA, duelB)
+	d.quiet("15 s after the loss, nobody claims", time.Second)
 }
 
-// The other player's 15 s are his own: when one never comes back and the other
-// dropped later, only the first one's time is over.
+// Both drop, one after the other, and nobody claims: nobody pays.
 func TestGraceIsPerPlayer(t *testing.T) {
 	d := newDuel(t)
 	d.tbl.OnMemberLost(d.sid, duelA)
 	d.quiet("10 s", 10*time.Second)
 	d.tbl.OnMemberLost(d.sid, duelB)
 	d.quiet("14 s", 4*time.Second)
-	wantPenalty(t, "a's 15 s are over, b's are not", one(t, "15 s", d.tick(time.Second)), duelA, duelB)
+	d.quiet("15 s, nobody claims", time.Second)
 
-	// The first one coming back leaves the second one's time running.
+	// The first one is back, the second one is not.
 	d = newDuel(t)
 	d.tbl.OnMemberLost(d.sid, duelA)
 	d.quiet("10 s", 10*time.Second)
 	d.tbl.OnMemberLost(d.sid, duelB)
 	d.tbl.OnMemberReturned(d.sid, duelA)
 	d.quiet("24 s", 14*time.Second)
-	wantPenalty(t, "b's 15 s are over", one(t, "25 s", d.tick(time.Second)), duelB, duelA)
+	d.quiet("25 s, nobody claims", time.Second)
 }
 
 // The opponent's "he left" does not end the grace of a lost connection, but it
@@ -197,7 +197,7 @@ func TestForfeitClaimWaitsForALostConnection(t *testing.T) {
 		t.Fatalf("claim against a lost connection settled at once: %+v", s)
 	}
 	d.quiet("14 s", 11*time.Second)
-	wantPenalty(t, "never came back", one(t, "15 s", d.tick(time.Second)), duelA, duelB)
+	wantPenalty(t, "never came back", one(t, "20 s", d.tick(6*time.Second)), duelA, duelB)
 
 	d = newDuel(t)
 	d.tbl.OnMemberLost(d.sid, duelA)
@@ -232,15 +232,15 @@ func TestBothSidesClaimForfeitIsNoOp(t *testing.T) {
 	d.clk.advance(2 * time.Second)
 	wantUntouched(t, "a left after his claim", d.report(duelB, 1, wire.MatchOutcomeForfeitByOther), duelA, duelB)
 
-	// b's report never arrives and both leave within 15 s: only the one who
+	// b's report never arrives and both leave within 20 s: only the one who
 	// said nothing can be asked to pay.
 	d = newDuel(t)
 	d.report(duelA, 1, wire.MatchOutcomeForfeitByOther)
 	d.tbl.OnMemberLeft(d.sid, duelA)
 	d.clk.advance(5 * time.Second)
 	d.tbl.OnMemberLeft(d.sid, duelB)
-	d.quiet("a's 15 s are over, b's are not", 10*time.Second)
-	wantPenalty(t, "b's 15 s are over", one(t, "20 s", d.tick(5*time.Second)), duelB, duelA)
+	d.quiet("15 s", 10*time.Second)
+	wantPenalty(t, "b's 20 s are over", one(t, "25 s", d.tick(10*time.Second)), duelB, duelA)
 }
 
 // (c): the loser pulls the cable and the server has not noticed yet when the
@@ -250,16 +250,16 @@ func TestReporterWhoLeavesFirstIsNotPenalised(t *testing.T) {
 	d.report(duelA, 1, wire.MatchOutcomeForfeitByOther)
 	d.tbl.OnMemberLeft(d.sid, duelA)
 	d.quiet("14 s", 14*time.Second)
-	wantUntouched(t, "the reporter's 15 s are over", one(t, "15 s", d.tick(time.Second)), duelA, duelB)
+	wantUntouched(t, "the reporter's 20 s are over", one(t, "20 s", d.tick(6*time.Second)), duelA, duelB)
 
-	// Noticed in time, the one who pulled the cable pays, on his own 15 s.
+	// Noticed in time, the one who pulled the cable pays, on his own 20 s.
 	d = newDuel(t)
 	d.report(duelA, 1, wire.MatchOutcomeForfeitByOther)
 	d.tbl.OnMemberLeft(d.sid, duelA)
 	d.clk.advance(10 * time.Second)
 	d.tbl.OnMemberLost(d.sid, duelB)
 	d.quiet("24 s", 14*time.Second)
-	wantPenalty(t, "the silent one", one(t, "25 s", d.tick(time.Second)), duelB, duelA)
+	wantPenalty(t, "the silent one", one(t, "30 s", d.tick(6*time.Second)), duelB, duelA)
 }
 
 // A claim made only after leaving the room is no excuse. A result reported
@@ -270,12 +270,12 @@ func TestLeaverCannotExcuseHimselfAfterwards(t *testing.T) {
 	if s := d.report(duelA, 1, wire.MatchOutcomeForfeitByOther); s != nil {
 		t.Fatalf("the leaver's own claim settled: %+v", s)
 	}
-	wantPenalty(t, "claimed after leaving", one(t, "15 s", d.tick(15*time.Second)), duelA, duelB)
+	wantPenalty(t, "claimed after leaving", one(t, "20 s", d.tick(20*time.Second)), duelA, duelB)
 
 	d = newDuel(t)
 	d.report(duelA, 1, wire.MatchOutcomeTeamAWin)
 	d.tbl.OnMemberLeft(d.sid, duelA)
-	wantUntouched(t, "reported a win and left", one(t, "15 s", d.tick(15*time.Second)), duelA, duelB)
+	wantUntouched(t, "reported a win and left", one(t, "20 s", d.tick(20*time.Second)), duelA, duelB)
 }
 
 // A returned player whose reports can never agree ends the match as a no-op on
@@ -292,7 +292,7 @@ func TestReturnAfterContradictingReportsAborts(t *testing.T) {
 	wantUntouched(t, "back, reports contradict", one(t, "next tick", d.tick(time.Second)), duelA, duelB)
 }
 
-// 2v2: only the player who left pays, and a returned teammate does not.
+// 2v2: neither a returned player nor his lost teammate pays without a claim.
 func TestTagReturnedTeammateIsNotPenalised(t *testing.T) {
 	clk := newClock()
 	tbl := New(clk.now)
@@ -309,10 +309,12 @@ func TestTagReturnedTeammateIsNotPenalised(t *testing.T) {
 	clk.advance(5 * time.Second)
 	tbl.OnMemberReturned(sid, 1)
 	clk.advance(10 * time.Second)
-	wantPenalty(t, "tag", one(t, "15 s", tbl.Tick(clk.now())), 3, 1, 2, 4)
+	if got := tbl.Tick(clk.now()); len(got) != 0 {
+		t.Fatalf("15 s, nobody claims: settled %+v, want nothing", got)
+	}
 }
 
-// A match that runs out of time never charges somebody whose own 15 s still run.
+// A match that runs out of time never charges somebody whose own 20 s still run.
 func TestTimeoutDoesNotCutGraceShort(t *testing.T) {
 	d := newDuel(t)
 	d.clk.advance(staleMatchTimeout - 5*time.Second)

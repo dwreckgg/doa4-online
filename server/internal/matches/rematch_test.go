@@ -101,7 +101,7 @@ func TestNewMatchWithOtherRulesEndsTheOldOne(t *testing.T) {
 			got := d.tick(time.Second)
 			if tc.second == duelB { // he left the new match, too: that one is his to pay
 				wantUntouched(t, "the old match", one(t, "tick", got), duelA, duelB)
-				wantPenalty(t, "the new match", one(t, "15 s", d.tick(15*time.Second)), duelB, duelA)
+				wantPenalty(t, "the new match", one(t, "20 s", d.tick(20*time.Second)), duelB, duelA)
 				return
 			}
 			wantUntouched(t, "the old match", one(t, "tick", got), duelA, duelB)
@@ -122,8 +122,8 @@ func TestNewMatchLeavesStrangersAlone(t *testing.T) {
 	}
 }
 
-// Somebody who dropped out still pays when the others go on to a new match
-// within his 15 s, and does not when he comes back.
+// Somebody who dropped out keeps his 20 s when the others go on to a new match.
+// Without a claim he does not pay then (TestGraceRunsPerDeparture has one).
 func TestNewMatchDoesNotLetTheQuitterOff(t *testing.T) {
 	d := newDuel(t)
 	d.tbl.OnMemberLost(d.sid, duelB)
@@ -131,7 +131,7 @@ func TestNewMatchDoesNotLetTheQuitterOff(t *testing.T) {
 	d.startAs(duelA, 2, ModeSingle, 2, []uint64{duelA}, []uint64{3})
 	d.startAs(3, 1, ModeSingle, 2, []uint64{duelA}, []uint64{3})
 	d.quiet("14 s after the drop", 4*time.Second)
-	wantPenalty(t, "quitter", one(t, "15 s", d.tick(time.Second)), duelB, duelA)
+	wantUntouched(t, "nobody claims", one(t, "20 s", d.tick(6*time.Second)), duelB, duelA)
 
 	d = newDuel(t)
 	d.tbl.OnMemberLost(d.sid, duelB)

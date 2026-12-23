@@ -44,7 +44,7 @@ const (
 
 // Match lifecycle timers.
 const (
-	postDisconnectGrace  = 15 * time.Second
+	postDisconnectGrace  = 20 * time.Second // the released client signs in again 1, 3, 7 and 15 s after a loss
 	tagCollectionWindow  = 2 * time.Second
 	staleMatchTimeout    = 10 * time.Minute
 	roomDeletedRetention = 30 * time.Second
@@ -232,6 +232,7 @@ type activeMatch struct {
 	reports    map[uint64]uint8
 	departed   map[uint64]departure
 	excused    map[uint64]bool // said "the other one left" before leaving the room himself
+	cutOff     map[uint64]bool // lost the connection at some time in the match, and with it perhaps a report
 	hasTagWin  bool
 	tagAt      time.Time
 	agreedOut  uint8
@@ -247,25 +248,34 @@ type departure struct {
 }
 
 // pays reports whether x is gone and is charged for it, by what is known now.
-// An opponent who reports that the other one left settles it. Without that,
-// anybody's result says that the fight had ended before x went, and he owes
-// nothing. Someone who himself reported that the other one left, and only then
-// left the room, is never charged.
+// An opponent who reports that the other one left settles it. Without that:
+//   - a lost connection proves nothing, the fight runs between the players;
+//   - anybody's result says that the fight had ended before x went;
+//   - silence counts against someone who left the room himself only when an
+//     opponent was connected all the time and could have spoken.
+//
+// Someone who himself reported that the other one left, and only then left the
+// room, is never charged.
 func (m *activeMatch) pays(x uint64) bool {
-	if _, gone := m.departed[x]; !gone || m.excused[x] {
+	d, gone := m.departed[x]
+	if !gone || m.excused[x] {
 		return false
 	}
-	for _, y := range m.opponents(x) {
+	opponents := m.opponents(x)
+	for _, y := range opponents {
 		if m.reports[y] == wire.MatchOutcomeForfeitByOther {
 			return true
 		}
+	}
+	if !d.left {
+		return false
 	}
 	for _, o := range m.reports {
 		if o != wire.MatchOutcomeForfeitByOther {
 			return false
 		}
 	}
-	return true
+	return slices.ContainsFunc(opponents, func(y uint64) bool { return !m.cutOff[y] })
 }
 
 func (m *activeMatch) opponents(x uint64) []uint64 {
@@ -288,7 +298,9 @@ func (m *activeMatch) leavers() map[uint64]bool {
 
 // judge looks at the departures at now. payers are charged: their grace is
 // over. pending tells that somebody's grace still runs who may have to pay
-// then, free that somebody's is over who does not.
+// then, free that somebody's is over who left and does not. A lost connection
+// is neither after its grace: the match stays open for an opponent's word or
+// the player's return.
 func (m *activeMatch) judge(now time.Time) (payers map[uint64]bool, pending, free bool) {
 	payers = make(map[uint64]bool)
 	for x, d := range m.departed {
@@ -298,7 +310,7 @@ func (m *activeMatch) judge(now time.Time) (payers map[uint64]bool, pending, fre
 		case m.pays(x):
 			payers[x] = true
 		default:
-			free = true
+			free = free || d.left || m.excused[x]
 		}
 	}
 	return payers, pending, free
@@ -550,6 +562,7 @@ func (t *Table) Start(
 			reports:   make(map[uint64]uint8),
 			departed:  make(map[uint64]departure),
 			excused:   make(map[uint64]bool),
+			cutOff:    make(map[uint64]bool),
 		}
 		t.matches[key] = m
 		if t.bySid[sid] == nil {
@@ -799,15 +812,16 @@ func (t *Table) findMatchForReportLocked(sid [8]byte, matchSeq uint32, sender ui
 }
 
 // OnMemberLeft records that xuid left room sid by his own request (ROOM_LEAVE,
-// ROOM_DELETE): a confirmed match with him gives him 15 seconds to come back,
+// ROOM_DELETE): a confirmed match with him gives him 20 seconds to come back,
 // and an opponent's forfeit_by_other settles it before that. Unconfirmed
 // matches with him are dropped.
 func (t *Table) OnMemberLeft(sid [8]byte, xuid uint64) { t.memberGone(sid, xuid, true) }
 
 // OnMemberLost records that xuid's connection to the server, or his seat in
-// room sid, was lost. He has 15 seconds from the first loss to be back in the
-// room (OnMemberReturned), whatever the opponent reports meanwhile: the fight
-// runs between the players and may go on without the server.
+// room sid, was lost. He pays only when an opponent reports forfeit_by_other
+// (the released game does 6 to 20 s after the other side fell silent), and not
+// if he is back in the room (OnMemberReturned) within 20 seconds from the first
+// loss: the fight runs between the players and may go on without the server.
 func (t *Table) OnMemberLost(sid [8]byte, xuid uint64) { t.memberGone(sid, xuid, false) }
 
 func (t *Table) memberGone(sid [8]byte, xuid uint64, left bool) {
@@ -827,6 +841,9 @@ func (t *Table) memberGone(sid [8]byte, xuid uint64, left bool) {
 		if !m.confirmed {
 			drop = append(drop, m)
 			continue
+		}
+		if !left {
+			m.cutOff[xuid] = true
 		}
 		d, gone := m.departed[xuid]
 		if !gone {
@@ -892,7 +909,7 @@ func (t *Table) OnRoomRemoved(sid [8]byte, memberXuids []uint64) {
 	}
 }
 
-// Tick settles elapsed 15s post-disconnect grace windows (charging only players
+// Tick settles elapsed 20s post-disconnect grace windows (charging only players
 // whose own window is over), 2s 2v2 tag collection windows, and aborts matches
 // that can no longer settle: contradicting reports, a newer match of the same
 // players, 30s after the room's removal, or the 10m stale timeout.

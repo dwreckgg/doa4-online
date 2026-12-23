@@ -73,3 +73,163 @@ func TestOnlyAnOpponentsWordCounts(t *testing.T) {
 	d = start()
 	wantPenalty(t, "an opponent's word", d.report(4, 1, wire.MatchOutcomeForfeitByOther), 1, 2, 3, 4)
 }
+
+// A lost connection to the server is no proof of anything: the fight runs
+// between the players. Without an opponent's word nobody pays, however long he
+// is away, and the match waits for him.
+func TestLostConnectionIsNotChargedOnSilence(t *testing.T) {
+	d := newDuel(t)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.quiet("a minute away", time.Minute)
+	d.tbl.OnMemberReturned(d.sid, duelA)
+	d.report(duelA, 1, wire.MatchOutcomeTeamAWin)
+	if s := d.report(duelB, 1, wire.MatchOutcomeTeamAWin); s == nil || s.Status != wire.MatchStatusSettled {
+		t.Fatalf("the results after his return = %+v, want settled", s)
+	}
+
+	// He never comes back and nobody says a word.
+	d = newDuel(t)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.quiet("nine minutes", 9*time.Minute)
+	wantUntouched(t, "nobody spoke", one(t, "ten minutes", d.tick(time.Minute)), duelA, duelB)
+
+	// The server's own network fails: it loses both at once.
+	d = newDuel(t)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.tbl.OnMemberLost(d.sid, duelB)
+	d.tbl.OnRoomRemoved(d.sid, nil)
+	wantUntouched(t, "both lost", one(t, "30 s", d.tick(30*time.Second)), duelA, duelB)
+
+	// The opponent goes on to another match without a word.
+	d = newDuel(t)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.clk.advance(10 * time.Second)
+	d.startAs(duelB, 2, ModeSingle, 2, []uint64{duelB}, []uint64{3})
+	d.startAs(3, 1, ModeSingle, 2, []uint64{duelB}, []uint64{3})
+	d.quiet("19.999 s", 9_999*time.Millisecond)
+	wantUntouched(t, "the opponent moved on", one(t, "20 s", d.tick(time.Millisecond)), duelA, duelB)
+}
+
+// The pulled cable: the opponent's game sees the silence after 6 to 20 s and
+// reports it. The server may notice the loss before that, or up to a minute
+// after it, and the player has 20 s from there: his client's fourth attempt to
+// sign in again comes at 15 s.
+func TestPulledCableIsCharged(t *testing.T) {
+	claim := func(d *duel) {
+		t.Helper()
+		if s := d.report(duelB, 1, wire.MatchOutcomeForfeitByOther); s != nil {
+			t.Fatalf("the claim settled at once: %+v", s)
+		}
+	}
+	d := newDuel(t)
+	claim(d)
+	d.quiet("not noticed yet", 52*time.Second)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.quiet("19.999 s", 19_999*time.Millisecond)
+	wantPenalty(t, "claimed, then noticed", one(t, "20 s", d.tick(time.Millisecond)), duelA, duelB)
+
+	d = newDuel(t)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.quiet("7 s", 7*time.Second)
+	claim(d)
+	d.quiet("19.999 s", 12_999*time.Millisecond)
+	wantPenalty(t, "noticed, then claimed", one(t, "20 s", d.tick(time.Millisecond)), duelA, duelB)
+
+	// The claim comes when his time is over already.
+	d = newDuel(t)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.quiet("25 s", 25*time.Second)
+	claim(d)
+	wantPenalty(t, "claimed late", one(t, "next tick", d.tick(time.Second)), duelA, duelB)
+
+	// Back at the fourth attempt.
+	d = newDuel(t)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.quiet("7 s", 7*time.Second)
+	claim(d)
+	d.quiet("16 s", 9*time.Second)
+	d.tbl.OnMemberReturned(d.sid, duelA)
+	d.quiet("back", time.Minute)
+}
+
+// With a claim, the 20 s are each player's own, run from the first loss of a
+// departure, and start anew when he goes again after coming back.
+func TestGraceRunsPerDeparture(t *testing.T) {
+	d := newDuel(t)
+	d.report(duelB, 1, wire.MatchOutcomeForfeitByOther)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.quiet("10 s", 10*time.Second)
+	d.tbl.OnMemberReturned(d.sid, duelA)
+	d.quiet("back", 2*time.Second)
+	d.tbl.OnMemberLost(d.sid, duelA) // the connection
+	d.quiet("5 s", 5*time.Second)
+	d.tbl.OnMemberLost(d.sid, duelA) // the seat
+	d.quiet("19 s after the second loss", 14*time.Second)
+	wantPenalty(t, "second departure", one(t, "20 s", d.tick(time.Second)), duelA, duelB)
+
+	// 2v2: 1 comes back in time, 3 does not, 4 dropped later than both.
+	d = &duel{t: t, clk: newClock(), sid: [8]byte{0xD8}}
+	d.tbl = New(d.clk.now)
+	for _, x := range []uint64{1, 2} {
+		d.startAs(x, 1, ModeTag, 2, []uint64{1, 3}, []uint64{2, 4})
+	}
+	d.tbl.OnMemberLost(d.sid, 1)
+	d.tbl.OnMemberLost(d.sid, 3)
+	d.quiet("7 s", 7*time.Second)
+	d.report(2, 1, wire.MatchOutcomeForfeitByOther)
+	d.tbl.OnMemberReturned(d.sid, 1)
+	d.tbl.OnMemberLost(d.sid, 4)
+	d.quiet("19 s", 12*time.Second)
+	wantPenalty(t, "tag", one(t, "20 s", d.tick(time.Second)), 3, 1, 2, 4)
+
+	// The claim stands when the opponent goes on to another match.
+	d = newDuel(t)
+	d.tbl.OnMemberLost(d.sid, duelB)
+	d.quiet("7 s", 7*time.Second)
+	d.report(duelA, 1, wire.MatchOutcomeForfeitByOther)
+	d.startAs(duelA, 2, ModeSingle, 2, []uint64{duelA}, []uint64{3})
+	d.startAs(3, 1, ModeSingle, 2, []uint64{duelA}, []uint64{3})
+	d.quiet("19 s", 12*time.Second)
+	wantPenalty(t, "claimed, then moved on", one(t, "20 s", d.tick(time.Second)), duelB, duelA)
+}
+
+// Leaving a fight costs without a report only when an opponent was connected
+// all the time and could have sent one. When his connection was lost, his game
+// may have frozen for the one who leaves, and his report is lost with it.
+func TestLeavingADeadFightIsFree(t *testing.T) {
+	d := newDuel(t)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.quiet("3 s of a frozen fight", 3*time.Second)
+	d.tbl.OnMemberLeft(d.sid, duelB)
+	d.quiet("19.999 s", 19_999*time.Millisecond)
+	wantUntouched(t, "left a frozen fight", one(t, "20 s", d.tick(time.Millisecond)), duelA, duelB)
+
+	// He leaves first, and the server notices the loss after that.
+	d = newDuel(t)
+	d.tbl.OnMemberLeft(d.sid, duelB)
+	d.quiet("10 s", 10*time.Second)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.quiet("a's time runs", 10*time.Second)
+	wantUntouched(t, "noticed after he left", one(t, "30 s", d.tick(10*time.Second)), duelA, duelB)
+
+	// Both results went down with a short drop of both; the lobby is left later.
+	d = newDuel(t)
+	for _, x := range []uint64{duelA, duelB} {
+		d.tbl.OnMemberLost(d.sid, x)
+	}
+	d.quiet("3 s", 3*time.Second)
+	for _, x := range []uint64{duelA, duelB} {
+		d.tbl.OnMemberReturned(d.sid, x)
+	}
+	d.quiet("in the lobby", time.Minute)
+	d.tbl.OnMemberLeft(d.sid, duelA)
+	wantUntouched(t, "left the lobby", one(t, "20 s", d.tick(20*time.Second)), duelA, duelB)
+
+	// The one he left is back and says so.
+	d = newDuel(t)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.quiet("3 s", 3*time.Second)
+	d.tbl.OnMemberReturned(d.sid, duelA)
+	d.tbl.OnMemberLeft(d.sid, duelB)
+	wantPenalty(t, "claimed", d.report(duelA, 1, wire.MatchOutcomeForfeitByOther), duelB, duelA)
+}

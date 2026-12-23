@@ -3035,7 +3035,7 @@ func TestMatchAttestationAndForfeitEndToEnd(t *testing.T) {
 		t.Fatalf("B ROOM_LEAVE sidB failed")
 	}
 
-	// 3. Host TCP disconnect immediately marks OnMemberLeft + 15s expireTick settles forfeit + Tournament ROOM_BONUS_CLAIM.
+	// 3. Tournament ROOM_BONUS_CLAIM + a host TCP disconnect nobody claims, which costs nothing.
 	sidC := [8]byte{'S', 'I', 'D', 'C', 1, 2, 3, 4}
 	a.create(sidC)
 	if rj := b.join(sidC); rj.Status != 0 {
@@ -3076,7 +3076,7 @@ func TestMatchAttestationAndForfeitEndToEnd(t *testing.T) {
 		t.Fatalf("B ROOM_BONUS_CLAIM MATCH_SETTLED = (%+v, %v)", bonusB, err)
 	}
 
-	// Now start another match in sidC, then Host A closes TCP -> 15s tick settles A forfeit without JoinerGrace!
+	// Now start another match in sidC, then Host A closes TCP and B reports nothing -> nobody pays.
 	ms5 := wire.MatchStart{Sid: sidC, MatchSeq: 12, Track: 1, Mode: matches.ModeSingle, Rounds: 2, TeamA: []uint64{a.w.Xuid}, TeamB: []uint64{b.w.Xuid}}
 	seq = a.send(wire.TypeMatchStart, ms5.Marshal())
 	if st := ack(t, a.next(), seq); st != StatusOk {
@@ -3086,18 +3086,18 @@ func TestMatchAttestationAndForfeitEndToEnd(t *testing.T) {
 	if st := ack(t, b.next(), seq); st != StatusOk {
 		t.Fatal("start 5B")
 	}
+	inspA, err = se.st.InspectPlayer(a.w.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a.conn.Close()
 	<-se.ended
 	for i := 0; i < 15; i++ {
 		se.advance(time.Second)
 	}
-	tickForfB, err := wire.UnmarshalMatchSettled(b.expect(wire.TypeMatchSettled).Body)
-	if err != nil || tickForfB.MatchSeq != 12 || tickForfB.Status != wire.MatchStatusForfeit || tickForfB.GpDelta != 0 {
-		t.Fatalf("B 15s grace tick MATCH_SETTLED = (%+v, %v)", tickForfB, err)
-	}
 	inspA2, err := se.st.InspectPlayer(a.w.Number)
-	if err != nil || inspA2.Gp0f >= inspA.Gp0f {
-		t.Fatalf("expected A GP drop after TCP disconnect 15s grace, before=%d after=%+v", inspA.Gp0f, inspA2)
+	if err != nil || inspA2.Gp0f != inspA.Gp0f {
+		t.Fatalf("A paid for a TCP disconnect nobody claimed: before=%d after=(%+v, %v)", inspA.Gp0f, inspA2, err)
 	}
 
 	// Client-sent server-only frame types (TypeMatchSettled, TypeEconomyState) are rejected.

@@ -149,12 +149,59 @@ func TestMatchJoinerRejoinInGraceIsNotPenalised(t *testing.T) {
 	f.pass(14)
 	f.wantForfeits("14 s after the second drop", 0)
 	f.pass(2)
-	f.wantForfeits("16 s after the second drop", 1)
-	if gp, streak := f.gp(f.b); gp != 9600 || streak != 0 {
-		t.Fatalf("the leaver holds %d GP, streak %d, want 9600 and 0", gp, streak)
+	f.wantForfeits("16 s after the second drop, nobody claims", 0)
+	if gp, streak := f.gp(f.b); gp != 10_000 || streak != 0 {
+		t.Fatalf("the one who dropped holds %d GP, streak %d, want 10000 and 0", gp, streak)
 	}
 	if gp, _ := f.gp(f.a); gp != 10_000 {
 		t.Fatalf("the one who stayed holds %d GP, want 10000", gp)
+	}
+}
+
+// The released client signs in again 1, 3, 7 and 15 s after the loss. His seat
+// goes at 5 s, so the opponent's game ends the fight and claims that he left;
+// back at the fourth attempt he pays nothing.
+func TestMatchFourthReconnectAttemptIsInTime(t *testing.T) {
+	f := newFight(t, nil)
+	f.drop(f.b)
+	f.pass(7)
+	f.result(f.a, 1, wire.MatchOutcomeForfeitByOther)
+	f.pass(9)
+	b2 := f.se.signIn("HAYATE", 0x21, signOpt{player: f.b.player})
+	b2.send(wire.TypeRoomRejoin, wire.RoomRejoin{Sid: sidA, Token: f.tok}.Marshal())
+	if rj, err := wire.UnmarshalRoomJoined(nextType(b2, wire.TypeRoomJoined).Body); err != nil || rj.Status != 0 {
+		t.Fatalf("ROOM_REJOIN = (%+v, %v)", rj, err)
+	}
+	f.pass(40)
+	f.wantForfeits("back at 16 s", 0)
+
+	// The same without coming back is the pulled cable.
+	f = newFight(t, nil)
+	f.drop(f.b)
+	f.pass(7)
+	f.result(f.a, 1, wire.MatchOutcomeForfeitByOther)
+	f.pass(12)
+	f.wantForfeits("19 s", 0)
+	f.pass(2)
+	f.wantForfeits("21 s", 1)
+	if gp, streak := f.gp(f.b); gp != 9600 || streak != 0 {
+		t.Fatalf("the one who pulled the cable holds %d GP, streak %d, want 9600 and 0", gp, streak)
+	}
+	if gp, _ := f.gp(f.a); gp != 10_000 {
+		t.Fatalf("the one who stayed holds %d GP, want 10000", gp)
+	}
+}
+
+// The server hears nobody for half a minute, its own network being down: the
+// host is evicted, nobody reports anything, nobody pays.
+func TestMatchDeafServerChargesNobody(t *testing.T) {
+	f := newFight(t, func(c *ServeConfig) { c.Rooms.Expiry = 15 * time.Second })
+	f.pass(50)
+	f.wantForfeits("50 s of silence", 0)
+	for _, c := range []*sclient{f.a, f.b} {
+		if gp, _ := f.gp(c); gp != 10_000 {
+			t.Fatalf("%s holds %d GP, want 10000", c.srvEnd.name, gp)
+		}
 	}
 }
 
@@ -229,7 +276,7 @@ func TestMatchBothForfeitClaimsOverTheWire(t *testing.T) {
 }
 
 // A host whose heartbeats stopped is taken out of his room; that is a lost
-// connection, not a request to leave, so the opponent's claim waits for 15 s.
+// connection, not a request to leave, so the opponent's claim waits for 20 s.
 func TestMatchEvictedHostKeepsHisGrace(t *testing.T) {
 	f := newFight(t, func(c *ServeConfig) { c.Rooms.Expiry = 15 * time.Second })
 	f.pass(15)
@@ -239,8 +286,8 @@ func TestMatchEvictedHostKeepsHisGrace(t *testing.T) {
 	f.result(f.b, 1, wire.MatchOutcomeForfeitByOther)
 	f.pass(10)
 	f.wantForfeits("10 s after the eviction", 0)
-	f.pass(6)
-	f.wantForfeits("16 s after the eviction", 1)
+	f.pass(11)
+	f.wantForfeits("21 s after the eviction", 1)
 }
 
 // The host's recovery after his empty room expired: ROOM_CREATE with the same
