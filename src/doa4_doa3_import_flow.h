@@ -39,6 +39,7 @@ using doa2u_import::kEtaMinS;
 using doa2u_import::kEtaWindowS;
 using doa2u_import::kWindows;
 using doa2u_import::PythonExe;
+using doa2u_import::ReadConversionVersion;
 using doa2u_import::ReadFailures;
 using doa2u_import::ReadLibraryVersion;
 using doa2u_import::StartChildJob;
@@ -227,8 +228,13 @@ doa2u_importer::Need DecideDoa3(const std::filesystem::path& exe_folder, const s
 
 std::filesystem::path InstalledVersionFile(const std::filesystem::path& user_data);
 std::filesystem::path BundledVersionFile(const std::filesystem::path& exe_folder);
+// doa2u_import::ReimportNote's rule over DOA3's two version files. Model fixes raise only DOA3's conversion_version.
 std::string ReimportNote(const std::filesystem::path& user_data, const std::filesystem::path& exe_folder,
-                         std::optional<int> pin_library_version = std::nullopt);
+                         std::optional<int> pin_library_version = std::nullopt,
+                         std::optional<int> pin_conversion_version = std::nullopt);
+// doa2u_import::PinConversionVersion with DecideDoa3 and the pin's doa3_conversion_version.
+std::optional<int> PinConversionVersion(const std::filesystem::path& exe_folder,
+                                        const std::optional<doa2u_importer::Pin>& pin);
 
 struct StartupDoa3 {
   bool offer;

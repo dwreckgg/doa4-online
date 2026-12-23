@@ -670,6 +670,57 @@ static void TestLibraryVersion() {
   CHECK(ReimportNote(ud, exe, 3) == kReimportLine);
 }
 
+static std::string ReadAll(const fs::path& p);  // below
+
+// 0.4.46 review B2: DOA3's library_version was 1 from its first release on while its conversion_version went up with
+// every model fix, so a library with old models never got the note.
+static void TestReimportNoteConversion() {
+  namespace dl = doa4::doa2u_importer;
+  const auto versions = [](int conversion) {
+    return "{\"conversion_version\": " + std::to_string(conversion) + ", \"library_version\": 1}\n";
+  };
+  const fs::path tree = fs::path(__FILE__).parent_path().parent_path().parent_path();
+  const fs::path ours = tree / "tools" / "doa3_importer" / "data" / "version.json";
+  const int now = ReadConversionVersion(ours).value_or(0);
+  dl::Pin pin;
+  pin.content_id = kPinId;
+  pin.conversion_version = 1;  // DOA2U's, never DOA3's reference
+  pin.doa3_conversion_version = now;
+  g_row = "doa3_older_conversions";
+  CHECK(now >= 6);  // this tree's own importer
+  CHECK(ReadLibraryVersion(ours) == 1);
+  for (const bool in_place : {false, true}) {  // before the importer download, and with the pinned importer in place
+    const fs::path root = Fresh(in_place ? "conv_in_place" : "conv_due");
+    const fs::path exe = MakeExe(root, true, true), ud = root / "ud";
+    WriteFile(exe / "doa2u" / "importer.json", MarkerJson(in_place ? kPinId : kOtherId));
+    WriteFile(BundledVersionFile(exe), in_place ? ReadAll(ours) : versions(3));  // due: the older importer's own file
+    CHECK(PinConversionVersion(exe, pin) == (in_place ? std::optional<int>() : std::optional<int>(now)));
+    for (int c = 1; c <= now; ++c) {
+      WriteFile(InstalledVersionFile(ud), versions(c));
+      CHECK(ReimportNote(ud, exe, std::nullopt, PinConversionVersion(exe, pin)).empty() == (c == now));
+    }
+    WriteFile(InstalledVersionFile(ud), "{\"library_version\": 1}\n");  // written before conversion_version existed
+    CHECK(ReimportNote(ud, exe, std::nullopt, PinConversionVersion(exe, pin)) == kReimportLine);
+  }
+  // The tree ahead of the pinned importer: a new import writes the pinned importer's number, and the note must then go.
+  g_row = "doa3_tree_ahead_of_pin";
+  {
+    const fs::path root = Fresh("conv_ahead");
+    const fs::path exe = MakeExe(root, true, true), ud = root / "ud";
+    pin.doa3_conversion_version = now + 1;
+    WriteFile(exe / "doa2u" / "importer.json", MarkerJson(kPinId));
+    WriteFile(BundledVersionFile(exe), versions(now));
+    WriteFile(InstalledVersionFile(ud), versions(now));
+    CHECK(ReimportNote(ud, exe, std::nullopt, PinConversionVersion(exe, pin)).empty());
+    // the shared importer is the pinned one but has no DOA3 part (DecideDoa3): a download is due
+    fs::remove(ImporterEntry(exe));
+    CHECK(PinConversionVersion(exe, pin) == now + 1);
+    pin.doa3_conversion_version = 0;  // not known
+    CHECK(!PinConversionVersion(exe, pin));
+    CHECK(!PinConversionVersion(exe, std::nullopt));
+  }
+}
+
 static void TestBuildRequestAndDecideDoa3() {
   g_row = "build_request";
   const fs::path exe = "E:/DOA4 Online", ud = "C:/ud x", game = "D:/game", src = "F:/DOA3", log = "C:/ud x/l.log";
@@ -1494,6 +1545,7 @@ int main() {
   TestResultLines();
   TestProgressText();
   TestLibraryVersion();
+  TestReimportNoteConversion();
   TestBuildRequestAndDecideDoa3();
   TestReadyFromFolder();
   TestRefusals();

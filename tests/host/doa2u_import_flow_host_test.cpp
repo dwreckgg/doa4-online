@@ -2334,6 +2334,78 @@ static void TestReimportNotePin() {
   CHECK(ReimportNote(ud, exe, 4).empty());  // nothing installed
 }
 
+// 0.4.46 review B2: the note compares conversion_version too (a fix of the converted models raises only that number).
+static void TestReimportNoteConversion() {
+  const auto versions = [](int conversion, int library) {
+    return "{\"conversion_version\": " + std::to_string(conversion) + ", \"library_version\": " +
+           std::to_string(library) + "}\n";
+  };
+  g_row = "conversion_version";
+  {
+    const fs::path root = Fresh("conversion");
+    const fs::path exe = root / "exe", ud = root / "ud";
+    WriteFile(root / "a.json", versions(6, 1));
+    CHECK(ReadConversionVersion(root / "a.json") == 6 && ReadLibraryVersion(root / "a.json") == 1);
+    WriteFile(root / "b.json", "{\"library_version\": 1}");
+    CHECK(!ReadConversionVersion(root / "b.json"));
+    CHECK(!ReadConversionVersion(root / "none.json"));
+    WriteFile(BundledVersionFile(exe), versions(3, 5));
+    WriteFile(InstalledVersionFile(ud), versions(2, 5));
+    CHECK(ReimportNote(ud, exe) == kReimportLine);  // the library version is the same: the conversion alone is older
+    WriteFile(InstalledVersionFile(ud), versions(3, 5));
+    CHECK(ReimportNote(ud, exe).empty());
+    WriteFile(InstalledVersionFile(ud), versions(4, 5));
+    CHECK(ReimportNote(ud, exe).empty());  // newer
+    WriteFile(InstalledVersionFile(ud), "{\"library_version\": 5}\n");  // written before conversion_version existed
+    CHECK(ReimportNote(ud, exe) == kReimportLine);
+    WriteFile(BundledVersionFile(exe), "{\"library_version\": 5}\n");  // nothing to compare with
+    CHECK(ReimportNote(ud, exe).empty());
+    // the pin's conversion_version wins over the bundled file's
+    WriteFile(BundledVersionFile(exe), versions(3, 5));
+    WriteFile(InstalledVersionFile(ud), versions(3, 5));
+    CHECK(ReimportNote(ud, exe, 5, 4) == kReimportLine);
+    CHECK(ReimportNote(ud, exe, 5, 3).empty());
+    fs::remove(InstalledVersionFile(ud));
+    CHECK(ReimportNote(ud, exe, 5, 4).empty());  // nothing installed
+  }
+  g_row = "pin_conversion_version";
+  {
+    dl::Pin pin = TestPin();
+    pin.conversion_version = 7;
+    pin.doa3_conversion_version = 9;
+    const Env due = MakeReleaseEnv("conv_due", true, kOtherId), in_place = MakeReleaseEnv("conv_in_place", true, kPinId);
+    CHECK(PinConversionVersion(due.exe, pin) == 7);        // a download is due: the build's number
+    CHECK(!PinConversionVersion(in_place.exe, pin));       // the pinned importer is in place: its own version.json
+    CHECK(!PinConversionVersion(due.exe, std::nullopt));   // self-built
+    pin.conversion_version = 0;
+    CHECK(!PinConversionVersion(due.exe, pin));            // not known
+  }
+  // DOA2U today: every library a player can have was written with conversion_version 1 (its only value so far) and
+  // library_version 1 to 5, and this tree's importer still says 1. So the notes shown are the library_version ones alone:
+  // nobody sees a new note, before the importer download or after it.
+  g_row = "doa2u_today_no_new_note";
+  {
+    const fs::path tree = fs::path(__FILE__).parent_path().parent_path().parent_path();
+    const fs::path ours = tree / "tools" / "doa2u_importer" / "data" / "version.json";
+    const std::optional<int> conversion = ReadConversionVersion(ours), library = ReadLibraryVersion(ours);
+    CHECK(conversion == 1);  // when this fails, a model fix raised it: players do get the note then, and this row goes
+    CHECK(library.value_or(0) >= 5);
+    dl::Pin pin = TestPin();
+    pin.library_version = library.value_or(0);
+    pin.conversion_version = conversion.value_or(0);
+    for (const bool in_place : {false, true}) {
+      const Env e = MakeReleaseEnv(in_place ? "today_in_place" : "today_due", true, in_place ? kPinId : kOtherId);
+      WriteFile(BundledVersionFile(e.exe), ReadAll(ours));
+      for (int v = 1; v <= library.value_or(0); ++v) {
+        WriteFile(InstalledVersionFile(e.ud), versions(1, v));
+        const std::string note =
+            ReimportNote(e.ud, e.exe, pin.library_version, PinConversionVersion(e.exe, pin));
+        CHECK(note.empty() == (v == library.value_or(0)));  // the library_version rule, as before
+      }
+    }
+  }
+}
+
 static void TestDownloadProgressTexts() {
   g_row = "progress_texts";
   Progress p;
@@ -2926,6 +2998,7 @@ int main() {
   TestFailedCostumes();
   TestDownloadAgreement();
   TestReimportNotePin();
+  TestReimportNoteConversion();
   TestDownloadProgressTexts();
   TestDownloadFlow();
   TestDownloadSpace();

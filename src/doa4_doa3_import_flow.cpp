@@ -660,12 +660,18 @@ fs::path BundledVersionFile(const fs::path& exe_folder) {
   return exe_folder / "doa2u" / "importer" / "doa3_importer" / "data" / "version.json";
 }
 
-std::string ReimportNote(const fs::path& user_data, const fs::path& exe_folder, std::optional<int> pin_library_version) {
-  const std::optional<int> installed = ReadLibraryVersion(InstalledVersionFile(user_data));
-  const std::optional<int> bundled =
-      pin_library_version ? pin_library_version : ReadLibraryVersion(BundledVersionFile(exe_folder));
-  if (installed && bundled && *installed < *bundled) return std::string(kReimportLine);
-  return {};
+std::optional<int> PinConversionVersion(const fs::path& exe_folder, const std::optional<doa2u_importer::Pin>& pin) {
+  if (!pin || pin->doa3_conversion_version <= 0) return std::nullopt;
+  if (DecideDoa3(exe_folder, pin) != doa2u_importer::Need::kDownload) return std::nullopt;
+  return pin->doa3_conversion_version;
+}
+
+std::string ReimportNote(const fs::path& user_data, const fs::path& exe_folder, std::optional<int> pin_library_version,
+                         std::optional<int> pin_conversion_version) {
+  return doa2u_import::ReimportNoteFor(InstalledVersionFile(user_data), BundledVersionFile(exe_folder),
+                                       pin_library_version, pin_conversion_version)
+             ? std::string(kReimportLine)
+             : std::string();
 }
 
 StartupDoa3 DecideStartup(bool lobby, bool pending, bool first_run_shown) {

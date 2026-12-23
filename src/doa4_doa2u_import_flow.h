@@ -381,13 +381,26 @@ std::filesystem::path DiscFolder(const std::filesystem::path& user_data);    // 
 // Plan-check B2: the "library_version" integer of a version file (`"library_version": <digits>`, spaces allowed
 // around the colon), from at most its first 4096 bytes; nullopt when missing, unreadable or not matched.
 std::optional<int> ReadLibraryVersion(const std::filesystem::path& file);
+std::optional<int> ReadConversionVersion(const std::filesystem::path& file);  // "conversion_version", the same way
 std::filesystem::path InstalledVersionFile(const std::filesystem::path& user_data);  // <ud>/costumes/doa2u/doa2u-import.json
 std::filesystem::path BundledVersionFile(const std::filesystem::path& exe_folder);   // <exe>/doa2u/importer/doa2u_importer/data/version.json
-// kReimportLine when both versions read and the installed one is below the bundled one; "" otherwise. The bundled one
-// is pin_library_version when it has a value (a release exe: the pin's, P10, so the note shows before the download),
-// else BundledVersionFile(exe_folder) as read by ReadLibraryVersion (a self-built exe).
+// kReimportLine when the installed library's version file reads and its library_version or its conversion_version (what
+// a fix of the converted models raises) is below the bundled one; "" otherwise. An installed file without a
+// conversion_version counts as older than every one. The bundled library_version is pin_library_version when it has a
+// value (a release exe: the pin's, P10, so the note shows before the download), else BundledVersionFile(exe_folder)'s (a
+// self-built exe); the bundled conversion_version is pin_conversion_version (PinConversionVersion), else that file's. A
+// bundled version that cannot be read is not compared.
 std::string ReimportNote(const std::filesystem::path& user_data, const std::filesystem::path& exe_folder,
-                         std::optional<int> pin_library_version = std::nullopt);
+                         std::optional<int> pin_library_version = std::nullopt,
+                         std::optional<int> pin_conversion_version = std::nullopt);
+// The rule itself over the two version files (DOA3's note uses it too).
+bool ReimportNoteFor(const std::filesystem::path& installed_file, const std::filesystem::path& bundled_file,
+                     std::optional<int> pin_library_version, std::optional<int> pin_conversion_version);
+// The pin's conversion_version while the next import would download the importer first (Decide: kDownload), so the note
+// shows before that download. nullopt otherwise: the importer in place is the one the next import runs, and its own
+// version.json is what that import would write (so a tree ahead of its pinned importer never shows the note for ever).
+std::optional<int> PinConversionVersion(const std::filesystem::path& exe_folder,
+                                        const std::optional<doa2u_importer::Pin>& pin);
 
 struct StartupDoa2u {
   bool offer;

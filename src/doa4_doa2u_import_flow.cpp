@@ -878,16 +878,18 @@ fs::path PythonExe(const fs::path& exe_folder) {
 
 fs::path DiscFolder(const fs::path& user_data) { return user_data / "costumes_work" / "doa2u-disc"; }
 
-std::optional<int> ReadLibraryVersion(const fs::path& file) {
+namespace {
+
+// `"<key>": <digits>` of a version file (plan-check B2); `key` with its quotes.
+std::optional<int> ReadVersionNumber(const fs::path& file, std::string_view key) {
   std::ifstream in(file, std::ios::binary);
   if (!in) return std::nullopt;
   std::string text(4096, '\0');
   in.read(text.data(), std::streamsize(text.size()));
   text.resize(size_t(in.gcount()));
-  static constexpr std::string_view kKey = "\"library_version\"";
-  size_t i = text.find(kKey);
+  size_t i = text.find(key);
   if (i == std::string::npos) return std::nullopt;
-  i += kKey.size();
+  i += key.size();
   const auto spaces = [&] {
     while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) ++i;
   };
@@ -902,6 +904,14 @@ std::optional<int> ReadLibraryVersion(const fs::path& file) {
   return std::stoi(text.substr(start, digits));
 }
 
+}  // namespace
+
+std::optional<int> ReadLibraryVersion(const fs::path& file) { return ReadVersionNumber(file, "\"library_version\""); }
+
+std::optional<int> ReadConversionVersion(const fs::path& file) {
+  return ReadVersionNumber(file, "\"conversion_version\"");
+}
+
 fs::path InstalledVersionFile(const fs::path& user_data) {
   return user_data / "costumes" / "doa2u" / "doa2u-import.json";
 }
@@ -910,12 +920,29 @@ fs::path BundledVersionFile(const fs::path& exe_folder) {
   return exe_folder / "doa2u" / "importer" / "doa2u_importer" / "data" / "version.json";
 }
 
-std::string ReimportNote(const fs::path& user_data, const fs::path& exe_folder, std::optional<int> pin_library_version) {
-  const std::optional<int> installed = ReadLibraryVersion(InstalledVersionFile(user_data));
-  const std::optional<int> bundled =
-      pin_library_version ? pin_library_version : ReadLibraryVersion(BundledVersionFile(exe_folder));  // P10
-  if (installed && bundled && *installed < *bundled) return std::string(kReimportLine);
-  return {};
+std::string ReimportNote(const fs::path& user_data, const fs::path& exe_folder, std::optional<int> pin_library_version,
+                         std::optional<int> pin_conversion_version) {
+  return ReimportNoteFor(InstalledVersionFile(user_data), BundledVersionFile(exe_folder), pin_library_version,
+                         pin_conversion_version)
+             ? std::string(kReimportLine)
+             : std::string();
+}
+
+bool ReimportNoteFor(const fs::path& installed_file, const fs::path& bundled_file,
+                     std::optional<int> pin_library_version, std::optional<int> pin_conversion_version) {
+  const std::optional<int> installed = ReadLibraryVersion(installed_file);
+  if (!installed) return false;
+  const std::optional<int> library = pin_library_version ? pin_library_version : ReadLibraryVersion(bundled_file);  // P10
+  if (library && *installed < *library) return true;
+  const std::optional<int> conversion =
+      pin_conversion_version ? pin_conversion_version : ReadConversionVersion(bundled_file);
+  return conversion && ReadConversionVersion(installed_file).value_or(0) < *conversion;
+}
+
+std::optional<int> PinConversionVersion(const fs::path& exe_folder, const std::optional<doa2u_importer::Pin>& pin) {
+  if (!pin || pin->conversion_version <= 0) return std::nullopt;
+  if (doa2u_importer::Decide(exe_folder, pin) != doa2u_importer::Need::kDownload) return std::nullopt;
+  return pin->conversion_version;
 }
 
 StartupDoa2u DecideStartup(bool lobby, bool pending, bool first_run_shown) {

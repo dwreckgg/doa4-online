@@ -664,7 +664,8 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       // P10: a release exe compares with its pin's library_version, a self-built one with the bundled version.json.
       const std::optional<doa4::doa2u_importer::Pin> pin = doa4::doa2u_importer::GameReleasePin();
       doa2u_info_.reimport_note = doa4::doa2u_import::ReimportNote(
-          user_data_, ExeFolder(), pin ? std::optional<int>(pin->library_version) : std::nullopt);
+          user_data_, ExeFolder(), pin ? std::optional<int>(pin->library_version) : std::nullopt,
+          doa4::doa2u_import::PinConversionVersion(ExeFolder(), pin));
     }
     doa4::MenuHost::Doa2uImportInfo info = doa2u_info_;
     info.game_root = SuitsGameRoot();
@@ -745,7 +746,10 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     if (!doa3_notes_ready_ && doa3_swap_done_.load()) {
       doa3_notes_ready_ = true;
       doa3_info_.swap_problem = doa3_swap_problem_;
-      doa3_info_.reimport_note = doa4::doa3_import::ReimportNote(user_data_, ExeFolder());
+      // The pin's library_version is DOA2U's; DOA3's comes from the bundled version.json.
+      doa3_info_.reimport_note = doa4::doa3_import::ReimportNote(
+          user_data_, ExeFolder(), std::nullopt,
+          doa4::doa3_import::PinConversionVersion(ExeFolder(), doa4::doa2u_importer::GameReleasePin()));
     }
     doa4::MenuHost::Doa3ImportInfo info = doa3_info_;
     info.game_root = SuitsGameRoot();
