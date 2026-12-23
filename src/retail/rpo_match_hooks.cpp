@@ -310,7 +310,7 @@ REX_HOOK_RAW(sub_8242FA90) {
     const uint32_t raw_frame = MwLoad32(base, pkt + 21);
     const uint32_t orig_delay = MwLoad32(base, kMwNetmatch + mt::kNmDelay);
     if ((raw_frame & 0x80000000u) == 0) {
-      if (orig_delay >= 1 && orig_delay < 12) {
+      if (orig_delay < 12) {
         MwStore32(base, kMwNetmatch + mt::kNmDelay, 12);
         __imp__sub_8242FA90(ctx, base);
         MwStore32(base, kMwNetmatch + mt::kNmDelay, orig_delay);
@@ -856,8 +856,8 @@ REX_HOOK_RAW(sub_8242F6E0) {
         if (mt::ShouldTakeArrived(cls, v_wait, cap_ms)) {
           g_taken.fetch_add(uint32_t(MwTake(ctx, base, v_wait.match_id)), std::memory_order_relaxed);
         }
-      } else if (cls == mt::StepClass::kNeither && can_step_advance && v_wait.end_armed == 0 && v_wait.delay >= 1 &&
-                 step_in_scope && cap_ms > 0) {
+      } else if (cls == mt::StepClass::kNeither && can_step_advance && v_wait.end_armed == 0 && step_in_scope &&
+                 cap_ms > 0) {
         // Send-Before-Wait: transmit local input for next_tick + delay BEFORE waiting for remote next_tick, so our wait
         // never delays our peer's arrival (matching GekkoNet's (D+1)*16.67 - W_sim one-way budget, saving 1 full frame).
         bool do_pre_send = false;

@@ -226,7 +226,10 @@ const char* FileCollision(const std::vector<File>& files) {
 // ---- the fields' ranges, shared by Pack and Unpack ----
 
 bool RoleOk(uint8_t role) { return role == uint8_t(Role::kHost) || role == uint8_t(Role::kJoiner); }
-bool DelayOk(uint8_t delay) { return delay >= kMinDelay && delay <= kMaxDelay; }
+bool DelayOk(uint8_t delay, uint8_t rollback_window) {
+  const uint8_t min_delay = rollback_window > 0 ? uint8_t(0) : kMinDelay;
+  return delay >= min_delay && delay <= kMaxDelay;
+}
 bool SuitStateOk(uint8_t state) { return state <= uint8_t(rules::SuitSession::kMixed); }
 // suit_holders against suit_state: none 0, same 3 (both), mixed 1, 2 or 3 (one side, or two different imports).
 bool SuitHoldersOk(uint8_t state, uint8_t holders) {
@@ -328,7 +331,7 @@ std::string ParseSettings(std::string_view text, std::vector<std::optional<std::
 
 // True if Pack may write `h`: every limit and range Unpack enforces.
 bool Packable(const Handoff& h) {
-  if (!RoleOk(uint8_t(h.role)) || !DelayOk(h.delay) || !SuitStateOk(uint8_t(h.suit_state)) ||
+  if (!RoleOk(uint8_t(h.role)) || !DelayOk(h.delay, h.rollback_window) || !SuitStateOk(uint8_t(h.suit_state)) ||
       !SuitHoldersOk(uint8_t(h.suit_state), h.suit_holders) || !WorkerOrderOk(h.worker_order) ||
       !RollbackWindowOk(h.rollback_window) || h.session_token == 0) {
     return false;
@@ -434,7 +437,7 @@ std::string Unpack(std::span<const uint8_t> bytes, Handoff* out) {
   if (!RoleOk(role)) return "an unknown role";
   h.role = Role(role);
   if (!r.U8(&delay)) return kCut;
-  if (!DelayOk(delay)) return "a bad input delay";
+  if (delay > kMaxDelay) return "a bad input delay";
   h.delay = delay;
   if (!r.U16(&h.local_port)) return kCut;
   if (h.local_port == 0) return "a zero local port";
@@ -456,6 +459,7 @@ std::string Unpack(std::span<const uint8_t> bytes, Handoff* out) {
   if (!WorkerOrderOk(h.worker_order)) return "an unknown worker order";
   if (!r.U8(&h.rollback_window)) return kCut;
   if (!RollbackWindowOk(h.rollback_window)) return "a bad rollback window";
+  if (!DelayOk(delay, h.rollback_window)) return "a bad input delay";
 
   uint32_t guest_len = 0;
   if (!r.U32(&guest_len)) return kCut;

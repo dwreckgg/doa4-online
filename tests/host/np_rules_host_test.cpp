@@ -2103,9 +2103,12 @@ static void TestSuitSession() {
 static void TestRollbackHelpers() {
   Group("RollbackDelayFromRtt: RTT breakpoints and unmeasured default");
   CHECK(rules::RollbackDelayFromRtt(-1) == 2);
-  CHECK(rules::RollbackDelayFromRtt(0) == 1);
+  CHECK(rules::RollbackDelayFromRtt(0) == 0);
+  CHECK(rules::RollbackDelayFromRtt(30) == 0);
+  CHECK(rules::RollbackDelayFromRtt(31) == 1);
   CHECK(rules::RollbackDelayFromRtt(40) == 1);
-  CHECK(rules::RollbackDelayFromRtt(41) == 2);
+  CHECK(rules::RollbackDelayFromRtt(55) == 1);
+  CHECK(rules::RollbackDelayFromRtt(56) == 2);
   CHECK(rules::RollbackDelayFromRtt(65) == 2);
   CHECK(rules::RollbackDelayFromRtt(66) == 2);
   CHECK(rules::RollbackDelayFromRtt(100) == 2);

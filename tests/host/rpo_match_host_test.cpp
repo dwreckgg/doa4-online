@@ -2127,6 +2127,7 @@ static constexpr uint32_t kOne = 0x3F800000u, kTen = 0x41200000u;
 // state, the match id or the tick (a start refused unless its id is the view's), and bytes +25..+36 or +45.. judged.
 static void LegalStartPasses() {
   CHECK(StartTaken(kOne, kOne) == kCases);
+  CHECK(StartTaken(kOne, 0x00000000u) == kCases);  // +0.0 (auto 0-frame rollback)
   CHECK(StartTaken(kOne, 0x40000000u) == kCases);  // 2
   CHECK(StartTaken(kOne, 0x40400000u) == kCases);  // 3
   CHECK(StartTaken(kOne, 0x40800000u) == kCases);  // 4
@@ -2160,8 +2161,7 @@ static void IllegalStartRefused() {
   CHECK(StartTaken(0x7FC00000u, two) == 0);  // NaN
   CHECK(StartTaken(0xBF800000u, two) == 0);  // -1.0
   CHECK(StartTaken(0x7F800000u, two) == 0);  // inf
-  // the delay, the copy count legal
-  CHECK(StartTaken(kOne, 0x00000000u) == 0);  // 0.0
+  // the delay, the copy count legal (-0.0 still refused by exact IEEE-754 bit match)
   CHECK(StartTaken(kOne, 0x80000000u) == 0);  // -0.0
   CHECK(StartTaken(kOne, 0x3F000000u) == 0);  // 0.5
   CHECK(StartTaken(kOne, 0x3FC00000u) == 0);  // 1.5

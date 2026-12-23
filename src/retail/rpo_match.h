@@ -430,13 +430,13 @@ bool GameMayTake(std::span<const uint8_t> d, const NetmatchView& v);
 
 // Task 7b (rulings MW-22, MW-23). The start's legal values. kStartDelayMin..kStartDelayMax is the game's own range, the
 // one delay::DelayInRange (rpo_delay.h) reports in; kReadyWishMax is the game's highest wish.
-inline constexpr int kStartDelayMin = 1;
+inline constexpr int kStartDelayMin = 0;
 inline constexpr int kStartDelayMax = 10;
 inline constexpr uint32_t kReadyWishMax = 10;
 
 // Precondition: a type-9 datagram with frame word 0xFFFFFFFF. True iff it holds 45 bytes or more, the BE u32 at +37 is
-// exactly 0x3F800000 (the float 1.0: the copy count) and the BE float at +41 (the delay) equals one of 1.0f .. 10.0f.
-// Reads nothing else. Longer ones pass by the same rule (the game makes 53 bytes).
+// exactly 0x3F800000 (the float 1.0: the copy count) and the BE u32 at +41 (the delay) equals the exact IEEE-754 bits
+// of one of +0.0f .. 10.0f (rejecting -0.0f). Reads nothing else. Longer ones pass by the same rule (the game makes 53 bytes).
 bool LegalStart(std::span<const uint8_t> d);
 
 // Precondition: a type-8 datagram (byte +2 == 8). With 26 bytes or more and byte +21 == 1 (the ready message): true iff

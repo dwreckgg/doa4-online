@@ -166,9 +166,9 @@ std::optional<MatchSummary> RollbackEngine::SyncMatch(uint64_t match_id, uint32_
     summary_.match_id = match_id;
     // Mirror DOA4 match_InitPeerMask (0x8242BA90): for delay >= 2, ticks 1..delay-1 are pre-confirmed neutral
     // (0x830C5584[1..delay-1] = 0x0F, ring bytes = 0); peers' first transmitted packet is frame = 0 + delay.
-    const uint32_t init_delay = delay < 1u ? 1u : delay;
-    if (init_delay >= 2u) {
-      const uint32_t pre_max = std::min<uint32_t>(init_delay - 1u, kHistoryTicks - 1u);
+    // For delay == 0 or 1, no ticks are pre-confirmed.
+    if (delay >= 2u) {
+      const uint32_t pre_max = std::min<uint32_t>(delay - 1u, kHistoryTicks - 1u);
       for (uint32_t t = 1; t <= pre_max; ++t) {
         for (uint32_t i = 0; i < member_count_; ++i) {
           Slot& s = participants_[i].ring[t & kHistoryMask];
@@ -180,7 +180,7 @@ std::optional<MatchSummary> RollbackEngine::SyncMatch(uint64_t match_id, uint32_
       confirmed_tick_ = pre_max;
     }
   }
-  delay_ = delay < 1u ? 1u : delay;
+  delay_ = delay;
   window_ = clamped_win;
   return finished;
 }
