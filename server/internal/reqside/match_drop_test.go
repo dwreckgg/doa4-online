@@ -192,6 +192,46 @@ func TestMatchFourthReconnectAttemptIsInTime(t *testing.T) {
 	}
 }
 
+// He was back in time after the opponent's claim, or just before it, stays in
+// the lobby for a while, and then leaves it or closes the game as everybody does.
+func TestMatchReturnAfterAClaimIsFree(t *testing.T) {
+	for _, claimFirst := range []bool{true, false} {
+		for _, leaves := range []bool{true, false} {
+			f := newFight(t, nil)
+			f.drop(f.b)
+			f.pass(6)
+			if claimFirst {
+				f.result(f.a, 1, wire.MatchOutcomeForfeitByOther)
+			}
+			f.pass(1)
+			b2 := f.se.signIn("HAYATE", 0x21, signOpt{player: f.b.player})
+			b2.send(wire.TypeRoomRejoin, wire.RoomRejoin{Sid: sidA, Token: f.tok}.Marshal())
+			if rj, err := wire.UnmarshalRoomJoined(nextType(b2, wire.TypeRoomJoined).Body); err != nil || rj.Status != 0 {
+				t.Fatalf("ROOM_REJOIN = (%+v, %v)", rj, err)
+			}
+			f.pass(1)
+			if !claimFirst {
+				f.result(f.a, 1, wire.MatchOutcomeForfeitByOther)
+			}
+			f.pass(1)
+			if m := f.settled(b2); m.Status != wire.MatchStatusTimeout || m.GpDelta != 0 || m.NewGp != 10_000 {
+				t.Fatalf("claim first %v: MATCH_SETTLED = %+v, want a no-op a second later", claimFirst, m)
+			}
+			f.pass(40)
+			if leaves {
+				f.leave(b2)
+			} else {
+				f.drop(b2)
+			}
+			f.pass(30)
+			f.wantForfeits("back at 7 s, gone at 50 s", 0)
+			if gp, _ := f.gp(f.b); gp != 10_000 {
+				t.Fatalf("claim first %v, leaves %v: he holds %d GP, want 10000", claimFirst, leaves, gp)
+			}
+		}
+	}
+}
+
 // The server hears nobody for half a minute, its own network being down: the
 // host is evicted, nobody reports anything, nobody pays.
 func TestMatchDeafServerChargesNobody(t *testing.T) {

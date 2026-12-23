@@ -206,7 +206,7 @@ func TestForfeitClaimWaitsForALostConnection(t *testing.T) {
 	}
 	d.quiet("4 s", 4*time.Second)
 	d.tbl.OnMemberReturned(d.sid, duelA)
-	d.quiet("back, 60 s", 60*time.Second)
+	wantUntouched(t, "back in time", one(t, "next tick", d.tick(time.Second)), duelA, duelB)
 
 	// Lost first, then the room left by his own request: settles at once.
 	d = newDuel(t)

@@ -223,7 +223,7 @@ type activeMatch struct {
 	timeoutAt  time.Time
 	confirmed  bool
 	tooFast    bool              // a win was reported sooner than lim.MinDuration after createdAt
-	superseded bool              // its players went on to another match: ends on the next tick (or with a pending grace)
+	superseded bool              // its fight is known to be over: ends on the next tick (or with a pending grace)
 	oldSeq     map[uint64]uint32 // the participants' numbers in the matches this one superseded
 	snaps      map[uint64]PlayerSnapshot
 	startedA   map[uint64]bool
@@ -234,6 +234,7 @@ type activeMatch struct {
 	excused    map[uint64]bool // said "the other one left" before leaving the room himself
 	cutOff     map[uint64]bool // lost the connection at some time in the match, and with it perhaps a report
 	wasOut     map[uint64]bool // was out of the room at some time in the match: his next Start is for another one
+	backAt     map[uint64]time.Time
 	hasTagWin  bool
 	tagAt      time.Time
 	agreedOut  uint8
@@ -262,11 +263,8 @@ func (m *activeMatch) pays(x uint64) bool {
 	if !gone || m.excused[x] {
 		return false
 	}
-	opponents := m.opponents(x)
-	for _, y := range opponents {
-		if m.reports[y] == wire.MatchOutcomeForfeitByOther {
-			return true
-		}
+	if m.claimedGone(x) {
+		return true
 	}
 	if !d.left {
 		return false
@@ -276,7 +274,12 @@ func (m *activeMatch) pays(x uint64) bool {
 			return false
 		}
 	}
-	return slices.ContainsFunc(opponents, func(y uint64) bool { return !m.cutOff[y] })
+	return slices.ContainsFunc(m.opponents(x), func(y uint64) bool { return !m.cutOff[y] })
+}
+
+// claimedGone reports whether an opponent of x reported that the other side left.
+func (m *activeMatch) claimedGone(x uint64) bool {
+	return slices.ContainsFunc(m.opponents(x), func(y uint64) bool { return m.reports[y] == wire.MatchOutcomeForfeitByOther })
 }
 
 func (m *activeMatch) opponents(x uint64) []uint64 {
@@ -565,6 +568,7 @@ func (t *Table) Start(
 			excused:   make(map[uint64]bool),
 			cutOff:    make(map[uint64]bool),
 			wasOut:    make(map[uint64]bool),
+			backAt:    make(map[uint64]time.Time),
 		}
 		t.matches[key] = m
 		if t.bySid[sid] == nil {
@@ -752,14 +756,21 @@ func (t *Table) Report(sid [8]byte, matchSeq uint32, sender uint64, outcome uint
 // forfeitClaimLocked acts on sender's forfeit_by_other. It settles at once
 // against a participant the server saw leave the room himself. One whose
 // connection was lost keeps his grace: he may be back before it is over, and
-// Tick charges him if he is not. With nobody to charge, reports that can never
-// agree end the match as a no-op.
+// Tick charges him if he is not. For one who came back less than 20 seconds ago
+// the claim comes from that absence: the fight is over, and he pays only if he
+// is gone again already. With nobody to charge, reports that can never agree
+// end the match as a no-op.
 func (t *Table) forfeitClaimLocked(m *activeMatch, sender uint64) (*Settlement, bool) {
 	if _, gone := m.departed[sender]; !gone {
 		if payers := m.leavers(); len(payers) > 0 {
 			s := t.settleForfeitLocked(m, payers)
 			t.removeMatchLocked(m)
 			return &s, false
+		}
+	}
+	for _, x := range m.opponents(sender) {
+		if at, back := m.backAt[x]; back && t.now().Before(at.Add(postDisconnectGrace)) {
+			m.superseded = true
 		}
 	}
 	if payers, pending, _ := m.judge(t.now()); len(payers) == 0 && !pending && m.contradicted() {
@@ -866,15 +877,22 @@ func (t *Table) memberGone(sid [8]byte, xuid uint64, left bool) {
 }
 
 // OnMemberReturned records that xuid is connected and in room sid again: his
-// departure is forgotten, and the match settles by its results. A match that
-// was waiting to end with its removed room (the host made it again) goes on.
+// departure is forgotten, and the match settles by its results. When an
+// opponent has claimed that he left, the fight is over: the match ends without
+// him paying, whatever he does next. A match that was waiting to end with its
+// removed room (the host made it again) goes on.
 func (t *Table) OnMemberReturned(sid [8]byte, xuid uint64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, m := range t.bySid[sid] {
-		if m.hasParticipant(xuid) {
+		if !m.hasParticipant(xuid) {
+			continue
+		}
+		m.hasRmDead = false
+		if _, gone := m.departed[xuid]; gone {
 			delete(m.departed, xuid)
-			m.hasRmDead = false
+			m.backAt[xuid] = t.now()
+			m.superseded = m.superseded || m.claimedGone(xuid)
 		}
 	}
 }

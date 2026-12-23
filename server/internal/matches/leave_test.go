@@ -149,19 +149,105 @@ func TestPulledCableIsCharged(t *testing.T) {
 	claim(d)
 	d.quiet("16 s", 9*time.Second)
 	d.tbl.OnMemberReturned(d.sid, duelA)
-	d.quiet("back", time.Minute)
+	wantUntouched(t, "back", one(t, "next tick", d.tick(time.Second)), duelA, duelB)
+}
+
+// Back within the 20 s after an opponent claimed that he left: that fight is
+// over and nobody ran from it. It ends on the next tick, and whatever the
+// player does after his return costs him nothing.
+func TestReturnEndsAClaimedMatch(t *testing.T) {
+	claim := func(d *duel) {
+		t.Helper()
+		if s := d.report(duelB, 1, wire.MatchOutcomeForfeitByOther); s != nil {
+			t.Fatalf("the claim settled at once: %+v", s)
+		}
+	}
+	for _, tc := range []struct {
+		what string
+		run  func(d *duel)
+	}{
+		{"claimed at 7 s, back at 15 s", func(d *duel) {
+			d.tbl.OnMemberLost(d.sid, duelA)
+			d.quiet("7 s", 7*time.Second)
+			claim(d)
+			d.quiet("15 s", 8*time.Second)
+			d.tbl.OnMemberReturned(d.sid, duelA)
+		}},
+		{"claimed, then noticed", func(d *duel) {
+			claim(d)
+			d.quiet("8 s", 8*time.Second)
+			d.tbl.OnMemberLost(d.sid, duelA)
+			d.tbl.OnMemberReturned(d.sid, duelA)
+		}},
+		{"back at 7 s, claimed at 8 s", func(d *duel) {
+			d.tbl.OnMemberLost(d.sid, duelA)
+			d.quiet("7 s", 7*time.Second)
+			d.tbl.OnMemberReturned(d.sid, duelA)
+			d.quiet("8 s", time.Second)
+			claim(d)
+		}},
+		{"claimed 19.999 s after his return", func(d *duel) {
+			d.tbl.OnMemberLost(d.sid, duelA)
+			d.quiet("7 s", 7*time.Second)
+			d.tbl.OnMemberReturned(d.sid, duelA)
+			d.quiet("26.999 s", 19_999*time.Millisecond)
+			claim(d)
+		}},
+	} {
+		for how, goes := range map[string]func(d *duel){
+			"stays":           func(*duel) {},
+			"leaves":          func(d *duel) { d.tbl.OnMemberLeft(d.sid, duelA) },
+			"closes his game": func(d *duel) { d.tbl.OnMemberLost(d.sid, duelA) },
+		} {
+			t.Run(tc.what+", "+how, func(t *testing.T) {
+				d := newDuel(t)
+				tc.run(d)
+				goes(d) // before the next tick, on purpose
+				wantUntouched(t, "back in time", one(t, "next tick", d.tick(time.Second)), duelA, duelB)
+				goes(d)
+				d.quiet("nothing left", time.Hour)
+			})
+		}
+	}
+
+	// A claim that comes 20 s after his return is about something else.
+	d := newDuel(t)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	d.quiet("7 s", 7*time.Second)
+	d.tbl.OnMemberReturned(d.sid, duelA)
+	d.quiet("27 s", 20*time.Second)
+	claim(d)
+	d.quiet("he pulled the cable, not noticed yet", 30*time.Second)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	wantPenalty(t, "gone for good", one(t, "20 s", d.tick(20*time.Second)), duelA, duelB)
+
+	// 2v2: 1 is back in time and goes again; 3 is not, and pays alone.
+	d = &duel{t: t, clk: newClock(), sid: [8]byte{0xDD}}
+	d.tbl = New(d.clk.now)
+	for _, x := range []uint64{1, 2} {
+		d.startAs(x, 1, ModeTag, 2, []uint64{1, 3}, []uint64{2, 4})
+	}
+	d.tbl.OnMemberLost(d.sid, 1)
+	d.quiet("5 s", 5*time.Second)
+	d.tbl.OnMemberLost(d.sid, 3)
+	d.quiet("7 s", 2*time.Second)
+	d.report(2, 1, wire.MatchOutcomeForfeitByOther)
+	d.tbl.OnMemberReturned(d.sid, 1)
+	d.tbl.OnMemberLeft(d.sid, 1)
+	d.quiet("24.999 s", 17_999*time.Millisecond)
+	wantPenalty(t, "tag", one(t, "25 s", d.tick(time.Millisecond)), 3, 1, 2, 4)
 }
 
 // With a claim, the 20 s are each player's own, run from the first loss of a
 // departure, and start anew when he goes again after coming back.
 func TestGraceRunsPerDeparture(t *testing.T) {
 	d := newDuel(t)
-	d.report(duelB, 1, wire.MatchOutcomeForfeitByOther)
 	d.tbl.OnMemberLost(d.sid, duelA)
 	d.quiet("10 s", 10*time.Second)
 	d.tbl.OnMemberReturned(d.sid, duelA)
 	d.quiet("back", 2*time.Second)
 	d.tbl.OnMemberLost(d.sid, duelA) // the connection
+	d.report(duelB, 1, wire.MatchOutcomeForfeitByOther)
 	d.quiet("5 s", 5*time.Second)
 	d.tbl.OnMemberLost(d.sid, duelA) // the seat
 	d.quiet("19 s after the second loss", 14*time.Second)
