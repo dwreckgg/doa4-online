@@ -4,8 +4,7 @@ package store
 // review, B2): the change is applied to what the player has now.
 
 import (
-	"os"
-	"path/filepath"
+
 	"testing"
 
 	"d4ro/internal/economy"
@@ -48,13 +47,13 @@ func TestSettlementAppliesToCurrentGPAndStreak(t *testing.T) {
 
 	// A match that began before both and ends as a no-op changes nothing, not
 	// even on disk, and its push carries the GP of now.
-	before := playersInfo(t, dir)
+	saves := countSaves(s)
 	m := settleOne(t, s, wire.MatchStatusTimeout, matches.PlayerChange{Xuid: p.Xuid, OldGP: 10_000, NewGP: 10_000, KeepStreak: true})
 	if m.NewGp != 10_270 || m.GpDelta != 0 || m.CashDelta != 0 {
 		t.Fatalf("no-op push = %+v, want 10270 GP and no change", m)
 	}
 	want("no-op of an older match", 10_270, 2)
-	if !os.SameFile(before, playersInfo(t, dir)) { // a save replaces the file
+	if *saves != 0 {
 		t.Fatal("a no-op settlement rewrote the players file")
 	}
 
@@ -67,18 +66,16 @@ func TestSettlementAppliesToCurrentGPAndStreak(t *testing.T) {
 		t.Fatalf("loss push = %+v, want 10210 GP and -100", m)
 	}
 	want("loss", 10_210, 0)
-	if os.SameFile(before, playersInfo(t, dir)) {
-		t.Fatal("the bonus and the loss did not replace the players file: the check above sees nothing")
+	if *saves != 2 {
+		t.Fatalf("%d saves for the bonus and the loss, want 2", *saves)
 	}
 }
 
-func playersInfo(t *testing.T, dir string) os.FileInfo {
-	t.Helper()
-	fi, err := os.Stat(filepath.Join(dir, "players.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fi
+// countSaves counts the saves of s from now on.
+func countSaves(s *Store) *int {
+	n, sync := new(int), s.syncDir
+	s.syncDir = func(dir string) error { *n++; return sync(dir) }
+	return n
 }
 
 // GP never goes below 0, and the push says what was really taken.

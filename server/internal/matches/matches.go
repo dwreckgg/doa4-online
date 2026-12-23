@@ -398,6 +398,16 @@ func (t *Table) SetLimits(l limits.MatchLimits) {
 	t.mu.Unlock()
 }
 
+// RoomCount returns the members and the peak last recorded for sid (tests).
+func (t *Table) RoomCount(sid [8]byte) (members, peak int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if run := t.roomRuns[sid]; run != nil {
+		return run.currentMembers, run.peakEntrants
+	}
+	return 0, 0
+}
+
 // Limits returns the limits on rated wins in use (tests).
 func (t *Table) Limits() limits.MatchLimits {
 	t.mu.Lock()

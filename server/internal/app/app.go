@@ -557,10 +557,13 @@ func UdpLimits(st Settings) udpside.Limits {
 		MaxHelloSources: st.UdpMaxHelloSources, RelayBytesPerPlayerDay: st.RelayBytesPerPlayerDay}
 }
 
-// tick sweeps the new-player throttle's refilled address entries, then
-// writes the counter line.
+// tick sweeps the new-player throttle's refilled address entries, saves
+// playtime no other save has written yet, then writes the counter line.
 func (r *Running) tick() {
 	r.sweep()
+	if err := r.st.SavePending(); err != nil && !errors.Is(err, store.ErrClosed) {
+		r.lg.Error("playtime save", err)
+	}
 	r.lg.Tick()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -591,7 +594,9 @@ func (r *Running) Close() {
 		r.uc.Close()
 		r.srv.Close()
 		r.wg.Wait()
-		r.st.Close()
+		if err := r.st.Close(); err != nil {
+			r.lg.Error("playtime save", err)
+		}
 		r.lg.Tick()
 	})
 }

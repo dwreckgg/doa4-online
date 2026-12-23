@@ -242,6 +242,7 @@ type Store struct {
 	shopPrices        economy.Prices
 	cashBonusExcluded map[uint32]bool
 	closed            bool
+	playtimePending   bool // playtime was added since the last save (AddPlaytime)
 
 	syncDir     func(dir string) error // the step after the rename (tests replace it)
 	syncErrs    int
@@ -369,12 +370,22 @@ func validate(d *fileData) error {
 }
 
 // Close ends the store; later calls return ErrClosed. Every save was already
-// complete when its call returned, so Close writes nothing.
+// complete when its call returned, so Close writes only pending playtime.
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
 	s.closed = true
-	return nil
+	return s.savePendingLocked()
+}
+
+func (s *Store) savePendingLocked() error {
+	if !s.playtimePending {
+		return nil
+	}
+	return s.save()
 }
 
 // MaxPlayers returns the player limit.
@@ -584,7 +595,7 @@ func (s *Store) SignIn(pub [32]byte, name string) (Player, error) {
 // that rolls back on an error never disagrees with the file. The caller
 // holds mu.
 func (s *Store) save() error {
-	b, err := json.MarshalIndent(&s.data, "", " ")
+	b, err := json.Marshal(&s.data)
 	if err != nil {
 		return err
 	}
@@ -608,6 +619,7 @@ func (s *Store) save() error {
 	if err := os.Rename(tmp, filepath.Join(s.dir, fileName)); err != nil {
 		return err
 	}
+	s.playtimePending = false
 	// The rename is the commit: players.json now holds the change, so a
 	// failure after it is not rolled back. It is counted for the server's
 	// log (SyncErrors) instead of failing the call.
@@ -1425,7 +1437,21 @@ func (s *Store) UpdateEquip(number uint32, equipZ []byte) (uint8, error) {
 	return stats.StatusDone, nil
 }
 
+// SavePending writes the file when playtime was added since the last save.
+func (s *Store) SavePending() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	return s.savePendingLocked()
+}
+
 // AddPlaytime adds server-tracked online seconds to a player's economy record.
+// It is kept in memory and written with the next save of anything, by
+// SavePending (the program calls it every minute) or by Close, so a crash loses
+// what was added since then; everything else is still saved before it is
+// answered.
 func (s *Store) AddPlaytime(number uint32, deltaSec uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1445,12 +1471,8 @@ func (s *Store) AddPlaytime(number uint32, deltaSec uint64) error {
 	} else {
 		r.Economy.PlaytimeSec = old + deltaSec
 	}
-	if r.Economy.PlaytimeSec == old {
-		return nil
-	}
-	if err := s.save(); err != nil {
-		r.Economy.PlaytimeSec = old
-		return err
+	if r.Economy.PlaytimeSec != old {
+		s.playtimePending = true
 	}
 	return nil
 }

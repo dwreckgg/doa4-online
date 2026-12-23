@@ -230,6 +230,8 @@ type Server struct {
 	promos              *promos.Engine
 	matches             *matches.Table
 	unratedLogged       time.Time // s.mu: the last line of logUnrated
+	roomCounts          []roomCount // s.mu: accepted, not yet told to matches (recordRoomCounts)
+	countMu             sync.Mutex  // taken before s.mu, never with it held
 	milestoneThresholds []uint64
 	signups             *limits.Signups     // the new-player throttle (in memory: a restart refills it)
 	sl                  limits.SignupLimits // the throttle's limits, defaults applied (set once in NewServer)
@@ -1926,6 +1928,7 @@ type waiter struct{ done, dead chan struct{} }
 //     it does not wait at all.
 func (s *Server) onSnapshot(snap rooms.Snapshot) {
 	ws := s.acceptSnapshot(snap)
+	s.recordRoomCounts()
 	if snap.Expiry || len(ws) == 0 {
 		return
 	}
@@ -1958,8 +1961,30 @@ func (s *Server) acceptSnapshot(snap rooms.Snapshot) []waiter {
 		s.sent[snap.Sid] = ss
 	}
 	ss.ver, ss.removed, ss.snap = snap.Version, false, &snap
-	s.matches.RecordRoomPeak(snap.Sid, len(snap.Members))
+	s.roomCounts = append(s.roomCounts, roomCount{snap.Sid, len(snap.Members)})
 	return s.queueMembersLocked(&snap)
+}
+
+type roomCount struct {
+	sid [8]byte
+	n   int
+}
+
+// recordRoomCounts tells the match table the member counts acceptSnapshot
+// queued, with s.mu free: a match start keeps that table while the store saves,
+// and the relay's goroutine needs s.mu (EndpointChanged). countMu keeps the
+// order the snapshots were accepted in, and the caller's own is recorded when
+// this returns, by him or by whoever took it along.
+func (s *Server) recordRoomCounts() {
+	s.countMu.Lock()
+	defer s.countMu.Unlock()
+	s.mu.Lock()
+	cs := s.roomCounts
+	s.roomCounts = nil
+	s.mu.Unlock()
+	for _, c := range cs {
+		s.matches.RecordRoomPeak(c.sid, c.n)
+	}
 }
 
 // EndpointChanged is udpside's Deps.EndpointChanged: MEMBERS is sent again to
