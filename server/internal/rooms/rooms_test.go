@@ -1706,11 +1706,11 @@ func TestSlotClampingPreservesPrivateSlots(t *testing.T) {
 		t.Fatalf("full clamped room = %+v, want 4 pub / 2 priv", info)
 	}
 
-	// priv > Cap: pub=2, priv=8 under Cap=6 -> privSlots=6, pubSlots=0, host in SlotPrivate.
+	// priv > Cap: pub=2, priv=8 under Cap=6 -> one public slot stays, privSlots=5, host in SlotPublic.
 	s2 := sidOf(2)
 	f.create(mem(10, "b"), s2, 2, 8)
-	if info, _ := f.tab.PlayerRoom(10); info.PubSlots != 0 || info.PrivSlots != 6 || info.EffectiveCap != 6 || info.FilledPub != 0 || info.FilledPriv != 1 {
-		t.Fatalf("clamped (2,8) cap 6 = %+v, want pub 0/0 priv 1/6 cap 6", info)
+	if info, _ := f.tab.PlayerRoom(10); info.PubSlots != 1 || info.PrivSlots != 5 || info.EffectiveCap != 6 || info.FilledPub != 1 || info.FilledPriv != 0 {
+		t.Fatalf("clamped (2,8) cap 6 = %+v, want pub 1/1 priv 0/5 cap 6", info)
 	}
 
 	// pub=0, priv=0 fallback -> pubSlots=Cap (6), privSlots=0, host in SlotPublic.
@@ -1915,6 +1915,44 @@ func TestProbeTargetInviteBypassAndJoinBypass(t *testing.T) {
 	if _, _, _, pst := f.tab.ProbeTarget(sidOf(99), 3); pst != StatusNoRoom {
 		t.Fatalf("unknown ProbeTarget status = %d, want StatusNoRoom (3)", pst)
 	}
+}
+
+// The game's Create Lobby page offers 2 to 16 players and any part of them as friend slots, the live server's cap is 6.
+// A host who asked for a public slot keeps at least one, so Search lists the room; one who asked for none gets none.
+func TestClampSlotsKeepsAPublicSlot(t *testing.T) {
+	for _, c := range []struct{ pub, priv, cap, wantPub, wantPriv, wantCap int }{
+		{2, 6, 6, 1, 5, 6},  // the private slots alone reach the cap
+		{1, 15, 6, 1, 5, 6}, // and pass it
+		{10, 6, 6, 1, 5, 6},
+		{3, 5, 6, 1, 5, 6}, // one below the cap: one public slot was left anyway
+		{4, 4, 6, 2, 4, 6},
+		{0, 6, 6, 0, 6, 6}, // none asked, none made
+		{0, 16, 6, 0, 6, 6},
+		{16, 0, 6, 6, 0, 6},
+		{1, 5, 6, 1, 5, 6}, // fits: unchanged
+		{1, 1, 1, 1, 0, 1}, // a cap of 1 is the host alone
+	} {
+		pub, priv, ecap := clampSlots(uint8(c.pub), uint8(c.priv), c.cap)
+		if int(pub) != c.wantPub || int(priv) != c.wantPriv || int(ecap) != c.wantCap {
+			t.Errorf("clampSlots(%d, %d, %d) = %d, %d, %d, want %d, %d, %d", c.pub, c.priv, c.cap, pub, priv, ecap, c.wantPub, c.wantPriv, c.wantCap)
+		}
+	}
+
+	// Made and claimed alike: listed, its one public slot the host's own, the private ones for invited players only.
+	f := newFixture(t, Config{Cap: 6})
+	s := sidOf(1)
+	f.create(mem(1, "b"), s, 2, 8)
+	f.wantOrder("made with 2 public and 8 private slots", 9, 25, 1)
+	f.join(mem(9, "b"), s, StatusFull)
+	if _, st := f.tab.Invite(1, "p1", 2, s); st != StatusDone {
+		t.Fatalf("Invite: status %d", st)
+	}
+	f.join(mem(2, "b"), s, StatusDone)
+	f.tab.Delete(1, s)
+	if _, st := f.tab.Claim(mem(2, "b"), "a2", s, 2, 8, nil, nil); st != StatusDone {
+		t.Fatalf("Claim: status %d", st)
+	}
+	f.wantOrder("claimed with 2 public and 8 private slots", 9, 25, 1)
 }
 
 func TestJoinWithToken(t *testing.T) {

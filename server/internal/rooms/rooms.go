@@ -1160,8 +1160,9 @@ func (r *room) listing() Listing {
 }
 
 // clampSlots applies Ruling PF-3: if pub+priv == 0, fall back to all-public at
-// cap; if pub+priv > cap, preserve private slots first (privSlots = min(priv, cap),
-// pubSlots = cap - privSlots) so pubSlots + privSlots == effectiveCap.
+// cap; if pub+priv > cap, preserve private slots first, but for the one public
+// slot a host who asked for any keeps (else Search would hide the room), so
+// pubSlots + privSlots == effectiveCap.
 func clampSlots(pub, priv uint8, cap int) (pubSlots, privSlots, effectiveCap uint8) {
 	if pub == 0 && priv == 0 {
 		return uint8(cap), 0, uint8(cap)
@@ -1169,9 +1170,9 @@ func clampSlots(pub, priv uint8, cap int) (pubSlots, privSlots, effectiveCap uin
 	if int(pub)+int(priv) <= cap {
 		return pub, priv, pub + priv
 	}
-	p := int(priv)
-	if p > cap {
-		p = cap
+	p := min(int(priv), cap)
+	if pub > 0 {
+		p = min(p, cap-1)
 	}
 	return uint8(cap - p), uint8(p), uint8(cap)
 }
