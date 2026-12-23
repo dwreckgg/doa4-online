@@ -13,10 +13,16 @@
 //
 // The worker, in order: (0) a download due (Start's Decide): get_importer, whose non-kOk result ends the run (kCancelled,
 // kDownloadFailed, kUnpackFailed; a throw or an empty get_importer is kFailed); (1) an image source: ExtractFn into <ud>/costumes_work/doa2u-disc (its DOA2 folder is then the
-// importer's --doa2u); (2) StartJobFn inside a try (a throw or a null job is kFailed); (3) every poll_ms: read the
+// importer's --doa2u); (2) a finished library still waiting for the next start is set aside (SetFinishedAside), then
+// StartJobFn inside a try (a throw or a null job is kFailed); (3) every poll_ms: read the
 // job's log_path() (the name the job actually created) with LogTail, parse each whole line with ParseAtLine, and on
 // a cancel kill the job once; once the process has ended, one last read, then JudgeChild. A torn last line (no LF)
-// is never read, so it counts as absent. (4) The disc folder <ud>/costumes_work/doa2u-disc is removed at kReady,
+// is never read, so it counts as absent. A ready run's report is then read for failed costumes (ReadFailures): when some
+// failed and the new library has fewer costumes or fewer looks (LibrarySize) than the one of the next start
+// (CountInstalled), the ready marker is removed, so the next start leaves the new library alone in
+// costumes_work/doa2u.new (the next import moves it to costumes_old), and the result is kKeptInstalled. A smaller library
+// without failures (another source, picked on purpose) is put in place as always. (4) The disc folder
+// <ud>/costumes_work/doa2u-disc is removed at kReady,
 // kWrongDoa2u and kGameFilesDiffer (whatever the source; plan-check S8 and the Task 4 carry), kept otherwise; at kReady
 // the bytes under <ud>/costumes_old/doa2u* are summed for the result screen (spec 11.4). (5) The result is posted.
 //
@@ -80,7 +86,10 @@ inline constexpr std::string_view kChosenPrefix = "DOA2U costumes from: ";
 // Measured (Task 7 Run 1, ledger 2026-11-29 06:09; final review A m-1, OP-SDD39), sampling costumes_work and the new
 // library N every 5 s over a full import: the largest sum seen was 2,409.5 MB, and the bound max(costumes_work) +
 // max(N) = 2,177.4 + 671.0 = 2,848 MB is under 3 GiB with about 370 MB of room (a 5 s sample can miss a shorter peak).
-// An image source adds the extract (constraints "Space check": the folder total is 4,184 MB).
+// The importer already kept its converted files for reuse then (since 2026-11-28; the store is in costumes_work, so it is
+// in these numbers). It has changed since (a second conversion route, 2026-11-30): measure again before lowering this.
+// An image source adds what its extract writes (Effects::disc_bytes): the costume entries of the three afs files alone
+// on a disc whose tables read, kDiscExtractBytes (the four files whole: 4,184 MB) when that is not known.
 inline constexpr uint64_t kImportPeakBytes = uint64_t(3) << 30;
 inline constexpr uint64_t kDiscExtractBytes = uint64_t(4184) << 20;
 
@@ -98,9 +107,25 @@ enum class Outcome {
   kAsciiLimit,  // OP5; no producer yet: spec 11.6's fallback comes only if Task 7 Run 1 needs it
   kFailed,
   kDownloadFailed,  // the importer download (GetResult kDownloadFailed): detail = the reason, asset = the pin's name
-  kUnpackFailed     // the importer download's unpack or swap (GetResult kUnpackFailed): detail = the entry or reason
+  kUnpackFailed,    // the importer download's unpack or swap (GetResult kUnpackFailed): detail = the entry or reason
+  kKeptInstalled    // the import ended ready, but some costumes failed and the library in use has more: that one stays
 };
 enum class Stage { kChoose, kQueued, kRunning, kResult };
+
+// What the importer's report (the path on its "@result ready" line) says went wrong: the different costumes of its
+// "failed" list (one that failed on both routes counts once) and its "plan_failures" (one entry for each character
+// whose costumes were all left out). Its "skipped" list is not counted: it only ever holds ein05, whose conversion is
+// known to fail (convert.py EIN05_SKIP), so a complete import has that entry too.
+struct ImportFailures {
+  int costumes = 0;
+  int characters = 0;
+  bool any() const { return costumes > 0 || characters > 0; }
+};
+// nullopt when the report is missing, is not JSON or has no "failed" list.
+std::optional<ImportFailures> ReadFailures(const std::filesystem::path& report);
+// "3 costumes could not be converted", "The costumes of 1 character could not be converted", or "3 costumes and all
+// those of 1 character could not be converted".
+std::string FailedText(const ImportFailures& failures);
 
 struct Result {
   Outcome outcome = Outcome::kRunning;
@@ -114,6 +139,9 @@ struct Result {
   std::string asset;                      // kDownloadFailed: the pin's asset name (the manual route's file)
   // kDownloadFailed / kUnpackFailed: GetResult::cause, copied by the worker; picks ResultLinesFor's advice sentence
   doa2u_importer::FailCause cause = doa2u_importer::FailCause::kNone;
+  ImportFailures failures;                  // kReady and kKeptInstalled: what the report says failed
+  // kKeptInstalled: this import's costumes, and those of the library kept; both 0 when they could not be compared
+  int new_costumes = 0, kept_costumes = 0;
 };
 
 // What the worker shows while it runs. step kImporter carries the importer's last @phase word and @progress numbers
@@ -183,6 +211,9 @@ struct Effects {
   // (StartChildJob, whose ChildJob holds only its own handles, and a lambda calling ExtractDoa2uFiles capture nothing).
   StartJobFn start_job;                                   // empty: kFailed
   ExtractFn extract_disc;                                 // empty: an image source is kFailed
+  // The bytes extract_disc would write for the image (Doa2uExtractBytes), asked once by Start on the UI thread; empty
+  // or nullopt: kDiscExtractBytes.
+  std::function<std::optional<uint64_t>(const std::filesystem::path&)> disc_bytes;
   std::function<void(std::function<void()>)> run_async;   // runs the worker on another thread; empty: kFailed
   // Back to the UI thread. Called with the Run's mutex held, so it must never wait for the UI thread to run anything
   // (CallInUIThread queues; on Win32 it retries PostMessage while the queue is full, a wait for room in the queue, not
@@ -269,7 +300,7 @@ class Flow {
   friend struct FlowBridge;
   void Log(const std::string& line) const;
   void Launch();
-  // The G8 check (Start, and Tick's re-check): the user data's drive needs kImportPeakBytes (+ kDiscExtractBytes for an
+  // The G8 check (Start, and Tick's re-check): the user data's drive needs kImportPeakBytes (+ disc_bytes_ for an
   // image); with a download due, the game folder's drive needs pin zip_bytes + unpacked_bytes (spec 4.4): on the same
   // drive (SameDrive) the two add up in one check, else a second check on the exe folder (space_folder = it). False
   // after Finish(kNoSpace). A free size that is unknown skips that check (logged).
@@ -282,6 +313,7 @@ class Flow {
   Stage stage_ = Stage::kChoose;
   std::filesystem::path source_, last_dir_, game_root_, user_data_, exe_folder_;
   bool image_ = false;
+  uint64_t disc_bytes_ = 0;  // what the extract of the image writes (0: a folder source); set by Start
   doa2u_importer::Need need_ = doa2u_importer::Need::kUse;  // Start's Decide (P15); the worker acts on it
   std::optional<std::string> download_note_;               // DownloadNote's cache; reset by Finish
   Progress progress_;
@@ -359,13 +391,26 @@ std::filesystem::path DiscFolder(const std::filesystem::path& user_data);    // 
 // Plan-check B2: the "library_version" integer of a version file (`"library_version": <digits>`, spaces allowed
 // around the colon), from at most its first 4096 bytes; nullopt when missing, unreadable or not matched.
 std::optional<int> ReadLibraryVersion(const std::filesystem::path& file);
+std::optional<int> ReadConversionVersion(const std::filesystem::path& file);  // "conversion_version", the same way
 std::filesystem::path InstalledVersionFile(const std::filesystem::path& user_data);  // <ud>/costumes/doa2u/doa2u-import.json
 std::filesystem::path BundledVersionFile(const std::filesystem::path& exe_folder);   // <exe>/doa2u/importer/doa2u_importer/data/version.json
-// kReimportLine when both versions read and the installed one is below the bundled one; "" otherwise. The bundled one
-// is pin_library_version when it has a value (a release exe: the pin's, P10, so the note shows before the download),
-// else BundledVersionFile(exe_folder) as read by ReadLibraryVersion (a self-built exe).
+// kReimportLine when the installed library's version file reads and its library_version or its conversion_version (what
+// a fix of the converted models raises) is below the bundled one; "" otherwise. An installed file without a
+// conversion_version counts as older than every one. The bundled library_version is pin_library_version when it has a
+// value (a release exe: the pin's, P10, so the note shows before the download), else BundledVersionFile(exe_folder)'s (a
+// self-built exe); the bundled conversion_version is pin_conversion_version (PinConversionVersion), else that file's. A
+// bundled version that cannot be read is not compared.
 std::string ReimportNote(const std::filesystem::path& user_data, const std::filesystem::path& exe_folder,
-                         std::optional<int> pin_library_version = std::nullopt);
+                         std::optional<int> pin_library_version = std::nullopt,
+                         std::optional<int> pin_conversion_version = std::nullopt);
+// The rule itself over the two version files (DOA3's note uses it too).
+bool ReimportNoteFor(const std::filesystem::path& installed_file, const std::filesystem::path& bundled_file,
+                     std::optional<int> pin_library_version, std::optional<int> pin_conversion_version);
+// The pin's conversion_version while the next import would download the importer first (Decide: kDownload), so the note
+// shows before that download. nullopt otherwise: the importer in place is the one the next import runs, and its own
+// version.json is what that import would write (so a tree ahead of its pinned importer never shows the note for ever).
+std::optional<int> PinConversionVersion(const std::filesystem::path& exe_folder,
+                                        const std::optional<doa2u_importer::Pin>& pin);
 
 struct StartupDoa2u {
   bool offer;

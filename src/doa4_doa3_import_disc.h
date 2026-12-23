@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 
 #include "doa4_xdvdfs.h"
@@ -58,5 +59,10 @@ DiscResult ExtractDoa3FilesFrom(xdvdfs::Source& source, const std::string& image
                                 const std::filesystem::path& target_dir, std::function<bool()> cancelled,
                                 std::function<void(uint64_t done, uint64_t total)> progress,
                                 uint64_t chunk = kDiscChunk);
+
+// The bytes the extract of this image writes into an empty target (its progress total), for the free-space check: a
+// loadfile.afs that shrinks to its costume entries counts at that size, one that is copied whole at its full size. 0
+// for a disc the extract refuses as kNotDoa3 (it writes nothing); nullopt when the image or its tables cannot be read.
+std::optional<uint64_t> Doa3ExtractBytes(const std::filesystem::path& image);
 
 }  // namespace doa4::doa3_import

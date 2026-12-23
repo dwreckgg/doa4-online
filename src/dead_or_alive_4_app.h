@@ -556,6 +556,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
                          std::function<bool()> cancelled, std::function<void(uint64_t, uint64_t)> progress) {
       return doa4::doa2u_import::ExtractDoa2uFiles(image, target, std::move(cancelled), std::move(progress));
     };
+    fx.disc_bytes = doa4::doa2u_import::Doa2uExtractBytes;
     fx.run_async = [this](std::function<void()> work) {
       // Never over a joinable thread: a Start runs only from kChoose or kResult, so the previous worker has posted its
       // result and is ending; the join waits for that.
@@ -665,7 +666,8 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       // P10: a release exe compares with its pin's library_version, a self-built one with the bundled version.json.
       const std::optional<doa4::doa2u_importer::Pin> pin = doa4::doa2u_importer::GameReleasePin();
       doa2u_info_.reimport_note = doa4::doa2u_import::ReimportNote(
-          user_data_, ExeFolder(), pin ? std::optional<int>(pin->library_version) : std::nullopt);
+          user_data_, ExeFolder(), pin ? std::optional<int>(pin->library_version) : std::nullopt,
+          doa4::doa2u_import::PinConversionVersion(ExeFolder(), pin));
     }
     doa4::MenuHost::Doa2uImportInfo info = doa2u_info_;
     info.game_root = SuitsGameRoot();
@@ -689,6 +691,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
                          std::function<bool()> cancelled, std::function<void(uint64_t, uint64_t)> progress) {
       return doa4::doa3_import::ExtractDoa3Files(image, target, std::move(cancelled), std::move(progress));
     };
+    fx.disc_bytes = doa4::doa3_import::Doa3ExtractBytes;
     fx.run_async = [this](std::function<void()> work) {
       if (doa3_worker_.joinable()) doa3_worker_.join();
       doa3_worker_ = std::thread(std::move(work));
@@ -746,7 +749,10 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     if (!doa3_notes_ready_ && doa3_swap_done_.load()) {
       doa3_notes_ready_ = true;
       doa3_info_.swap_problem = doa3_swap_problem_;
-      doa3_info_.reimport_note = doa4::doa3_import::ReimportNote(user_data_, ExeFolder());
+      // The pin's library_version is DOA2U's; DOA3's comes from the bundled version.json.
+      doa3_info_.reimport_note = doa4::doa3_import::ReimportNote(
+          user_data_, ExeFolder(), std::nullopt,
+          doa4::doa3_import::PinConversionVersion(ExeFolder(), doa4::doa2u_importer::GameReleasePin()));
     }
     doa4::MenuHost::Doa3ImportInfo info = doa3_info_;
     info.game_root = SuitsGameRoot();
@@ -4606,13 +4612,13 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       const std::string why = doa4::doa2u_import::CompleteSwapAtStart(
           UserData(), [](const std::string& line) { REXLOG_INFO("[doa4][DOA2U] {}", line); });
       if (!why.empty()) {
-        REXLOG_WARN("[doa4][DOA2U] the finished import could not be put in place: {}", why);
+        REXLOG_WARN("[doa4][DOA2U] the finished import: {}", why);
         doa2u_swap_problem_ = why;  // Task 5 shows it in the Extras note
       }
       const std::string doa3_why = doa4::doa3_import::CompleteSwapAtStart(
           UserData(), [](const std::string& line) { REXLOG_INFO("[doa4][DOA3] {}", line); });
       if (!doa3_why.empty()) {
-        REXLOG_WARN("[doa4][DOA3] the finished import could not be put in place: {}", doa3_why);
+        REXLOG_WARN("[doa4][DOA3] the finished import: {}", doa3_why);
         doa3_swap_problem_ = doa3_why;
       }
     }

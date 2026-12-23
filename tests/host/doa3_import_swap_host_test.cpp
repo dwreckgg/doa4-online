@@ -7,6 +7,7 @@
 // Prints "PASSED: N checks, 0 failures" (or FAILED) as its last line.
 
 #include "../../src/doa4_doa3_import_swap.h"
+#include "../../src/doa4_gamefiles.h"  // Sha1Hex, for the marker of a manifest made here
 
 #include <chrono>
 #include <cstdio>
@@ -129,6 +130,44 @@ imp::SwapSeams Fixed() {
   imp::SwapSeams s;
   s.stamp = [] { return kStamp; };
   return s;
+}
+
+// 0.4.46 review B4 (LibraryProblem's own rows are in the DOA2U suite).
+void TestDamagedLibrary() {
+  Group("a finished library with a damaged file is not put in place");
+  const Paths p(Row("damaged"));
+  const std::string manifest = "doa4-costumes 2\nfile a.tpr 3 " + kAbcHex + "\noutfit 1 a 1 none\nbody a.tpr a.tpr\n";
+  WriteAll(p.N / "manifest.txt", manifest);
+  WriteAll(p.N / "a.tpr", std::string(3, '\0'));
+  WriteAll(p.M, doa4::gamefiles::Sha1Hex(manifest.data(), manifest.size()) + "\n");
+  MakeC(p);
+  const auto library = Snap(p.N), in_use = Snap(p.C);
+  Log log;
+  CHECK(imp::CompleteSwapAtStart(p.ud, log.Fn(), Fixed()) ==
+        "The new DOA3 costumes are damaged (a.tpr does not hold what the import wrote) and were not put in place; the "
+        "previous ones stay in use. Import them again");
+  CHECK(Snap(p.C) == in_use);
+  CHECK(Snap(p.old / ("doa3.new-" + kStamp)) == library);
+  CHECK(!fs::exists(p.N) && !fs::exists(p.M));
+  CHECK(imp::CompleteSwapAtStart(p.ud, log.Fn(), Fixed()).empty());  // said once
+}
+
+// 0.4.46 review B5 (the rest of its rows are in the DOA2U suite): DOA3's names, and DOA2U's folders are not touched.
+void TestSetAside() {
+  Group("a finished library set aside before another import, then put in place");
+  const Paths p(Row("aside"));
+  MakeN(p);
+  MakeGoodM(p);
+  WriteAll(p.work / "doa2u.new" / "manifest.txt", "abc");
+  WriteAll(p.work / "doa2u.ready", kAbcHex + "\n");
+  CHECK(imp2::SetFinishedAside(imp::kSwapGame, p.ud, nullptr, Fixed()).empty());
+  CHECK(!fs::exists(p.N) && !fs::exists(p.M));
+  CHECK(ReadAll(p.work / "doa3.finished" / "new.txt") == "the new DOA3 library");
+  CHECK(ReadAll(p.work / "doa3.finished.ready") == kAbcHex + "\n");
+  CHECK(fs::exists(p.work / "doa2u.new") && fs::exists(p.work / "doa2u.ready"));
+  CHECK(imp::CompleteSwapAtStart(p.ud, nullptr, Fixed()).empty());
+  CHECK(ReadAll(p.C / "new.txt") == "the new DOA3 library");
+  CHECK(!fs::exists(p.costumes / "doa2u"));
 }
 
 void TestNWithMatchingMNoC() {
@@ -570,6 +609,8 @@ int main() {
     std::printf("FAILED: %d checks, %d failures\n", g_checks, 1);
     return 1;
   }
+  TestDamagedLibrary();
+  TestSetAside();
   TestNWithMatchingMNoC();
   TestNWithMatchingMAndC();
   TestMWithoutN();

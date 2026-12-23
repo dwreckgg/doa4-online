@@ -14,7 +14,7 @@
 #include <thread>
 
 #include "doa4_doa2u_import_runner.h"
-#include "doa4_doa2u_import_swap.h"
+#include "doa4_doa3_import_swap.h"
 #include "doa4_utf8.h"
 
 namespace doa4::doa3_import {
@@ -215,6 +215,10 @@ struct FlowBridge {
     std::shared_ptr<Job> job;
     std::string error;
     const fs::path marker = ReadyMarker(R.user_data);
+    // As the DOA2U flow: a finished import that no start has put in place yet must outlive a cancel of this one.
+    const std::string aside = doa2u_import::SetFinishedAside(
+        kSwapGame, R.user_data, [&run](const std::string& line) { PostLog(run, line); });
+    if (!aside.empty()) PostLog(run, aside + ": the importer moves that finished import to costumes_old");
     const std::optional<Seen> marker_before = SeeMarker(marker);
     if (R.start_job) {
       try {
@@ -257,7 +261,13 @@ struct FlowBridge {
     }
     Result r = JudgeChild(lines, job->exit_code(), R.cancel.load());
     r.log = job->log_path();
-    if (r.outcome != Outcome::kReady) DropMarker(run, marker, marker_before);
+    if (r.outcome == Outcome::kReady) CheckFailures(run, r);
+    if (r.outcome == Outcome::kKeptInstalled) {
+      // The marker stays when it cannot be removed: the next start then installs the new library, as kReady says.
+      if (!DropMarker(run, marker, marker_before, "the installed costumes are kept")) r.outcome = Outcome::kReady;
+    } else if (r.outcome != Outcome::kReady) {
+      DropMarker(run, marker, marker_before, "the import did not end ready");
+    }
     {
       std::lock_guard<std::mutex> lock(R.m);
       R.job.reset();
@@ -314,17 +324,50 @@ struct FlowBridge {
     return Make(Outcome::kFailed, "the importer download ended with an unknown result");
   }
 
-  static void DropMarker(const std::shared_ptr<Run>& run, const fs::path& marker, const std::optional<Seen>& before) {
-    std::error_code ec;
-    if (!fs::exists(marker, ec)) return;
-    const std::optional<Seen> now = SeeMarker(marker);
-    if (before && now && *before == *now) return;
-    if (!fs::remove(marker, ec) || ec) {
-      PostLog(run, "could not remove " + Utf8(marker) + " (" + (ec ? ec.message() : std::string("not removed")) +
-                       "): the next start may put the unfinished import's costumes in place");
+  // As the DOA2U flow's: some costumes failed and the new library has fewer costumes or looks than the installed one ->
+  // kKeptInstalled; also when either manifest cannot be read now.
+  static void CheckFailures(const std::shared_ptr<Run>& run, Result& r) {
+    const std::optional<ImportFailures> failures = ReadFailures(r.report);
+    if (!failures) {
+      PostLog(run, "the import report " + Utf8(r.report) + " could not be read: costumes that failed are not counted");
       return;
     }
-    PostLog(run, Utf8(marker) + " removed (the import did not end ready; its doa3.new is left alone at the next start)");
+    r.failures = *failures;
+    if (!failures->any()) return;
+    PostLog(run, FailedText(*failures) + " (named in " + Utf8(r.report) + ")");
+    using doa2u_import::LibrarySize;
+    const std::optional<LibrarySize> made =
+        doa2u_import::CountCostumes(run->user_data / "costumes_work" / "doa3.new");
+    const std::optional<LibrarySize> have = doa2u_import::CountInstalled(
+        kSwapGame, run->user_data, [&run](const std::string& line) { PostLog(run, line); });
+    if (!have || (made && !made->Less(*have))) return;
+    r.outcome = Outcome::kKeptInstalled;
+    if (!made || have->unread) {
+      PostLog(run, std::string("the ") + (made ? "installed" : "new") + " library's manifest.txt cannot be read, so the "
+                       "two cannot be compared: the installed one stays");
+      return;
+    }
+    PostLog(run, "the new library has " + std::to_string(made->costumes) + " costumes and " +
+                     std::to_string(made->looks) + " looks, the installed one " + std::to_string(have->costumes) +
+                     " and " + std::to_string(have->looks) + ": the installed one stays");
+    r.new_costumes = made->costumes;
+    r.kept_costumes = have->costumes;
+  }
+
+  // True when no ready marker is left.
+  static bool DropMarker(const std::shared_ptr<Run>& run, const fs::path& marker, const std::optional<Seen>& before,
+                         const std::string& why) {
+    std::error_code ec;
+    if (!fs::exists(marker, ec)) return true;
+    const std::optional<Seen> now = SeeMarker(marker);
+    if (before && now && *before == *now) return false;
+    if (!fs::remove(marker, ec) || ec) {
+      PostLog(run, "could not remove " + Utf8(marker) + " (" + (ec ? ec.message() : std::string("not removed")) +
+                       "): the next start may put this import's costumes in place");
+      return false;
+    }
+    PostLog(run, Utf8(marker) + " removed (" + why + "; the new doa3.new is left alone at the next start)");
+    return true;
   }
 };
 
@@ -407,11 +450,26 @@ std::vector<std::string> ResultLinesFor(const Result& r, const fs::path& user_da
       break;
     case Outcome::kReady:
       lines.emplace_back(kReadyLine);
+      if (r.failures.any()) {
+        lines.push_back(FailedText(r.failures) + ". Importing again after the restart may fix it.");
+      }
       lines.emplace_back(kRestartLine);
       if (r.old_folders > 0) {
         lines.push_back("Earlier DOA3 costume copies in " + Utf8(user_data / "costumes_old") + " take " +
                         FormatMB(r.old_bytes) + ".");
       }
+      break;
+    case Outcome::kKeptInstalled:
+      lines.push_back(FailedText(r.failures) +
+                      (r.kept_costumes == 0
+                           ? std::string(", and this import could not be compared with the costumes you have")
+                       : r.new_costumes < r.kept_costumes
+                           ? ", so this import has fewer costumes (" + std::to_string(r.new_costumes) +
+                                 ") than the ones you have (" + std::to_string(r.kept_costumes) + ")"
+                           : std::string(", so this import has fewer costumes or hairstyles than the ones you have")) +
+                      ". The ones you have stay in use.");
+      lines.emplace_back("Importing again may fix it.");
+      if (!r.log.empty()) lines.push_back("Log: " + Utf8(r.log));
       break;
     case Outcome::kCancelled:
       lines.emplace_back(kCancelledLine);
@@ -571,6 +629,8 @@ std::string_view OutcomeName(Outcome outcome) {
       return "kDownloadFailed";
     case Outcome::kUnpackFailed:
       return "kUnpackFailed";
+    case Outcome::kKeptInstalled:
+      return "kKeptInstalled";
   }
   return "kUnknown";
 }
@@ -621,12 +681,18 @@ fs::path BundledVersionFile(const fs::path& exe_folder) {
   return exe_folder / "doa2u" / "importer" / "doa3_importer" / "data" / "version.json";
 }
 
-std::string ReimportNote(const fs::path& user_data, const fs::path& exe_folder, std::optional<int> pin_library_version) {
-  const std::optional<int> installed = ReadLibraryVersion(InstalledVersionFile(user_data));
-  const std::optional<int> bundled =
-      pin_library_version ? pin_library_version : ReadLibraryVersion(BundledVersionFile(exe_folder));
-  if (installed && bundled && *installed < *bundled) return std::string(kReimportLine);
-  return {};
+std::optional<int> PinConversionVersion(const fs::path& exe_folder, const std::optional<doa2u_importer::Pin>& pin) {
+  if (!pin || pin->doa3_conversion_version <= 0) return std::nullopt;
+  if (DecideDoa3(exe_folder, pin) != doa2u_importer::Need::kDownload) return std::nullopt;
+  return pin->doa3_conversion_version;
+}
+
+std::string ReimportNote(const fs::path& user_data, const fs::path& exe_folder, std::optional<int> pin_library_version,
+                         std::optional<int> pin_conversion_version) {
+  return doa2u_import::ReimportNoteFor(InstalledVersionFile(user_data), BundledVersionFile(exe_folder),
+                                       pin_library_version, pin_conversion_version)
+             ? std::string(kReimportLine)
+             : std::string();
 }
 
 StartupDoa3 DecideStartup(bool lobby, bool pending, bool first_run_shown) {
@@ -748,6 +814,12 @@ bool Flow::Start(const fs::path& game_root, const fs::path& user_data, const fs:
     Finish(Make(Outcome::kNoWriteAccess, Utf8(work) + (ec_make ? ": " + ec_make.message() : std::string())));
     return true;
   }
+  disc_bytes_ = 0;
+  if (image_) {
+    const std::optional<uint64_t> bytes = fx_.disc_bytes ? fx_.disc_bytes(source_) : std::nullopt;
+    disc_bytes_ = bytes.value_or(kDiscExtractBytes);
+    Log("the disc extract writes " + FormatMB(disc_bytes_) + (bytes ? "" : " at most (its size is not known)"));
+  }
   if (!SpaceOk()) return true;
 
   if (fx_.save_pending) {
@@ -775,7 +847,7 @@ void Flow::Tick() {
 }
 
 bool Flow::SpaceOk() {
-  uint64_t need = kImportPeakBytes + (image_ ? kDiscExtractBytes : 0);
+  uint64_t need = kImportPeakBytes + disc_bytes_;
   uint64_t game_need = 0;
   if (need_ == doa2u_importer::Need::kDownload && fx_.pin) game_need = fx_.pin->zip_bytes + fx_.pin->unpacked_bytes;
   const bool same_drive = game_need > 0 && doa2u_importer::SameDrive(user_data_, exe_folder_);

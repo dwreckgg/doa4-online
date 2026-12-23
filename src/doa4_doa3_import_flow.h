@@ -26,10 +26,12 @@ using Job = doa2u_import::Job;
 using StartJobFn = doa2u_import::StartJobFn;
 using GetImporterFn = doa2u_import::GetImporterFn;
 using EtaSample = doa2u_import::EtaSample;
+using ImportFailures = doa2u_import::ImportFailures;
 
 using doa2u_import::EtaFromSamples;
 using doa2u_import::EtaSeconds;
 using doa2u_import::EtaText;
+using doa2u_import::FailedText;
 using doa2u_import::FormatMB;
 using doa2u_import::kEtaMaxS;
 using doa2u_import::kEtaMinJobs;
@@ -37,6 +39,8 @@ using doa2u_import::kEtaMinS;
 using doa2u_import::kEtaWindowS;
 using doa2u_import::kWindows;
 using doa2u_import::PythonExe;
+using doa2u_import::ReadConversionVersion;
+using doa2u_import::ReadFailures;
 using doa2u_import::ReadLibraryVersion;
 using doa2u_import::StartChildJob;
 using doa2u_import::SteadySeconds;
@@ -66,7 +70,9 @@ inline constexpr std::string_view kOfferSkipButton = "Start without DOA3 costume
 inline constexpr std::string_view kChosenPrefix = "DOA3 costumes from: ";
 
 // ---- Free space -----------------------------------------------------------------------------------------------------
-// DOA3 has 91 models (~1/3 of DOA2U's 255) and disc image copies ~422 MiB (loadfile.afs ~418 MiB + Default.xbe ~4 MiB).
+// DOA3 has 91 models (~1/3 of DOA2U's 255). An image source adds what its extract writes (Effects::disc_bytes): the
+// costume entries of loadfile.afs and Default.xbe, or kDiscExtractBytes when that is not known (both files whole are
+// ~422 MiB: loadfile.afs ~418 MiB + Default.xbe ~4 MiB).
 inline constexpr uint64_t kImportPeakBytes = uint64_t(2) << 30;
 inline constexpr uint64_t kDiscExtractBytes = uint64_t(512) << 20;
 
@@ -84,7 +90,8 @@ enum class Outcome {
   kAsciiLimit,
   kFailed,
   kDownloadFailed,
-  kUnpackFailed
+  kUnpackFailed,
+  kKeptInstalled  // the import ended ready, but some costumes failed and the library in use has more: that one stays
 };
 enum class Stage { kChoose, kQueued, kRunning, kResult };
 
@@ -99,6 +106,9 @@ struct Result {
   std::filesystem::path space_folder;
   std::string asset;
   doa2u_importer::FailCause cause = doa2u_importer::FailCause::kNone;
+  ImportFailures failures;                  // kReady and kKeptInstalled: what the report says failed
+  // kKeptInstalled: this import's costumes, and those of the library kept; both 0 when they could not be compared
+  int new_costumes = 0, kept_costumes = 0;
 };
 
 struct Progress {
@@ -118,6 +128,7 @@ struct Effects {
   std::function<std::optional<std::filesystem::path>(const std::filesystem::path&)> pick_iso, pick_folder;
   StartJobFn start_job;
   ExtractFn extract_disc;
+  std::function<std::optional<uint64_t>(const std::filesystem::path&)> disc_bytes;  // Doa3ExtractBytes; as DOA2U's
   std::function<void(std::function<void()>)> run_async;
   std::function<void(std::function<void()>)> post;
   std::function<std::string(bool)> save_pending;                        // doa4_doa3_import_pending
@@ -180,6 +191,7 @@ class Flow {
   Stage stage_ = Stage::kChoose;
   std::filesystem::path source_, last_dir_, game_root_, user_data_, exe_folder_;
   bool image_ = false;
+  uint64_t disc_bytes_ = 0;  // what the extract of the image writes (0: a folder source)
   doa2u_importer::Need need_ = doa2u_importer::Need::kUse;
   std::optional<std::string> download_note_;
   Progress progress_;
@@ -221,8 +233,13 @@ doa2u_importer::Need DecideDoa3(const std::filesystem::path& exe_folder, const s
 
 std::filesystem::path InstalledVersionFile(const std::filesystem::path& user_data);
 std::filesystem::path BundledVersionFile(const std::filesystem::path& exe_folder);
+// doa2u_import::ReimportNote's rule over DOA3's two version files. Model fixes raise only DOA3's conversion_version.
 std::string ReimportNote(const std::filesystem::path& user_data, const std::filesystem::path& exe_folder,
-                         std::optional<int> pin_library_version = std::nullopt);
+                         std::optional<int> pin_library_version = std::nullopt,
+                         std::optional<int> pin_conversion_version = std::nullopt);
+// doa2u_import::PinConversionVersion with DecideDoa3 and the pin's doa3_conversion_version.
+std::optional<int> PinConversionVersion(const std::filesystem::path& exe_folder,
+                                        const std::optional<doa2u_importer::Pin>& pin);
 
 struct StartupDoa3 {
   bool offer;

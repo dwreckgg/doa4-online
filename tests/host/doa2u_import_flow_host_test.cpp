@@ -19,8 +19,13 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#if defined(_WIN32)
+#include <share.h>  // _SH_DENYRW
+#endif
 
 #include "../../src/doa4_doa2u_import_runner.h"
+#include "../../src/doa4_doa2u_import_swap.h"
+#include "../../src/doa4_gamefiles.h"  // Sha1Hex, for a ready marker
 #include "../../src/doa4_utf8.h"
 
 static int g_failures = 0;
@@ -141,11 +146,15 @@ struct FakeJob : Job {
   bool until_kill = false;
   int kills_needed = 1;
   mutable size_t next = 0;
+  std::function<void()> writes;  // called at the first running() call: the files the importer leaves (N, M, its report)
   fs::path marker;  // OP-SDD39 (A I-1): non-empty: the first running() call writes it, as importer.py's write_ready
   Clock::time_point safety = Clock::now() + std::chrono::seconds(4);
   ~FakeJob() override { st->destroyed = true; }
   bool running() const override {
-    if (++st->running_calls == 1 && !marker.empty()) WriteFile(marker, "0123456789abcdef0123456789abcdef01234567\n");
+    if (++st->running_calls == 1) {
+      if (writes) writes();
+      if (!marker.empty()) WriteFile(marker, "0123456789abcdef0123456789abcdef01234567\n");
+    }
     if (next < chunks.size()) {
       std::ofstream f(log, std::ios::binary | std::ios::app);
       f << chunks[next++];
@@ -179,6 +188,7 @@ struct Fake {
   bool until_kill = false;
   int kills_needed = 1;
   std::string log_suffix;  // the job creates <stem><suffix>.log instead of the requested name
+  std::function<void()> writes;  // FakeJob::writes
   fs::path marker;         // the job writes it at its first running() call (FakeJob::marker)
   bool start_throw = false, start_null = false;
   std::shared_ptr<JobState> job = std::make_shared<JobState>();
@@ -270,6 +280,7 @@ struct Fake {
       j->exit = exit;
       j->until_kill = until_kill;
       j->kills_needed = kills_needed;
+      j->writes = writes;
       j->marker = marker;
       return j;
     };
@@ -643,7 +654,7 @@ static void TestResultLines() {
   for (Outcome o : {Outcome::kRunning, Outcome::kReady, Outcome::kCancelled, Outcome::kWrongDoa2u,
                     Outcome::kGameFilesDiffer, Outcome::kNoSpace, Outcome::kNoWriteAccess, Outcome::kReadError,
                     Outcome::kMissingImporter, Outcome::kUnsupported, Outcome::kAsciiLimit, Outcome::kFailed,
-                    Outcome::kDownloadFailed, Outcome::kUnpackFailed}) {
+                    Outcome::kDownloadFailed, Outcome::kUnpackFailed, Outcome::kKeptInstalled}) {
     CHECK(OutcomeName(o).size() > 1 && OutcomeName(o)[0] == 'k' && OutcomeName(o) != "kUnknown");
   }
   CHECK(OutcomeName(Outcome::kGameFilesDiffer) == "kGameFilesDiffer");
@@ -1401,6 +1412,74 @@ static void TestStartChecks() {
     CHECK(flow.Start(e.game, e.ud, e.exe));
     CHECK(flow.result() && flow.result()->outcome == Outcome::kReady);
   }
+  g_row = "flow_space_iso_planned";  // 0.4.46 review B3: the extract's own size, not the four whole files
+  {
+    Env e = MakeEnv("space_iso_planned");
+    const fs::path iso = e.root / "d.iso";
+    WriteFile(iso, "x");
+    const uint64_t extract = uint64_t(150) << 20;
+    Fake f;
+    f.free = kImportPeakBytes + extract - 1;
+    f.chunks = kReadyChunks;
+    int asked = 0;
+    std::optional<uint64_t> bytes = extract;
+    Effects fx = f.Make();
+    fx.disc_bytes = [&](const fs::path& image) {
+      ++asked;
+      CHECK(image == iso);
+      return bytes;
+    };
+    Flow flow(fx);
+    flow.SetSource(iso);
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kNoSpace);
+    CHECK(flow.result() && flow.result()->bytes_needed == kImportPeakBytes + extract);
+    CHECK(f.extracts == 0);
+    f.free = kImportPeakBytes + extract;  // about 4 GB less than the whole files would ask for
+    flow.Back();
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kReady);
+    CHECK(f.extracts == 1);
+    bytes = std::nullopt;  // the image cannot be read: the whole files, as before
+    flow.Back();
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kNoSpace);
+    CHECK(flow.result() && flow.result()->bytes_needed == kImportPeakBytes + kDiscExtractBytes);
+    CHECK(asked == 3);
+    // a folder source never asks, also after an image
+    f.free = kImportPeakBytes;
+    flow.Back();
+    flow.SetSource(e.src);
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kReady);
+    CHECK(asked == 3);
+  }
+  g_row = "flow_space_iso_queued";  // Tick's re-check uses the same number and does not read the disc again
+  {
+    Env e = MakeEnv("space_iso_queued");
+    const fs::path iso = e.root / "d.iso";
+    WriteFile(iso, "x");
+    Fake f;
+    f.swap = false;
+    f.free = kImportPeakBytes + 1000;
+    f.chunks = kReadyChunks;
+    int asked = 0;
+    Effects fx = f.Make();
+    fx.disc_bytes = [&](const fs::path&) {
+      ++asked;
+      return std::optional<uint64_t>(1000);
+    };
+    Flow flow(fx);
+    flow.SetSource(iso);
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.stage() == Stage::kQueued);
+    f.swap = true;
+    f.free = kImportPeakBytes + 999;
+    flow.Tick();
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kNoSpace);
+    CHECK(flow.result() && flow.result()->bytes_needed == kImportPeakBytes + 1000);
+    CHECK(asked == 1);
+  }
   g_row = "flow_space_unknown";
   {
     Env e = MakeEnv("space_unknown");
@@ -1935,6 +2014,440 @@ static void TestReadyMarker() {
   }
 }
 
+// ---- Failed costumes (0.4.46 review B1) ------------------------------------------------------------------------------
+// The importer's report as importer.py writes it (json.dump, indent=1, sort_keys=True; this text is json.dumps' own
+// output for a cut-down report): kas04 failed on both routes, gen03 on one, ein05 is the known skip every import has.
+// The reasons hold quotes, brackets and the word "failed", and conversions.*.totals.failed is another "failed" key.
+static const std::string kReportHead = R"JSON({
+ "actions": [],
+ "archived_previous": null,
+ "conversions": {
+  "editor": {
+   "report": "C:\\ud\\x.json",
+   "totals": {
+    "failed": 3,
+    "skipped": 1
+   }
+  }
+ },
+)JSON";
+static const std::string kReportFailed = R"JSON( "failed": [
+  {
+   "asset": "kas04",
+   "reason": "failed twice: attempt 1: \"failed\": [ ] } \\ end",
+   "route": "editor"
+  },
+  {
+   "asset": "kas04",
+   "reason": "failed twice: timeout",
+   "route": "pivot"
+  },
+  {
+   "asset": "gen03",
+   "reason": "\u00dc \"",
+   "route": "editor"
+  }
+ ],
+)JSON";
+static const std::string kReportNoneFailed = " \"failed\": [],\n";
+static const std::string kReportMid = R"JSON( "format": 1,
+ "library": {
+  "outfits": 240,
+  "per_character": {
+   "1": {
+    "outfits": 240
+   }
+  }
+ },
+)JSON";
+static const std::string kReportPlanFailures = R"JSON( "plan_failures": [
+  {
+   "character": 7,
+   "reason": "no body"
+  }
+ ],
+)JSON";
+static const std::string kReportNoPlanFailures = " \"plan_failures\": [],\n";
+static const std::string kReportTail = R"JSON( "plans_removed": true,
+ "result": "ready",
+ "seconds": 12.5,
+ "skipped": [
+  {
+   "asset": "ein05",
+   "reason": "ein05: skipped (known editor failure)",
+   "route": "editor"
+  }
+ ]
+}
+)JSON";
+static std::string ReportText(bool failed, bool plan_failures) {
+  return kReportHead + (failed ? kReportFailed : kReportNoneFailed) + kReportMid +
+         (plan_failures ? kReportPlanFailures : kReportNoPlanFailures) + kReportTail;
+}
+// A format 2 manifest with `outfits` costumes, its other lines holding the word too. `rows`: each costume's hairstyles.
+static std::string ManifestOf(int outfits, const std::string& rows = "none") {
+  std::string text = "doa4-costumes 2\n# outfit 9 old 1 none\nfile outfit.tpr 3 "  // the file holds "abc"
+                     "a9993e364706816aba3e25717850c26c9cd0d89d\n";
+  for (int i = 0; i < outfits; ++i) {
+    text += "outfit 1 kas" + std::to_string(i) + " 2 " + rows + "\nbody outfit.tpr outfit.tpr\nbody default\n";
+  }
+  return text;
+}
+
+static void TestReadFailures() {
+  g_row = "read_failures";
+  const fs::path root = Fresh("failures");
+  const auto read = [&](const std::string& text) {
+    WriteFile(root / "r.json", text);
+    return ReadFailures(root / "r.json");
+  };
+  auto f = read(ReportText(true, false));
+  CHECK(f && f->costumes == 2 && f->characters == 0 && f->any());  // kas04 once, gen03; never ein05
+  f = read(ReportText(true, true));
+  CHECK(f && f->costumes == 2 && f->characters == 1 && f->any());
+  f = read(ReportText(false, true));
+  CHECK(f && f->costumes == 0 && f->characters == 1 && f->any());
+  f = read(ReportText(false, false));  // a complete import: ein05 alone is skipped
+  CHECK(f && f->costumes == 0 && f->characters == 0 && !f->any());
+  f = read("{\"failed\":[{\"asset\":\"kas04\"},{\"asset\":\"kas05\"}],\"plan_failures\":[]}");  // no white space
+  CHECK(f && f->costumes == 2);
+  // no answer: missing, empty, cut short, not JSON, not a report
+  CHECK(!ReadFailures(root / "none.json"));
+  CHECK(!ReadFailures(fs::path()));
+  CHECK(!read(""));
+  const std::string whole = ReportText(true, true);
+  CHECK(!read(whole.substr(0, whole.size() - 3)));
+  CHECK(!read(whole.substr(0, whole.size() / 3)));
+  CHECK(!read("importer: done"));
+  CHECK(!read("[]"));
+  CHECK(!read(kReportHead + kReportMid + kReportNoPlanFailures + kReportTail));  // only totals has a "failed" key
+  CHECK(!read("{\"failed\": 3, \"plan_failures\": []}"));
+  // nested deeper than any report (whole JSON, so only the depth can refuse it), and far past what a stack holds
+  const auto nested = [](size_t n) { return std::string(n, '[') + std::string(n, ']'); };
+  CHECK(read("{\"actions\": " + nested(20) + ", \"failed\": []}"));
+  CHECK(!read("{\"actions\": " + nested(100) + ", \"failed\": []}"));
+  CHECK(!read("{\"actions\": " + nested(200000) + ", \"failed\": []}"));
+}
+
+static void TestFailedText() {
+  g_row = "failed_text";
+  const auto text = [](int costumes, int characters) {
+    ImportFailures f;
+    f.costumes = costumes;
+    f.characters = characters;
+    return FailedText(f);
+  };
+  CHECK(text(1, 0) == "1 costume could not be converted");
+  CHECK(text(3, 0) == "3 costumes could not be converted");
+  CHECK(text(0, 1) == "The costumes of 1 character could not be converted");
+  CHECK(text(0, 2) == "The costumes of 2 characters could not be converted");
+  CHECK(text(1, 1) == "1 costume and all those of 1 character could not be converted");
+  CHECK(text(3, 2) == "3 costumes and all those of 2 characters could not be converted");
+  Result r;
+  r.outcome = Outcome::kReady;
+  r.failures.costumes = 3;
+  CHECK_LINES(ResultLinesFor(r, "C:/ud"),
+              (Lines{S(kReadyLine), "3 costumes could not be converted. Importing again after the restart may fix it.",
+                     S(kRestartLine)}));
+  r.outcome = Outcome::kKeptInstalled;
+  r.new_costumes = 240;
+  r.kept_costumes = 255;
+  CHECK_LINES(ResultLinesFor(r, "C:/ud"),
+              (Lines{"3 costumes could not be converted, so this import has fewer costumes (240) than the ones you have "
+                     "(255). The ones you have stay in use.",
+                     "Importing again may fix it."}));
+  r.log = "C:/ud/x.log";
+  const Lines with_log = ResultLinesFor(r, "C:/ud");
+  CHECK(with_log.size() == 3 && with_log.back() == "Log: C:/ud/x.log");
+}
+
+// One run whose importer ends ready with a new library of `made` costumes and the report `report` ("" = none written),
+// over an installed library of `have` costumes (-1 = none).
+struct FailedRun {
+  Env e;
+  Fake f;
+  std::unique_ptr<Flow> flow;
+  fs::path N, M, C;
+  std::string made_rows = "none";
+  fs::path busy;  // a file that nothing else can read while the import is judged
+  std::FILE* alone = nullptr;
+  FailedRun(const std::string& what, int made, int have, const std::string& report, bool image = false,
+            const std::string& have_rows = "none") {
+    e = MakeEnv(what);
+    N = e.ud / "costumes_work" / "doa2u.new";
+    M = e.ud / "costumes_work" / "doa2u.ready";
+    C = e.ud / "costumes" / "doa2u";
+    if (have >= 0) {
+      WriteFile(C / "manifest.txt", ManifestOf(have, have_rows));
+      WriteFile(C / "outfit.tpr", "abc");
+    }
+    const fs::path report_path = e.ud / "costumes_work" / "doa2u-import-1.json";
+    f.chunks = {"@phase writing\n", "@phase ready\n@result ready " + doa4::Utf8Generic(report_path) + "\n"};
+    f.writes = [this, made, report, report_path] {
+      WriteFile(N / "manifest.txt", ManifestOf(made, made_rows));
+      WriteFile(M, "marker of the new library\n");
+      if (!report.empty()) WriteFile(report_path, report);
+      if (hold_marker) held.open(M, std::ios::binary);
+#if defined(_WIN32)
+      for (int i = 0; i < 100 && !busy.empty() && !alone; ++i) {  // the PC's own scanner may hold a file just written
+        if (i > 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        alone = _fsopen(busy.string().c_str(), "rb", _SH_DENYRW);
+      }
+      CHECK(busy.empty() || alone != nullptr);
+#endif
+    };
+    if (image) WriteFile(e.root / "d.iso", "x");
+    source = image ? e.root / "d.iso" : e.src;
+  }
+  fs::path source;
+  bool hold_marker = false;
+  std::ifstream held;
+  void Go() {
+    flow = std::make_unique<Flow>(f.Make());
+    flow->SetSource(source);
+    CHECK(flow->Start(e.game, e.ud, e.exe));
+    CHECK(flow->result().has_value());
+    if (alone) std::fclose(alone);
+    alone = nullptr;
+  }
+  bool Is(Outcome o) const { return flow->result() && flow->result()->outcome == o; }
+};
+
+static void TestFailedCostumes() {
+  g_row = "failed_smaller_kept";  // 4 made, 2 failed, 5 installed: the installed library stays
+  {
+    FailedRun x("failed_kept", 4, 5, ReportText(true, false), /*image=*/true);
+    const fs::path disc_file = DiscFolder(x.e.ud) / "DOA2" / "datahdd.afs";
+    WriteFile(disc_file, "kept for the retry");
+    x.Go();
+    CHECK(x.Is(Outcome::kKeptInstalled));
+    CHECK(!fs::exists(x.M));                                // the next start's swap leaves N alone
+    CHECK(ReadAll(x.N / "manifest.txt") == ManifestOf(4));  // N stays for the next import to use up
+    CHECK(ReadAll(x.C / "manifest.txt") == ManifestOf(5));
+    CHECK(x.flow->result() && x.flow->result()->failures.costumes == 2);
+    CHECK_LINES(x.flow->ResultLines(),
+                (Lines{"2 costumes could not be converted, so this import has fewer costumes (4) than the ones you have "
+                       "(5). The ones you have stay in use.",
+                       "Importing again may fix it.", "Log: " + doa4::Utf8(LogOf(x.e))}));
+    CHECK(x.flow->can_retry() && x.flow->back_offered());
+    CHECK(x.f.pending_calls == std::vector<bool>{true});  // the next start offers the import again
+    CHECK(fs::exists(disc_file));
+    CHECK(AnyHas(x.f.logs, "result kKeptInstalled"));
+  }
+  g_row = "failed_character_kept";  // a whole character missing counts as a failure too
+  {
+    FailedRun x("failed_character", 4, 5, ReportText(false, true));
+    x.Go();
+    CHECK(x.Is(Outcome::kKeptInstalled));
+    CHECK(!fs::exists(x.M));
+  }
+  g_row = "failed_not_smaller_installed";  // the same number as installed: put in place as always, and told
+  {
+    FailedRun x("failed_equal", 5, 5, ReportText(true, false));
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(ReadAll(x.M) == "marker of the new library\n");
+    CHECK_LINES(x.flow->ResultLines(),
+                (Lines{S(kReadyLine), "2 costumes could not be converted. Importing again after the restart may fix it.",
+                       S(kRestartLine)}));
+    CHECK(x.f.pending_calls == (std::vector<bool>{true, false}));
+  }
+  // The same number of costumes (or more), but a failed model took hairstyles with it: the installed library stays.
+  for (const int made : {5, 6}) {
+    g_row = made == 5 ? "failed_fewer_looks_kept" : "failed_fewer_looks_more_costumes";
+    FailedRun x("failed_looks", made, 5, ReportText(true, false), /*image=*/false, "h0,h1,none");
+    x.made_rows = "h0,none";
+    x.Go();
+    CHECK(x.Is(Outcome::kKeptInstalled));
+    CHECK(!fs::exists(x.M));
+    CHECK_LINES(x.flow->ResultLines(),
+                (Lines{"2 costumes could not be converted, so this import has fewer costumes or hairstyles than the ones "
+                       "you have. The ones you have stay in use.",
+                       "Importing again may fix it.", "Log: " + doa4::Utf8(LogOf(x.e))}));
+  }
+  g_row = "failed_installed_damaged";  // the installed library has a damaged file: the new one repairs it, though smaller
+  {
+    FailedRun x("failed_damaged", 4, 5, ReportText(true, false));
+    WriteFile(x.C / "outfit.tpr", std::string(3, '\0'));
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(fs::exists(x.M));
+    CHECK(AnyHas(x.flow->ResultLines(), "2 costumes could not be converted."));
+    CHECK(AnyHas(x.f.logs, "outfit.tpr does not hold what the import wrote"));
+  }
+#if defined(_WIN32)
+  // A file of the installed library cannot be read just now (another program holds it): not damage, so it stays.
+  for (const char* name : {"outfit.tpr", "manifest.txt"}) {
+    g_row = name[0] == 'o' ? "failed_installed_busy" : "failed_installed_busy_manifest";
+    FailedRun x("failed_busy", 4, 5, ReportText(true, false));
+    x.busy = x.C / name;
+    x.Go();
+    CHECK(x.Is(Outcome::kKeptInstalled));
+    CHECK(!fs::exists(x.M));
+    CHECK(AnyHas(x.flow->ResultLines(), name[0] == 'o' ? "fewer costumes (4) than the ones you have (5)."
+                                                       : "could not be compared with the costumes you have."));
+    CHECK(AnyHas(x.f.logs, std::string(name) + " cannot be read right now"));
+  }
+  // The new library's manifest cannot be read just now, so its size is not known: with failures the installed one stays.
+  g_row = "failed_new_busy";
+  {
+    FailedRun x("failed_new_busy", 1, 20, ReportText(true, false));
+    x.busy = x.N / "manifest.txt";
+    x.Go();
+    CHECK(x.Is(Outcome::kKeptInstalled));
+    CHECK(!fs::exists(x.M));
+    CHECK_LINES(x.flow->ResultLines(),
+                (Lines{"2 costumes could not be converted, and this import could not be compared with the costumes you "
+                       "have. The ones you have stay in use.",
+                       "Importing again may fix it.", "Log: " + doa4::Utf8(LogOf(x.e))}));
+  }
+  // An installed manifest that can never be read stops only imports with failures; one without them is installed, and the
+  // old library goes to costumes_old as always.
+  for (const int made : {6, 4}) {
+    g_row = made == 6 ? "clean_over_busy_manifest" : "clean_smaller_over_busy_manifest";
+    FailedRun x("clean_over_busy", made, 5, ReportText(false, false));
+    x.busy = x.C / "manifest.txt";
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(fs::exists(x.M));
+    CHECK_LINES(x.flow->ResultLines(), (Lines{S(kReadyLine), S(kRestartLine)}));
+    const std::string manifest = ManifestOf(made);  // the fake importer's marker and files, made to match
+    WriteFile(x.N / "outfit.tpr", "abc");
+    WriteFile(x.M, doa4::gamefiles::Sha1Hex(manifest.data(), manifest.size()) + "\n");
+    CHECK(CompleteSwapAtStart(x.e.ud, nullptr).empty());
+    CHECK(ReadAll(x.C / "manifest.txt") == manifest);
+    int kept = 0;
+    for (const auto& entry : fs::directory_iterator(x.e.ud / "costumes_old")) {
+      kept += ReadAll(entry.path() / "manifest.txt") == ManifestOf(5);
+    }
+    CHECK(kept == 1);
+  }
+  g_row = "failed_new_busy_first";  // nothing installed: ready, as ever
+  {
+    FailedRun x("failed_new_busy_first", 1, -1, ReportText(true, false));
+    x.busy = x.N / "manifest.txt";
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(fs::exists(x.M));
+  }
+#endif
+  g_row = "failed_nothing_installed";
+  {
+    FailedRun x("failed_first", 4, -1, ReportText(true, false));
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(fs::exists(x.M));
+    CHECK(AnyHas(x.flow->ResultLines(), "2 costumes could not be converted."));
+  }
+  g_row = "smaller_without_failures";  // another source picked on purpose: installed, no word of failures
+  {
+    FailedRun x("smaller_clean", 1, 5, ReportText(false, false));
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(fs::exists(x.M));
+    CHECK_LINES(x.flow->ResultLines(), (Lines{S(kReadyLine), S(kRestartLine)}));
+  }
+  g_row = "failed_report_missing";  // no report: today's text and a log line
+  {
+    FailedRun x("failed_no_report", 4, 5, "");
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(fs::exists(x.M));
+    CHECK_LINES(x.flow->ResultLines(), (Lines{S(kReadyLine), S(kRestartLine)}));
+    CHECK(AnyHas(x.f.logs, "doa2u-import-1.json could not be read"));
+  }
+#if defined(_WIN32)
+  g_row = "failed_marker_held";  // M cannot be removed: the next start will install N, so the text must say that
+  {
+    FailedRun x("failed_held", 4, 5, ReportText(true, false));
+    x.hold_marker = true;
+    x.Go();
+    CHECK(x.held.is_open());
+    CHECK(fs::exists(x.M));
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(AnyHas(x.flow->ResultLines(), S(kReadyLine)));
+    CHECK(AnyHas(x.f.logs, "could not remove"));
+    x.held.close();
+  }
+#endif
+}
+
+// 0.4.46 review B5: an import finished in this session waits for the restart; another import is started and does not end
+// ready. The importer moves a finished N to costumes_old before anything else, so the flow sets it aside first.
+static void TestFinishedLibraryKept() {
+  const auto finish = [](const Env& e, int costumes) {  // what a ready import leaves
+    const std::string manifest = ManifestOf(costumes);
+    WriteFile(NewManifestOf(e), manifest);
+    WriteFile(NewManifestOf(e).parent_path() / "outfit.tpr", "abc");
+    WriteFile(MarkerOf(e), doa4::gamefiles::Sha1Hex(manifest.data(), manifest.size()) + "\n");
+  };
+  const auto installed = [](const Env& e) { return ReadAll(e.ud / "costumes" / "doa2u" / "manifest.txt"); };
+  g_row = "finished_then_cancelled";
+  {
+    Env e = MakeEnv("finished_cancelled");
+    const std::string manifest = "doa4-costumes 2\noutfit 1 kas01 1 none\n";
+    WriteFile(NewManifestOf(e), manifest);
+    WriteFile(MarkerOf(e), doa4::gamefiles::Sha1Hex(manifest.data(), manifest.size()) + "\n");
+    Fake f;
+    f.real_thread = true;
+    f.until_kill = true;
+    f.chunks = {"@phase converting\n@progress 9 9\n"};
+    bool there = true;
+    f.writes = [&] {
+      there = fs::exists(MarkerOf(e)) || fs::exists(NewManifestOf(e));
+      fs::remove(MarkerOf(e));  // importer.py's leftover rule: a library it finds there is moved away
+      WriteFile(NewManifestOf(e), "half\n");
+    };
+    Flow flow(f.Make());
+    flow.SetSource(e.src);
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    const auto end = Clock::now() + std::chrono::seconds(3);
+    while (f.job->running_calls.load() < 3 && Clock::now() < end)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    flow.Cancel();
+    CHECK(f.PumpUntilResult(flow));
+    if (f.thread.joinable()) f.thread.join();
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kCancelled);
+    CHECK(!there);
+    CHECK(CompleteSwapAtStart(e.ud, nullptr).empty());  // the restart
+    CHECK(installed(e) == manifest);
+    CHECK(AnyHas(f.logs, "doa2u.finished"));
+  }
+  g_row = "finished_then_smaller";  // the library that waits is the one a smaller import is compared with
+  {
+    Env e = MakeEnv("finished_smaller");
+    WriteFile(e.ud / "costumes" / "doa2u" / "manifest.txt", ManifestOf(2));
+    finish(e, 5);
+    const fs::path report = e.ud / "costumes_work" / "doa2u-import-2.json";
+    Fake f;
+    f.chunks = {"@phase ready\n@result ready " + doa4::Utf8Generic(report) + "\n"};
+    f.writes = [&] {
+      finish(e, 4);
+      WriteFile(report, ReportText(true, false));
+    };
+    Flow flow(f.Make());
+    flow.SetSource(e.src);
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kKeptInstalled);
+    CHECK(flow.result() && flow.result()->new_costumes == 4 && flow.result()->kept_costumes == 5);
+    CHECK(!fs::exists(MarkerOf(e)));
+  }
+  g_row = "finished_never_started";  // the disc cannot be read: no importer ran, so nothing was moved
+  {
+    Env e = MakeEnv("finished_no_start");
+    finish(e, 5);
+    WriteFile(e.root / "d.iso", "x");
+    Fake f;
+    f.disc = {DiscResult::kReadError, "d.iso"};
+    Flow flow(f.Make());
+    flow.SetSource(e.root / "d.iso");
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kReadError);
+    CHECK(ReadAll(NewManifestOf(e)) == ManifestOf(5));
+    CHECK(fs::exists(MarkerOf(e)));
+  }
+}
+
 // ---- The importer download (importer download plan Task 3) --------------------------------------------------------------
 namespace dl = doa4::doa2u_importer;
 using GetOutcome = dl::GetResult::Outcome;
@@ -2064,6 +2577,78 @@ static void TestReimportNotePin() {
   CHECK(ReimportNote(ud, exe).empty());
   fs::remove(InstalledVersionFile(ud));
   CHECK(ReimportNote(ud, exe, 4).empty());  // nothing installed
+}
+
+// 0.4.46 review B2: the note compares conversion_version too (a fix of the converted models raises only that number).
+static void TestReimportNoteConversion() {
+  const auto versions = [](int conversion, int library) {
+    return "{\"conversion_version\": " + std::to_string(conversion) + ", \"library_version\": " +
+           std::to_string(library) + "}\n";
+  };
+  g_row = "conversion_version";
+  {
+    const fs::path root = Fresh("conversion");
+    const fs::path exe = root / "exe", ud = root / "ud";
+    WriteFile(root / "a.json", versions(6, 1));
+    CHECK(ReadConversionVersion(root / "a.json") == 6 && ReadLibraryVersion(root / "a.json") == 1);
+    WriteFile(root / "b.json", "{\"library_version\": 1}");
+    CHECK(!ReadConversionVersion(root / "b.json"));
+    CHECK(!ReadConversionVersion(root / "none.json"));
+    WriteFile(BundledVersionFile(exe), versions(3, 5));
+    WriteFile(InstalledVersionFile(ud), versions(2, 5));
+    CHECK(ReimportNote(ud, exe) == kReimportLine);  // the library version is the same: the conversion alone is older
+    WriteFile(InstalledVersionFile(ud), versions(3, 5));
+    CHECK(ReimportNote(ud, exe).empty());
+    WriteFile(InstalledVersionFile(ud), versions(4, 5));
+    CHECK(ReimportNote(ud, exe).empty());  // newer
+    WriteFile(InstalledVersionFile(ud), "{\"library_version\": 5}\n");  // written before conversion_version existed
+    CHECK(ReimportNote(ud, exe) == kReimportLine);
+    WriteFile(BundledVersionFile(exe), "{\"library_version\": 5}\n");  // nothing to compare with
+    CHECK(ReimportNote(ud, exe).empty());
+    // the pin's conversion_version wins over the bundled file's
+    WriteFile(BundledVersionFile(exe), versions(3, 5));
+    WriteFile(InstalledVersionFile(ud), versions(3, 5));
+    CHECK(ReimportNote(ud, exe, 5, 4) == kReimportLine);
+    CHECK(ReimportNote(ud, exe, 5, 3).empty());
+    fs::remove(InstalledVersionFile(ud));
+    CHECK(ReimportNote(ud, exe, 5, 4).empty());  // nothing installed
+  }
+  g_row = "pin_conversion_version";
+  {
+    dl::Pin pin = TestPin();
+    pin.conversion_version = 7;
+    pin.doa3_conversion_version = 9;
+    const Env due = MakeReleaseEnv("conv_due", true, kOtherId), in_place = MakeReleaseEnv("conv_in_place", true, kPinId);
+    CHECK(PinConversionVersion(due.exe, pin) == 7);        // a download is due: the build's number
+    CHECK(!PinConversionVersion(in_place.exe, pin));       // the pinned importer is in place: its own version.json
+    CHECK(!PinConversionVersion(due.exe, std::nullopt));   // self-built
+    pin.conversion_version = 0;
+    CHECK(!PinConversionVersion(due.exe, pin));            // not known
+  }
+  // DOA2U today: every library a player can have was written with conversion_version 1 (its only value so far) and
+  // library_version 1 to 5, and this tree's importer still says 1. So the notes shown are the library_version ones alone:
+  // nobody sees a new note, before the importer download or after it.
+  g_row = "doa2u_today_no_new_note";
+  {
+    const fs::path tree = fs::path(__FILE__).parent_path().parent_path().parent_path();
+    const fs::path ours = tree / "tools" / "doa2u_importer" / "data" / "version.json";
+    const std::optional<int> conversion = ReadConversionVersion(ours), library = ReadLibraryVersion(ours);
+    CHECK(conversion == 1);  // when this fails, a model fix raised it: players do get the note then, and this row goes
+    CHECK(library.value_or(0) >= 5);
+    dl::Pin pin = TestPin();
+    pin.library_version = library.value_or(0);
+    pin.conversion_version = conversion.value_or(0);
+    for (const bool in_place : {false, true}) {
+      const Env e = MakeReleaseEnv(in_place ? "today_in_place" : "today_due", true, in_place ? kPinId : kOtherId);
+      WriteFile(BundledVersionFile(e.exe), ReadAll(ours));
+      for (int v = 1; v <= library.value_or(0); ++v) {
+        WriteFile(InstalledVersionFile(e.ud), versions(1, v));
+        const std::string note =
+            ReimportNote(e.ud, e.exe, pin.library_version, PinConversionVersion(e.exe, pin));
+        CHECK(note.empty() == (v == library.value_or(0)));  // the library_version rule, as before
+      }
+    }
+  }
 }
 
 static void TestDownloadProgressTexts() {
@@ -2653,8 +3238,13 @@ int main() {
   TestQueuedEdges();
   TestBackOffered();
   TestReadyMarker();
+  TestReadFailures();
+  TestFailedText();
+  TestFailedCostumes();
+  TestFinishedLibraryKept();
   TestDownloadAgreement();
   TestReimportNotePin();
+  TestReimportNoteConversion();
   TestDownloadProgressTexts();
   TestDownloadFlow();
   TestDownloadSpace();

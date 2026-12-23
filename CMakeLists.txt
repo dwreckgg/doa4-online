@@ -635,6 +635,22 @@ if(EXISTS "${DOA4_DOA2U_PIN_FILE}")
             DOA4_DOA2U_PIN_FILES=${DOA4_DOA2U_PIN_VALUE_files}u
             DOA4_DOA2U_PIN_LIBRARY_VERSION=${DOA4_DOA2U_PIN_VALUE_library_version})
     endforeach()
+    # The conversion_version of this tree's two importers, for the "import them again" notes (Pin in
+    # doa4_doa2u_importer_get.h). The pin file has no line for them: doa2u_asset.py --check-pin takes its seven keys only.
+    foreach(_doa4_game doa2u doa3)
+        set(_doa4_version_file "${CMAKE_CURRENT_SOURCE_DIR}/tools/${_doa4_game}_importer/data/version.json")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_doa4_version_file}")
+        file(READ "${_doa4_version_file}" _doa4_version_text)
+        if(NOT _doa4_version_text MATCHES "\"conversion_version\"[ \t]*:[ \t]*([0-9]+)")
+            message(FATAL_ERROR "${_doa4_version_file}: conversion_version missing")
+        endif()
+        set(_doa4_version "${CMAKE_MATCH_1}")
+        string(TOUPPER "${_doa4_game}" _doa4_game_upper)
+        foreach(_doa4_t dead_or_alive_4 dead_or_alive_4_common)
+            target_compile_definitions(${_doa4_t} PRIVATE
+                DOA4_${_doa4_game_upper}_CONVERSION_VERSION=${_doa4_version})
+        endforeach()
+    endforeach()
     message(STATUS "DOA2U importer pin: ${DOA4_DOA2U_PIN_VALUE_name}")
 else()
     # A pin added later is read only at the next configure (the file is a configure dependency only once it exists).

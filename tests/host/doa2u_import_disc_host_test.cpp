@@ -595,11 +595,45 @@ void TestSelectiveAfsCompaction() {
   const uint32_t ftoff = get32(got_dvd, 32), ftsz = get32(got_dvd, 36);
   CHECK(ftsz == 3u * 48u && ftoff + ftsz <= got_dvd.size());
   CHECK(std::string(got_dvd.data() + ftoff + 48, 9) == "kas00.xpr");
+  // The free-space check's number is what was written, far below the four whole files (0.4.46 review B3).
+  const uint64_t written = got_dvd.size() + got_hdd.size() + got_hdd2.size() + kXbe.size();
+  CHECK(imp::Doa2uExtractBytes(image) == written);
+  CHECK(pr.calls.back().second == written);
+  CHECK(written * 4 < dvd.size() + hdd.size() + hdd2.size());
   // Second call on same image keeps compacted files without rewriting.
   Progress pr2;
   const R r2 = imp::ExtractDoa2uFiles(image, target, [] { return false; }, pr2.Fn(), kSmallChunk);
   CHECK(r2.outcome == R::kOk);
   CHECK(pr2.calls.size() == 4);
+}
+
+// 0.4.46 review B3: the bytes the extract writes, asked before anything is copied.
+void TestExtractBytes() {
+  Group("the bytes an extract writes");
+  {
+    // afs files whose tables do not read as an AFS are copied whole: their full size counts
+    const fs::path row = Row("bytes_whole");
+    const fs::path image = WriteImage(row, {{"DOA2/datadvd.afs", kDvd},
+                                            {"DOA2/datahdd.afs", kHdd},
+                                            {"DOA2/datahdd2.afs", kHdd2},
+                                            {"DOA2/extra.bin", Bytes(50000, 31)},
+                                            {"default.xbe", kXbe}});
+    CHECK(imp::Doa2uExtractBytes(image) == kDvd.size() + kHdd.size() + kHdd2.size() + kXbe.size());
+    CHECK(!fs::exists(row / "t"));
+    Progress pr;
+    const R r = imp::ExtractDoa2uFiles(image, row / "t", nullptr, pr.Fn(), kSmallChunk);
+    CHECK(r.outcome == R::kOk);
+    CHECK(!pr.calls.empty() && imp::Doa2uExtractBytes(image) == pr.calls.back().second);
+  }
+  {
+    // not such a disc: the extract writes nothing, and says so better than a "needs ... MB free" line
+    const fs::path row = Row("bytes_not");
+    const fs::path image = WriteImage(row, {{"DOA2/datadvd.afs", kDvd}, {"default.xbe", kXbe}});
+    CHECK(imp::Doa2uExtractBytes(image) == uint64_t(0));
+    CHECK(WriteAll(row / "random.iso", Bytes(100000, 30)));
+    CHECK(imp::Doa2uExtractBytes(row / "random.iso") == uint64_t(0));
+    CHECK(!imp::Doa2uExtractBytes(row / "none.iso"));
+  }
 }
 
 }  // namespace
@@ -625,6 +659,7 @@ int main() {
   TestSourceStamp();
   TestNoWriteAccess();
   TestSelectiveAfsCompaction();
+  TestExtractBytes();
   if (g_failures == 0) {
     fs::remove_all(g_data, ec);
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);

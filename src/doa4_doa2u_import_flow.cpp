@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
@@ -12,10 +13,12 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <set>
 #include <system_error>
 #include <thread>
 
 #include "doa4_doa2u_import_runner.h"
+#include "doa4_doa2u_import_swap.h"
 #include "doa4_utf8.h"
 
 namespace doa4::doa2u_import {
@@ -254,6 +257,11 @@ struct FlowBridge {
     std::shared_ptr<Job> job;
     std::string error;
     const fs::path marker = ReadyMarker(R.user_data);
+    // 0.4.46 review B5: a library an earlier import finished and no start has put in place yet: the importer would move
+    // it to costumes_old first of all, and a cancel or failure of this run would then cost it.
+    const std::string aside =
+        SetFinishedAside(kSwapGame, R.user_data, [&run](const std::string& line) { PostLog(run, line); });
+    if (!aside.empty()) PostLog(run, aside + ": the importer moves that finished import to costumes_old");
     const std::optional<Seen> marker_before = SeeMarker(marker);  // DropMarker's "not this run's" reference
     if (R.start_job) {
       try {  // ChildJob::Start can throw on a path that is not valid UTF-16 (Task 3 review M5)
@@ -296,7 +304,13 @@ struct FlowBridge {
     }
     Result r = JudgeChild(lines, job->exit_code(), R.cancel.load());
     r.log = job->log_path();
-    if (r.outcome != Outcome::kReady) DropMarker(run, marker, marker_before);
+    if (r.outcome == Outcome::kReady) CheckFailures(run, r);
+    if (r.outcome == Outcome::kKeptInstalled) {
+      // The marker stays when it cannot be removed: the next start then installs the new library, as kReady says.
+      if (!DropMarker(run, marker, marker_before, "the installed costumes are kept")) r.outcome = Outcome::kReady;
+    } else if (r.outcome != Outcome::kReady) {
+      DropMarker(run, marker, marker_before, "the import did not end ready");
+    }
     {
       std::lock_guard<std::mutex> lock(R.m);
       R.job.reset();
@@ -356,6 +370,37 @@ struct FlowBridge {
     return Make(Outcome::kFailed, "the importer download ended with an unknown result");
   }
 
+  // 0.4.46 review B1: a ready run can have failed costumes (importer.py refuses only when no outfit survives). Reads the
+  // report into r.failures; when some failed and the new library has fewer costumes or fewer looks than the installed
+  // one (a model that fails often costs its outfits hairstyles, not the outfits), r becomes kKeptInstalled. Without a
+  // readable report nothing is known: r stays as it is, with a log line. An installed library with a damaged file never
+  // stops the import that repairs it. When either manifest cannot be read now, the installed library stays.
+  static void CheckFailures(const std::shared_ptr<Run>& run, Result& r) {
+    const std::optional<ImportFailures> failures = ReadFailures(r.report);
+    if (!failures) {
+      PostLog(run, "the import report " + Utf8(r.report) + " could not be read: costumes that failed are not counted");
+      return;
+    }
+    r.failures = *failures;
+    if (!failures->any()) return;
+    PostLog(run, FailedText(*failures) + " (named in " + Utf8(r.report) + ")");
+    const std::optional<LibrarySize> made = CountCostumes(run->user_data / "costumes_work" / "doa2u.new");
+    const std::optional<LibrarySize> have =
+        CountInstalled(kSwapGame, run->user_data, [&run](const std::string& line) { PostLog(run, line); });
+    if (!have || (made && !made->Less(*have))) return;
+    r.outcome = Outcome::kKeptInstalled;
+    if (!made || have->unread) {
+      PostLog(run, std::string("the ") + (made ? "installed" : "new") + " library's manifest.txt cannot be read, so the "
+                       "two cannot be compared: the installed one stays");
+      return;
+    }
+    PostLog(run, "the new library has " + std::to_string(made->costumes) + " costumes and " +
+                     std::to_string(made->looks) + " looks, the installed one " + std::to_string(have->costumes) +
+                     " and " + std::to_string(have->looks) + ": the installed one stays");
+    r.new_costumes = made->costumes;
+    r.kept_costumes = have->costumes;
+  }
+
   // OP-SDD39 (final review A, I-1). importer.py writes M (version file, then M) before its sweep and its "@result
   // ready"; a cancel, a game exit (Shutdown's cancel) or a failure after that point is judged kCancelled / kFailed
   // with "Nothing was changed", yet CompleteSwapAtStart would put N in place at the next start. So once a started
@@ -366,17 +411,20 @@ struct FlowBridge {
   // (refused until kResult, and for good after Shutdown) can overlap it. A worker Shutdown abandoned (detached) still
   // removes M when it gets here, inside this process's life only: it dies with the process. Not covered: the process
   // ending before the worker gets here (the detach case); then M stays and the next start installs the N it names.
-  static void DropMarker(const std::shared_ptr<Run>& run, const fs::path& marker, const std::optional<Seen>& before) {
+  // `why` goes to the log. True when no M is left.
+  static bool DropMarker(const std::shared_ptr<Run>& run, const fs::path& marker, const std::optional<Seen>& before,
+                         const std::string& why) {
     std::error_code ec;
-    if (!fs::exists(marker, ec)) return;
+    if (!fs::exists(marker, ec)) return true;
     const std::optional<Seen> now = SeeMarker(marker);
-    if (before && now && *before == *now) return;
+    if (before && now && *before == *now) return false;
     if (!fs::remove(marker, ec) || ec) {
       PostLog(run, "could not remove " + Utf8(marker) + " (" + (ec ? ec.message() : std::string("not removed")) +
-                       "): the next start may put the unfinished import's costumes in place");
-      return;
+                       "): the next start may put this import's costumes in place");
+      return false;
     }
-    PostLog(run, Utf8(marker) + " removed (the import did not end ready; its doa2u.new is left alone at the next start)");
+    PostLog(run, Utf8(marker) + " removed (" + why + "; the new doa2u.new is left alone at the next start)");
+    return true;
   }
 };
 
@@ -453,6 +501,136 @@ Outcome OutcomeForRefusal(std::string_view code) {
   return Outcome::kFailed;  // locked, other, and any code a newer importer adds
 }
 
+namespace {
+
+// Just enough JSON to find two lists in the importer's report. Each call reads one value (or the member and item starts
+// of one) at the cursor and answers false when the text is not JSON or is nested deeper than any report.
+class JsonReader {
+ public:
+  explicit JsonReader(std::string_view text) : text_(text) {}
+
+  // fn(key) must read the member's value; false from it stops the walk. Keys and strings keep their escapes.
+  bool Object(const std::function<bool(const std::string&)>& fn) {
+    return List('{', '}', [&] {
+      std::string key;
+      return String(&key) && Take(':') && fn(key);
+    });
+  }
+  bool Array(const std::function<bool()>& fn) { return List('[', ']', fn); }
+  bool String(std::string* out) {
+    if (!Take('"')) return false;
+    const size_t start = at_;
+    for (; at_ < text_.size(); ++at_) {
+      if (text_[at_] == '\\') {
+        ++at_;  // the escaped character, a quote among them
+      } else if (text_[at_] == '"') {
+        if (out) *out = std::string(text_.substr(start, at_ - start));
+        ++at_;
+        return true;
+      }
+    }
+    return false;
+  }
+  bool Skip() {
+    switch (Peek()) {
+      case '{':
+        return Object([this](const std::string&) { return Skip(); });
+      case '[':
+        return Array([this] { return Skip(); });
+      case '"':
+        return String(nullptr);
+      default: {  // a number, true, false or null
+        const size_t start = at_;
+        while (at_ < text_.size() && (std::isalnum(static_cast<unsigned char>(text_[at_])) || text_[at_] == '-' ||
+                                      text_[at_] == '+' || text_[at_] == '.')) {
+          ++at_;
+        }
+        return at_ > start;
+      }
+    }
+  }
+  char Peek() {
+    while (at_ < text_.size() && std::string_view(" \t\r\n").find(text_[at_]) != std::string_view::npos) ++at_;
+    return at_ < text_.size() ? text_[at_] : '\0';
+  }
+
+ private:
+  static constexpr int kMaxDepth = 64;
+  bool Take(char c) {
+    if (Peek() != c) return false;
+    ++at_;
+    return true;
+  }
+  bool List(char open, char close, const std::function<bool()>& item) {
+    if (depth_ >= kMaxDepth || !Take(open)) return false;
+    ++depth_;
+    bool ok = Take(close);
+    if (!ok) {
+      do {
+        if (!item()) return false;
+      } while (Take(','));
+      ok = Take(close);
+    }
+    --depth_;
+    return ok;
+  }
+
+  std::string_view text_;
+  size_t at_ = 0;
+  int depth_ = 0;
+};
+
+std::string Count(int n, const char* what) { return std::to_string(n) + " " + what + (n == 1 ? "" : "s"); }
+
+}  // namespace
+
+std::optional<ImportFailures> ReadFailures(const fs::path& report) {
+  std::ifstream in(report, std::ios::binary);
+  if (!in) return std::nullopt;
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  ImportFailures out;
+  std::set<std::string> assets;
+  bool failed_seen = false;
+  JsonReader json(text);
+  const bool ok = json.Object([&](const std::string& key) {
+    if (key == "failed") {
+      failed_seen = true;
+      return json.Array([&] {
+        return json.Object([&](const std::string& field) {
+          std::string asset;
+          if (field != "asset" || json.Peek() != '"') return json.Skip();
+          if (!json.String(&asset)) return false;
+          assets.insert(asset);
+          return true;
+        });
+      });
+    }
+    if (key == "plan_failures") {
+      return json.Array([&] {
+        ++out.characters;
+        return json.Skip();
+      });
+    }
+    return json.Skip();
+  });
+  if (!ok || !failed_seen) return std::nullopt;
+  out.costumes = int(assets.size());
+  return out;
+}
+
+std::string FailedText(const ImportFailures& f) {
+  const std::string characters = Count(f.characters, "character");
+  std::string who;
+  if (f.characters == 0) {
+    who = Count(f.costumes, "costume");
+  } else if (f.costumes == 0) {
+    who = "The costumes of " + characters;
+  } else {
+    who = Count(f.costumes, "costume") + " and all those of " + characters;
+  }
+  return who + " could not be converted";
+}
+
 std::vector<std::string> ResultLinesFor(const Result& r, const fs::path& user_data) {
   std::vector<std::string> lines;
   const auto with_detail = [&](const std::string& head) {
@@ -463,11 +641,26 @@ std::vector<std::string> ResultLinesFor(const Result& r, const fs::path& user_da
       break;
     case Outcome::kReady:
       lines.emplace_back(kReadyLine);
+      if (r.failures.any()) {
+        lines.push_back(FailedText(r.failures) + ". Importing again after the restart may fix it.");
+      }
       lines.emplace_back(kRestartLine);
       if (r.old_folders > 0) {
         lines.push_back("Earlier DOA2U costume copies in " + Utf8(user_data / "costumes_old") + " take " +
                         FormatMB(r.old_bytes) + ".");
       }
+      break;
+    case Outcome::kKeptInstalled:
+      lines.push_back(FailedText(r.failures) +
+                      (r.kept_costumes == 0
+                           ? std::string(", and this import could not be compared with the costumes you have")
+                       : r.new_costumes < r.kept_costumes
+                           ? ", so this import has fewer costumes (" + std::to_string(r.new_costumes) +
+                                 ") than the ones you have (" + std::to_string(r.kept_costumes) + ")"
+                           : std::string(", so this import has fewer costumes or hairstyles than the ones you have")) +
+                      ". The ones you have stay in use.");
+      lines.emplace_back("Importing again may fix it.");
+      if (!r.log.empty()) lines.push_back("Log: " + Utf8(r.log));
       break;
     case Outcome::kCancelled:
       lines.emplace_back(kCancelledLine);
@@ -668,6 +861,8 @@ std::string_view OutcomeName(Outcome outcome) {
       return "kDownloadFailed";
     case Outcome::kUnpackFailed:
       return "kUnpackFailed";
+    case Outcome::kKeptInstalled:
+      return "kKeptInstalled";
   }
   return "kUnknown";
 }
@@ -704,16 +899,18 @@ fs::path PythonExe(const fs::path& exe_folder) {
 
 fs::path DiscFolder(const fs::path& user_data) { return user_data / "costumes_work" / "doa2u-disc"; }
 
-std::optional<int> ReadLibraryVersion(const fs::path& file) {
+namespace {
+
+// `"<key>": <digits>` of a version file (plan-check B2); `key` with its quotes.
+std::optional<int> ReadVersionNumber(const fs::path& file, std::string_view key) {
   std::ifstream in(file, std::ios::binary);
   if (!in) return std::nullopt;
   std::string text(4096, '\0');
   in.read(text.data(), std::streamsize(text.size()));
   text.resize(size_t(in.gcount()));
-  static constexpr std::string_view kKey = "\"library_version\"";
-  size_t i = text.find(kKey);
+  size_t i = text.find(key);
   if (i == std::string::npos) return std::nullopt;
-  i += kKey.size();
+  i += key.size();
   const auto spaces = [&] {
     while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) ++i;
   };
@@ -728,6 +925,14 @@ std::optional<int> ReadLibraryVersion(const fs::path& file) {
   return std::stoi(text.substr(start, digits));
 }
 
+}  // namespace
+
+std::optional<int> ReadLibraryVersion(const fs::path& file) { return ReadVersionNumber(file, "\"library_version\""); }
+
+std::optional<int> ReadConversionVersion(const fs::path& file) {
+  return ReadVersionNumber(file, "\"conversion_version\"");
+}
+
 fs::path InstalledVersionFile(const fs::path& user_data) {
   return user_data / "costumes" / "doa2u" / "doa2u-import.json";
 }
@@ -736,12 +941,29 @@ fs::path BundledVersionFile(const fs::path& exe_folder) {
   return exe_folder / "doa2u" / "importer" / "doa2u_importer" / "data" / "version.json";
 }
 
-std::string ReimportNote(const fs::path& user_data, const fs::path& exe_folder, std::optional<int> pin_library_version) {
-  const std::optional<int> installed = ReadLibraryVersion(InstalledVersionFile(user_data));
-  const std::optional<int> bundled =
-      pin_library_version ? pin_library_version : ReadLibraryVersion(BundledVersionFile(exe_folder));  // P10
-  if (installed && bundled && *installed < *bundled) return std::string(kReimportLine);
-  return {};
+std::string ReimportNote(const fs::path& user_data, const fs::path& exe_folder, std::optional<int> pin_library_version,
+                         std::optional<int> pin_conversion_version) {
+  return ReimportNoteFor(InstalledVersionFile(user_data), BundledVersionFile(exe_folder), pin_library_version,
+                         pin_conversion_version)
+             ? std::string(kReimportLine)
+             : std::string();
+}
+
+bool ReimportNoteFor(const fs::path& installed_file, const fs::path& bundled_file,
+                     std::optional<int> pin_library_version, std::optional<int> pin_conversion_version) {
+  const std::optional<int> installed = ReadLibraryVersion(installed_file);
+  if (!installed) return false;
+  const std::optional<int> library = pin_library_version ? pin_library_version : ReadLibraryVersion(bundled_file);  // P10
+  if (library && *installed < *library) return true;
+  const std::optional<int> conversion =
+      pin_conversion_version ? pin_conversion_version : ReadConversionVersion(bundled_file);
+  return conversion && ReadConversionVersion(installed_file).value_or(0) < *conversion;
+}
+
+std::optional<int> PinConversionVersion(const fs::path& exe_folder, const std::optional<doa2u_importer::Pin>& pin) {
+  if (!pin || pin->conversion_version <= 0) return std::nullopt;
+  if (doa2u_importer::Decide(exe_folder, pin) != doa2u_importer::Need::kDownload) return std::nullopt;
+  return pin->conversion_version;
 }
 
 StartupDoa2u DecideStartup(bool lobby, bool pending, bool first_run_shown) {
@@ -862,6 +1084,12 @@ bool Flow::Start(const fs::path& game_root, const fs::path& user_data, const fs:
     Finish(Make(Outcome::kNoWriteAccess, Utf8(work) + (ec_make ? ": " + ec_make.message() : std::string())));
     return true;
   }
+  disc_bytes_ = 0;
+  if (image_) {
+    const std::optional<uint64_t> bytes = fx_.disc_bytes ? fx_.disc_bytes(source_) : std::nullopt;
+    disc_bytes_ = bytes.value_or(kDiscExtractBytes);
+    Log("the disc extract writes " + FormatMB(disc_bytes_) + (bytes ? "" : " at most (its size is not known)"));
+  }
   if (!SpaceOk()) return true;
 
   if (fx_.save_pending) {
@@ -889,7 +1117,7 @@ void Flow::Tick() {
 }
 
 bool Flow::SpaceOk() {
-  uint64_t need = kImportPeakBytes + (image_ ? kDiscExtractBytes : 0);
+  uint64_t need = kImportPeakBytes + disc_bytes_;
   uint64_t game_need = 0;  // the importer download on the game folder's drive (spec 4.4)
   if (need_ == doa2u_importer::Need::kDownload && fx_.pin) game_need = fx_.pin->zip_bytes + fx_.pin->unpacked_bytes;
   const bool same_drive = game_need > 0 && doa2u_importer::SameDrive(user_data_, exe_folder_);

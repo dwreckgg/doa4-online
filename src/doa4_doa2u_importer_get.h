@@ -39,6 +39,10 @@ struct Pin {
   uint32_t files = 0;           // every zip entry, the marker included (P6)
   std::string content_id;       // 64 lower-case hex
   int library_version = 0;
+  // The conversion_version of the two importers in the tree this exe was built from (tools/doa2u_importer and
+  // tools/doa3_importer, data/version.json; CMakeLists.txt reads them, the pin file has no line for them). 0: not known.
+  int conversion_version = 0;
+  int doa3_conversion_version = 0;
 };
 
 // "" when the entry may be written, else why (player-facing, short: "a link", "outside doa2u/", ...).
