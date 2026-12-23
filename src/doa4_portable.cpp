@@ -12,6 +12,7 @@
 #include <system_error>
 #include <vector>
 
+#include "doa4_durable.h"
 #include "doa4_utf8.h"
 
 #ifdef _WIN32
@@ -292,6 +293,18 @@ std::string DescribeXexVerdict(gamefiles::Verdict verdict, const fs::path& dir) 
   }
 }
 
+// The files arrived, but the setting that names their new folder could not be saved.
+MoveResult NotSaved(const std::string& error, bool undone, const fs::path& dst) {
+  if (undone) {
+    return {MoveOutcome::kFailed, "The new folder could not be saved in the settings (" + error +
+                                      "). Your existing folder is used as before."};
+  }
+  return {MoveOutcome::kDone, "",
+          "Moved to \"" + doa4::Utf8(dst) + "\", but the settings could not be saved (" + error +
+              "). The game tries it again at the next start.",
+          true};
+}
+
 struct StagingGuard {
   fs::path path;
   bool active = false;
@@ -482,9 +495,7 @@ MoveResult MoveFolder(const fs::path& src, const fs::path& dst, const MoveOption
         }
       }
 
-      std::error_code ren_ec;
-      fs::rename(norm_src, norm_dst, ren_ec);
-      if (!ren_ec) {
+      if (durable::Rename(norm_src, norm_dst).empty()) {
         if (!opts.verify_xex_sha1.empty()) {
           const gamefiles::Verdict post_v = gamefiles::CheckFolder(norm_dst, opts.verify_xex_sha1);
           if (post_v != gamefiles::Verdict::kOk) {
@@ -492,6 +503,9 @@ MoveResult MoveFolder(const fs::path& src, const fs::path& dst, const MoveOption
             fs::rename(norm_dst, norm_src, rb_ec);
             return {MoveOutcome::kFailed, DescribeXexVerdict(post_v, norm_dst)};
           }
+        }
+        if (const std::string error = opts.commit ? opts.commit() : std::string(); !error.empty()) {
+          return NotSaved(error, durable::Rename(norm_dst, norm_src).empty(), norm_dst);
         }
         return {MoveOutcome::kDone};
       }
@@ -772,6 +786,24 @@ MoveResult MoveFolder(const fs::path& src, const fs::path& dst, const MoveOption
     }
   }
 
+  // On the disk before it counts: the old folder is removed after this, so a power cut must not find empty files here.
+  durable::Patience patience{opts.flush_patience_ms};
+  for (const FileEntry& f : files) {
+    if (cancel.load(std::memory_order_acquire)) {
+      return {MoveOutcome::kCancelled};
+    }
+    if (progress) {
+      progress({bytes_done, bytes_total, files_done, files_total, "Writing to the disk: " + f.rel_utf8});
+    }
+    if (const std::string error = durable::FlushFile(staging / f.rel, &patience); !error.empty()) {
+      return {MoveOutcome::kFailed, "Could not write the copy to the disk: " + error + "."};
+    }
+  }
+  for (const fs::path& rel : dirs) {
+    durable::FlushDir(staging / rel);
+  }
+  durable::FlushDir(staging);
+
   if (cancel.load(std::memory_order_acquire)) {
     return {MoveOutcome::kCancelled};
   }
@@ -797,19 +829,25 @@ MoveResult MoveFolder(const fs::path& src, const fs::path& dst, const MoveOption
   }
 
   {
-    std::error_code ren_ec;
-    fs::rename(staging, norm_dst, ren_ec);
-    if (ren_ec) {
+    if (const std::string error = durable::Rename(staging, norm_dst); !error.empty()) {
       return {MoveOutcome::kFailed,
               "Could not rename staging folder \"" + doa4::Utf8(staging) + "\" to \"" +
-                  doa4::Utf8(norm_dst) + "\": " + ren_ec.message()};
+                  doa4::Utf8(norm_dst) + "\": " + error};
     }
     staging_guard.active = false;
   }
 
+  // From here on the game must look in the new folder: the setting is saved before anything of the old one goes.
+  if (const std::string error = opts.commit ? opts.commit() : std::string(); !error.empty()) {
+    staging_guard.active = durable::Rename(norm_dst, staging).empty();
+    return NotSaved(error, staging_guard.active, norm_dst);
+  }
+
   // Remove old source folder; if removal fails, keep the move successful with a warning.
+  durable::Step("remove", norm_src);
   std::error_code rm_src_ec;
   fs::remove_all(norm_src, rm_src_ec);
+  durable::Step("removed", norm_src);
   if (rm_src_ec) {
     return {MoveOutcome::kDone,
             "",
@@ -818,6 +856,73 @@ MoveResult MoveFolder(const fs::path& src, const fs::path& dst, const MoveOption
   }
 
   return {MoveOutcome::kDone};
+}
+
+namespace {
+
+constexpr const char* kMoveNote = "moving_to_portable.txt";
+constexpr const char* kMoveNoteHead = "doa4 move 1";
+constexpr const char* kNoteUser = "user";
+constexpr const char* kNoteGame = "game";
+
+void RemoveNote(const fs::path& note) {
+  std::error_code ec;
+  if (fs::remove(note, ec)) durable::Step("remove", note);
+}
+
+}  // namespace
+
+MoveResult MoveItem(const fs::path& exe_dir, const MergeItem& item, const MoveOptions& opts,
+                    const std::atomic<bool>& cancel, const std::function<void(const MoveProgress&)>& progress) {
+  const fs::path note = exe_dir / kMoveNote;
+  const std::string text = std::string(kMoveNoteHead) + "\n" + (item.is_user_data ? kNoteUser : kNoteGame) + "\n" +
+                           doa4::Utf8Generic(item.source) + "\n";
+  if (const std::string error = durable::WriteFile(note, text); !error.empty()) {
+    return {MoveOutcome::kFailed, "Could not write to the portable folder: " + error + "."};
+  }
+  const MoveResult r = MoveFolder(item.source, item.target, opts, cancel, progress);
+  if (!r.setting_unsaved) RemoveNote(note);
+  return r;
+}
+
+std::vector<std::string> FinishInterruptedMove(const fs::path& exe_dir,
+                                               const std::function<std::string(bool user_data)>& save) {
+  std::vector<std::string> notes;
+  const fs::path note = exe_dir / kMoveNote;
+  std::error_code ec;
+  if (exe_dir.empty() || !fs::is_regular_file(note, ec)) return notes;
+
+  std::string head, item, source;
+  {
+    std::ifstream in(note, std::ios::binary);
+    std::getline(in, head);
+    std::getline(in, item);
+    std::getline(in, source);
+  }
+  const bool user_data = item == kNoteUser;
+  if (head != kMoveNoteHead || (!user_data && item != kNoteGame)) {
+    notes.push_back("Removed a note about a move that this version cannot read: " + doa4::Utf8(note));
+    RemoveNote(note);
+    return notes;
+  }
+  // The folder takes its name in one rename, after everything in it is on the disk: when it is there, it is complete.
+  const fs::path target = exe_dir / (user_data ? "user" : "game");
+  if (!DirHasContent(target)) {
+    notes.push_back("A move into the portable folder was cut off before it was done. Still in use: " + source);
+    RemoveNote(note);
+    return notes;
+  }
+  if (const std::string error = save(user_data); !error.empty()) {
+    notes.push_back("A move into the portable folder is done, but the settings could not be saved (" + error +
+                    "). Used for this start: " + doa4::Utf8(target));
+    return notes;
+  }
+  notes.push_back("Ended a move into the portable folder that was cut off. Now in use: " + doa4::Utf8(target));
+  if (DirHasContent(doa4::PathFromUtf8(source))) {
+    notes.push_back("The old folder still holds files. You can delete it: " + source);
+  }
+  RemoveNote(note);
+  return notes;
 }
 
 std::vector<std::string> CleanUpMigratingAtStart(const fs::path& exe_dir) {

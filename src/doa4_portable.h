@@ -119,11 +119,19 @@ struct MoveResult {
   MoveOutcome outcome = MoveOutcome::kFailed;
   std::string error;
   std::string cleanup_warning;
+  // Only with kDone: the files are in `dst`, but neither could the setting be saved nor the move be undone. The next
+  // start saves it (FinishInterruptedMove).
+  bool setting_unsaved = false;
 };
 
 struct MoveOptions {
   std::string_view verify_xex_sha1;
   bool force_copy_for_test = false;
+  // How long the copies wait, all together, for another program (a virus scanner) that holds one of them for a moment.
+  uint32_t flush_patience_ms = 30000;
+  // Saves the setting that makes the game look in `dst`; "" or why it could not. Called once, when everything is on the
+  // disk in `dst` and before anything of `src` is removed. On an error the move is undone.
+  std::function<std::string()> commit;
 };
 
 // Moves `src` to `dst`, using a same-volume atomic rename when possible and a
@@ -134,6 +142,22 @@ MoveResult MoveFolder(const std::filesystem::path& src,
                       const MoveOptions& opts,
                       const std::atomic<bool>& cancel,
                       const std::function<void(const MoveProgress&)>& progress);
+
+// Moves one item of the merge plan with MoveFolder so that a kill or a power cut at any moment leaves the player's files
+// where the next start finds them: `exe_dir`/moving_to_portable.txt names the item and its old folder from before the
+// first change until after the last one.
+MoveResult MoveItem(const std::filesystem::path& exe_dir,
+                    const MergeItem& item,
+                    const MoveOptions& opts,
+                    const std::atomic<bool>& cancel,
+                    const std::function<void(const MoveProgress&)>& progress);
+
+// At start, before the folders are chosen: ends a move that was cut off. When the files had arrived in the portable
+// folder, `save` stores the setting for them (user data or game files; "" or why it could not; it is then tried again at
+// the next start). Else the old folder is still whole and stays in use. Nothing is deleted but the note itself.
+// Returns lines for the log.
+std::vector<std::string> FinishInterruptedMove(const std::filesystem::path& exe_dir,
+                                               const std::function<std::string(bool user_data)>& save);
 
 // Removes any abandoned `user.migrating` / `game.migrating` staging folders
 // inside `exe_dir`, returning one log note per entry found.

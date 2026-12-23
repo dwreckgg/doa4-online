@@ -32,6 +32,9 @@ struct PortableHost {
   portable::MergePlan plan;
   std::function<void(std::function<void()>)> defer;
   std::function<void(std::function<void()>)> post;
+  // Saves where the moved saves (else: the game files) are now; "" or why it could not. Called on the moving thread, for
+  // each item before its old folder is removed (portable::MoveOptions::commit).
+  std::function<std::string(bool user_data)> save_moved;
   std::function<void(bool user_moved, bool game_moved)> on_committed;
   std::function<void(const PortableResult&)> finish;
   std::function<void(const std::string&)> log;

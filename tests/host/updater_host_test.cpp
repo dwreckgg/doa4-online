@@ -26,6 +26,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../../src/doa4_durable.h"
 #include "../../src/doa4_updater.h"
 #include "miniz.h"
 
@@ -589,7 +590,7 @@ static void TestDevBackup() {
   }
 }
 
-// M-2: at start, a leftover update_new goes with the .old files; .dev files and everything else stay.
+// M-2: at start, a leftover update_new goes, at the title the .old files; .dev files and everything else stay.
 static void TestCleanUpAtStart() {
   const fs::path d = NewDir("cleanup");
   for (int i = 0; i < 3; ++i) {
@@ -602,8 +603,11 @@ static void TestCleanUpAtStart() {
   Write(d / "update_new" / "dead_or_alive_4.exe", "half a download");
   Write(d / "update_new" / "sub" / "x", "x");
   Write(d / "dead_or_alive_4.toml", "t");
+  up::ResetForTest();
   up::CleanUpAtStart(d);
   CHECK(!Exists(d / "update_new"));
+  for (int i = 0; i < 3; ++i) CHECK(Exists(d / (std::string(kTestFiles[i]) + ".old")));  // they wait for the title
+  up::TitleReached(d);
   for (int i = 0; i < 3; ++i) {
     CHECK(!Exists(d / (std::string(kTestFiles[i]) + ".old")));
     CHECK(Exists(d / (std::string(kTestFiles[i]) + ".dev")));
@@ -1428,7 +1432,97 @@ static void TestWindowsZipChooseAndUpdate() {
   up::ResetForTest();
 }
 
+// A virus scanner reads a new file for a moment and lets nobody write to it (renaming is allowed): the swap waits for it.
+// One that does not let go ends the update after a few seconds, with nothing changed.
+static void TestSwapWaitsForAScanner() {
+  for (const DWORD hold_ms : {DWORD(400), DWORD(8000)}) {
+    const Case c = MakeCase("scanner");
+    const auto before = Snapshot(c.dir);
+    const HANDLE h = CreateFileW((c.staging / kTestFiles[1]).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                 nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    const HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    std::thread scan([h, done, hold_ms] {
+      WaitForSingleObject(done, hold_ms);
+      CloseHandle(h);
+    });
+    const ULONGLONG start = GetTickCount64();
+    const std::string why = up::VerifyAndSwap(c.dir, c.staging, SumsText());
+    const ULONGLONG took = GetTickCount64() - start;
+    SetEvent(done);
+    scan.join();
+    CloseHandle(done);
+    if (hold_ms < 1000) {
+      CHECK_EQ(why, "");
+      for (int i = 0; i < 3; ++i) {
+        std::string now;
+        CHECK(Read(c.dir / kTestFiles[i], &now) && now == NewContent(i));
+      }
+    } else {
+      CHECK(Has(why, "could not be written to the disk") && Has(why, "nothing was changed"));
+      CHECK(took >= 2500 && took < 7000);
+      CHECK(Snapshot(c.dir) == before);
+    }
+  }
+}
+
+// The game updates itself while it runs: its exe and its loaded DLLs are replaced in one rename each (Windows allows that
+// once the old file has a second name), and put back in the same way.
+static void TestRunningFilesAreReplaced() {
+  const Case c = MakeCase("running");
+  wchar_t self[MAX_PATH], system[MAX_PATH];
+  GetModuleFileNameW(nullptr, self, MAX_PATH);
+  GetSystemDirectoryW(system, MAX_PATH);
+  const fs::path exe = c.dir / kTestFiles[0], dll = c.dir / kTestFiles[1];
+  CHECK(CopyFileW(self, exe.c_str(), FALSE) != 0);
+  CHECK(CopyFileW((fs::path(system) / "version.dll").c_str(), dll.c_str(), FALSE) != 0);
+  std::string exe_bytes, dll_bytes;
+  CHECK(Read(exe, &exe_bytes) && Read(dll, &dll_bytes));
+  std::wstring cmd = L"\"" + exe.wstring() + L"\" --wait";
+  STARTUPINFOW si{};
+  si.cb = sizeof si;
+  PROCESS_INFORMATION pi{};
+  const bool started = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi) != 0;
+  CHECK(started);
+  const HMODULE loaded = LoadLibraryW(dll.c_str());
+  CHECK(loaded != nullptr);
+  CHECK(DeleteFileW(dll.c_str()) == 0);  // the control: they are in use
+  static std::vector<std::string> steps;
+  steps.clear();
+  doa4::durable::SetTraceForTest([](const char* step, const fs::path& p) {
+    steps.push_back(std::string(step) + " " + p.filename().string());
+  });
+  // the last file fails (fail_at 1: the exe's own rename), so the loaded DLL goes in and comes back; then all of it
+  const std::string failed = up::VerifyAndSwap(c.dir, c.staging, SumsText(), 1);
+  CHECK(Has(failed, "everything was put back"));
+  std::string now;
+  CHECK(Read(dll, &now) && now == dll_bytes);
+  CHECK(!Exists(dll.string() + ".old") && !Exists(exe.string() + ".old"));
+  CHECK_EQ(up::VerifyAndSwap(c.dir, c.staging, SumsText()), "");
+  doa4::durable::SetTraceForTest(nullptr);
+  for (const std::string& s : steps) {  // never by way of an empty name: nothing in use was renamed away
+    CHECK(!Has(s, ".was") && !(Has(s, "rename ") && Has(s, ".old")));
+  }
+  CHECK(Read(exe, &now) && now == NewContent(0));
+  CHECK(Read(dll, &now) && now == NewContent(1));
+  CHECK(Read(exe.string() + ".old", &now) && now == exe_bytes);
+  CHECK(Read(dll.string() + ".old", &now) && now == dll_bytes);
+  DWORD code = 0;
+  CHECK(started && GetExitCodeProcess(pi.hProcess, &code) && code == STILL_ACTIVE);
+  if (loaded) FreeLibrary(loaded);
+  if (started) {
+    TerminateProcess(pi.hProcess, 0);
+    WaitForSingleObject(pi.hProcess, 10000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+}
+
 int main() {
+  if (std::wstring_view(GetCommandLineW()).find(L" --wait") != std::wstring_view::npos) {  // TestRunningFilesAreReplaced
+    Sleep(120000);
+    return 0;
+  }
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   wchar_t tmp[MAX_PATH];
   GetTempPathW(MAX_PATH, tmp);
@@ -1449,6 +1543,8 @@ int main() {
   TestExeDir();
   TestDevBackup();
   TestCleanUpAtStart();
+  TestRunningFilesAreReplaced();
+  TestSwapWaitsForAScanner();
   TestHostAllowed();
   TestStartBusy();
   TestCheckAndUpdate();

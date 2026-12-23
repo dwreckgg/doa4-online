@@ -114,6 +114,7 @@
 #include "doa4_photo_notice.h"
 #include "doa4_photo_service.h"
 #include "doa4_photo_watch.h"
+#include "doa4_durable.h"
 #include "doa4_update_notice.h"
 #include "doa4_launcher.h"
 #include "doa4_photo_win.h"
@@ -975,17 +976,32 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     // Wait for the previous instance after "Restart now" before reading config or touching update files.
     doa4_wait_for_previous_instance();
-    // Clean up old binaries renamed away by Check for Updates and any interrupted DOA2U importer download.
-    doa4::updater::CleanUpAtStart(doa4::updater::ExeDir());
+    // An update that was cut off is finished or undone here, before anything else runs; and any interrupted downloads go.
+    update_start_ = doa4::updater::CleanUpAtStart(doa4::updater::ExeDir());
+    if (update_start_.relaunch) StartAgainAfterRepair();
 #if defined(_WIN32)
     if (doa4::doa2u_importer::GameReleasePin()) {
       doa2u_cleanup_notes_ = doa4::doa2u_importer::CleanUpAtStart(doa4::updater::ExeDir());
     }
 #endif
     portable_cleanup_notes_ = doa4::portable::CleanUpMigratingAtStart(ExeFolder());
+    // A mistake in dead_or_alive_4.toml is repaired BEFORE anything reads the file: App::Init loads it right after this
+    // function returns (SDK app.cpp), and one mistake makes it drop every setting (doa4_config.h, RepairConfigAtStart).
+    config_repair_ = doa4::RepairConfigAtStart(ConfigPath());
     // Register v0.8 -> v0.13 setting aliases and DOA4 local cvars BEFORE App::Init loads dead_or_alive_4.toml and CLI.
     doa4::sdk::RegisterSettingsAndAliases();
-    doa4::sdk::LoadLocalCvarsFromToml(ConfigPath());
+    if (config_repair_.use_text) {
+      doa4::sdk::LoadAllSettingsFromText(config_repair_.text);  // the file could not be repaired and will be ignored
+    } else {
+      doa4::sdk::LoadLocalCvarsFromToml(ConfigPath());
+    }
+    // A "move to portable" that a kill or a power cut ended: the settings must name the folder the files are in.
+    for (std::string& note : doa4::portable::FinishInterruptedMove(ExeFolder(), [this](bool user_data) {
+           rex::cvar::SetFlagByName(user_data ? "doa4_user_data" : "doa4_game_files", user_data ? "" : "game");
+           return SaveMovedFolder(user_data);
+         })) {
+      portable_cleanup_notes_.push_back(std::move(note));
+    }
     for (const rex::CLIOption& opt : GetCommandLine().GetOptions()) {
       if (doa4::sdk::IsLocalCvar(opt.name)) {
         rex::cvar::SetFlagByName(opt.name, opt.value ? *opt.value : "true");
@@ -1117,6 +1133,15 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     for (const std::string& note : portable_cleanup_notes_) {
       REXLOG_INFO("[doa4][PORTABLE] start-up clean-up: {}", note);
     }
+    if (const char* note = std::getenv(kUpdateNoteEnv); note && *note) {  // from the process that made the repair
+      REXLOG_WARN("[doa4][UPDATE] start-up: {} The game was started again.", note);
+#if defined(_WIN32)
+      _putenv_s(kUpdateNoteEnv, "");  // not for our own children
+#else
+      unsetenv(kUpdateNoteEnv);
+#endif
+    }
+    for (const std::string& note : update_start_.notes) REXLOG_WARN("[doa4][UPDATE] start-up: {}", note);
     static constexpr const char* kSource[] = {"--user_data_root", "doa4_user_data", "default"};
     REXLOG_INFO("[doa4][SETUP] user data: {} ({}{}), cache {}", doa4::Utf8(user_data_),
                 kSource[int(user_data_source_)], used_legacy_fallback_ ? ", legacy fallback" : "",
@@ -1129,6 +1154,10 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     }
 
     SetUpUiAndHotkeys();
+    if (!update_start_.complete && !had_handoff_ && HasUIWindow() && !update_start_.notes.empty()) {
+      FindUI()->ShowMessage(rex::MessageType::kError, "The update is not complete", update_start_.notes.front());
+    }
+    TellAboutConfigRepair();
     FinalizeStartPaths();
     return {};
   }
@@ -1332,6 +1361,46 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     TitleApp::OnStop();
   }
 
+  // The files of a cut-off update were put right under this process, which may have loaded some old and some new ones: the
+  // same command line runs again, and this process ends. When that fails the game goes on as it is, and the log says so.
+  void StartAgainAfterRepair() {
+    std::string note;
+    for (const std::string& line : update_start_.notes) note += (note.empty() ? "" : " ") + line;
+#if defined(_WIN32)
+    _putenv_s(kUpdateNoteEnv, note.c_str());
+    const wchar_t* h = _wgetenv(L"DOA4_NP_HANDOFF");
+#else
+    setenv(kUpdateNoteEnv, note.c_str(), 1);
+    const char* h = std::getenv("DOA4_NP_HANDOFF");
+#endif
+    const std::filesystem::path handoff = h ? std::filesystem::path(h) : std::filesystem::path();
+    const char* after = std::getenv("DOA4_NP_AFTER_SESSION");
+    std::string error;
+    if (doa4::np::restart::Relaunch(handoff.empty() ? nullptr : &handoff, after && *after, &error)) {
+#if defined(_WIN32)
+      TerminateProcess(GetCurrentProcess(), 0);  // nothing was started yet; the new process waits for this one to be gone
+#else
+      _exit(0);
+#endif
+    }
+    update_start_.notes.push_back("The game could not be started again (" + error + "): close it and start it yourself.");
+  }
+
+  // The setting that makes the game look for the saves (else: the game files) in the portable folder. "" or the error.
+  std::string SaveMovedFolder(bool user_data) const {
+    return user_data ? doa4::SaveTomlKey(ConfigPath(), "doa4_user_data", doa4::TomlString(""))
+                     : doa4::SaveTomlKey(ConfigPath(), "doa4_game_files", doa4::TomlString("game"));
+  }
+
+  // The one message about a repaired settings file. It waits for the player's OK, except on the way into an online session,
+  // where the other player is waiting: there the log has it.
+  void TellAboutConfigRepair() {
+    if (config_repair_.message.empty()) return;
+    REXLOG_WARN("[doa4][SETUP] {}: {}", config_repair_.heading, config_repair_.message);
+    if (had_handoff_ || !HasUIWindow()) return;
+    FindUI()->ShowMessage(rex::MessageType::kWarning, config_repair_.heading, config_repair_.message);
+  }
+
  public:
   // Resolves game_files_ (CLI --game_data_root/--title.game_root, else saved doa4_game_files, else portable
   // <exe_dir>/game, else first-run SetupDialog) and opens PortableDialog before LaunchTitle() when a legacy move is due.
@@ -1382,6 +1451,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
         host.defer = [this](std::function<void()> fn) { PostToUI(std::move(fn)); };
         host.post = [this](std::function<void()> fn) { PostToUI(std::move(fn)); };
         host.log = [](const std::string& line) { REXLOG_INFO("[doa4][PORTABLE] {}", line); };
+        host.save_moved = [this](bool user_data) { return SaveMovedFolder(user_data); };
         host.on_committed = [this](bool user_moved, bool game_moved) {
           if (!user_moved && !game_moved) return;
           const std::string empty_str = doa4::TomlString("");
@@ -2299,6 +2369,12 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       REXLOG_INFO("[doa4][UPDATE] title: Start pressed on the title at swap {}, confirmed by sprite {:#x}, PRESS START last "
                   "drawn at swap {} (now {}; {} visible, {} hidden submissions): the notice ends for this run",
                   w.PressSwap() - 1, w.ConfirmSprite(), w.LastVisibleSwap() - 1, now, w.VisibleCount(), w.HiddenCount());
+    }
+    if (!update_title_reached_ && w.LastVisibleSwap() != 0) {
+      update_title_reached_ = true;
+      if (doa4::updater::StartTitleReached()) {
+        REXLOG_INFO("[doa4][UPDATE] title reached: the .old files of the version before this one are deleted");
+      }
     }
     // PRESS START's own comings and goings (the attract), logged whether or not there is a notice (capped)
     const uint32_t last = w.LastVisibleSwap();
@@ -4142,38 +4218,22 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       std::lock_guard<std::mutex> lock(session_saves_mutex_);
       kept = session_saves_;
     }
+    std::string write_error;
     if (kept.empty()) {
       if (has == toml_had_ && now == toml_snapshot_) return;
       if (toml_had_) {
-        const std::filesystem::path tmp = ConfigPath().wstring() + L".np_restore";
-        {
-          std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-          out << toml_snapshot_;
-        }
-#if defined(_WIN32)
-        MoveFileExW(tmp.c_str(), ConfigPath().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-#else
-        std::filesystem::rename(tmp, ConfigPath(), ec);
-#endif
+        write_error = doa4::durable::WriteFile(ConfigPath(), toml_snapshot_);
       } else {
         std::filesystem::remove(ConfigPath(), ec);
       }
     } else {
       const std::string expected = doa4::ConfigAfterSession(toml_had_ ? toml_snapshot_ : std::string(), kept);
       if (has && now == expected) return;
-      const std::filesystem::path tmp = ConfigPath().wstring() + L".np_restore";
-      {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out << expected;
-      }
-#if defined(_WIN32)
-      MoveFileExW(tmp.c_str(), ConfigPath().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-#else
-      std::filesystem::rename(tmp, ConfigPath(), ec);
-#endif
+      write_error = doa4::durable::WriteFile(ConfigPath(), expected);
     }
     doa4::np::LogLine("WARN session: the config file " + doa4::Utf8Generic(ConfigPath()) +
-                      " changed during the session (host-imposed settings must never be saved): restored");
+                      " changed during the session (host-imposed settings must never be saved): " +
+                      (write_error.empty() ? std::string("restored") : "NOT restored, " + write_error));
   }
 
   bool RelaunchGame(const std::filesystem::path* handoff, bool after_session, std::string* error) {
@@ -4211,6 +4271,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
   std::string update_remembered_;
   std::string update_notice_tag_;
   bool update_title_ended_ = false;
+  bool update_title_reached_ = false;
   bool update_title_drawn_ = false;
   bool update_title_pending_ = false;
   int update_title_lines_ = 0;
@@ -4233,6 +4294,9 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
   ManagedDialog<doa4::SetupDialog> setup_;
   ManagedDialog<doa4::PortableDialog> portable_dialog_;
   bool used_legacy_fallback_ = false;
+  doa4::ConfigRepair config_repair_;
+  static constexpr const char* kUpdateNoteEnv = "DOA4_UPDATE_NOTE";
+  doa4::updater::StartCleanUp update_start_;
   std::vector<std::string> portable_cleanup_notes_;
   std::unique_ptr<doa4::suits_import::Flow> suits_flow_;
   std::thread suits_worker_;

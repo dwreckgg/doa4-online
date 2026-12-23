@@ -7,7 +7,7 @@ if not defined DOA4_LLVM_BIN set "DOA4_LLVM_BIN=C:\Program Files\LLVM\bin"
 set "PATH=%DOA4_LLVM_BIN%;%PATH%"
 set "OUT=%TEMP%\doa4_portable_test"
 if not exist "%OUT%" mkdir "%OUT%"
-clang-cl /nologo /std:c++latest /EHsc /O2 /D_MSVC_STL_HARDENING=1 "%~dp0portable_host_test.cpp" "%~dp0..\..\src\doa4_portable.cpp" "%~dp0..\..\src\doa4_gamefiles.cpp" "%~dp0..\..\src\doa4_xdvdfs.cpp" /Fo"%OUT%\\" /Fe"%OUT%\portable_host_test.exe"
+clang-cl /nologo /std:c++latest /EHsc /O2 /D_MSVC_STL_HARDENING=1 "%~dp0portable_host_test.cpp" "%~dp0..\..\src\doa4_portable.cpp" "%~dp0..\..\src\doa4_durable.cpp" "%~dp0..\..\src\doa4_gamefiles.cpp" "%~dp0..\..\src\doa4_xdvdfs.cpp" shell32.lib /Fo"%OUT%\\" /Fe"%OUT%\portable_host_test.exe"
 if errorlevel 1 (
   echo BUILD FAILED
   exit /b 1

@@ -327,33 +327,31 @@ bool TomlNodeToText(const toml::node& v, std::string* out) {
   return false;
 }
 
+// `joint` goes between a table's name and a key's: "_" gives the v0.8 cvar name, "." the SDK's setting name.
 template <typename Visit>
-void FlattenToml(const toml::table& table, const std::string& prefix, const Visit& visit) {
+void FlattenToml(const toml::table& table, const std::string& prefix, const char* joint, const Visit& visit) {
   for (const auto& [key, value] : table) {
-    const std::string full = prefix.empty() ? std::string(key.str()) : prefix + "_" + std::string(key.str());
+    const std::string full = prefix.empty() ? std::string(key.str()) : prefix + joint + std::string(key.str());
     if (value.is_table()) {
-      FlattenToml(*value.as_table(), full, visit);
+      FlattenToml(*value.as_table(), full, joint, visit);
     } else {
       visit(full, value);
     }
   }
 }
 
-}  // namespace
-
-void LoadLocalCvarsFromToml(const std::filesystem::path& path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) return;
-  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  if (text.empty()) return;
-  toml::table tbl;
+bool ParseToml(const std::string& text, toml::table* table) {
   try {
-    tbl = toml::parse(text);
+    *table = toml::parse(text);
+    return true;
   } catch (const toml::parse_error&) {
-    return;
+    return false;  // doa4::RepairConfigAtStart has dealt with it before
   }
+}
+
+void LoadLocalCvars(const toml::table& tbl) {
   std::vector<std::pair<std::string, std::string>> entries;
-  FlattenToml(tbl, "", [&](const std::string& full, const toml::node& node) {
+  FlattenToml(tbl, "", "_", [&](const std::string& full, const toml::node& node) {
     std::string val;
     if (TomlNodeToText(node, &val)) {
       entries.emplace_back(full, std::move(val));
@@ -385,6 +383,31 @@ void LoadLocalCvarsFromToml(const std::filesystem::path& path) {
       rex::cvar::SetFlagByName(name, val);
     }
   }
+}
+
+}  // namespace
+
+void LoadLocalCvarsFromToml(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return;
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  if (toml::table table; ParseToml(text, &table)) LoadLocalCvars(table);
+}
+
+void LoadAllSettingsFromText(const std::string& text) {
+  toml::table table;
+  if (!ParseToml(text, &table)) return;
+  auto& reg = rex::GetSettingsRegistry();
+  FlattenToml(table, "", ".", [&](const std::string& name, const toml::node& node) {
+    std::string value;
+    if (const auto* number = node.as_floating_point()) {
+      value = std::format("{}", number->get());
+    } else if (!TomlNodeToText(node, &value)) {
+      return;
+    }
+    if (name != "app.config_file" && !IsLocalCvar(name)) (void)reg.SetText(rex::SettingLayer::kFile, name, value);
+  });
+  LoadLocalCvars(table);  // after it: resolution_scale and audio_volume set two of the SDK's settings
 }
 
 }  // namespace doa4::sdk
@@ -533,21 +556,20 @@ const FlagEntry* GetFlagInfo(std::string_view name) {
   if (auto it = st.locals.find(std::string(name)); it != st.locals.end()) {
     return &it->second.entry;
   }
-  if (name == "resolution_scale") {
-    auto& e = st.info_cache["resolution_scale"];
-    e = FlagEntry{"resolution_scale", "1"};
-    return &e;
+  // The caller reads the entry after the lock is gone, so an entry is written once and never again (a map's entries stay
+  // where they are). Filling it anew at every call freed the text another thread was reading.
+  if (auto it = st.info_cache.find(std::string(name)); it != st.info_cache.end()) {
+    return &it->second;
   }
-  if (name == "audio_volume") {
-    auto& e = st.info_cache["audio_volume"];
-    e = FlagEntry{"audio_volume", "100"};
-    return &e;
-  }
+  const auto keep = [&st, name](std::string default_text) -> const FlagEntry* {
+    FlagEntry entry{std::string(name), std::move(default_text)};
+    return &st.info_cache.emplace(std::string(name), std::move(entry)).first->second;
+  };
+  if (name == "resolution_scale") return keep("1");
+  if (name == "audio_volume") return keep("100");
   const std::string_view mapped = ResolveSettingName(name);
   if (auto found = rex::GetSettingsRegistry().Find(mapped); found && *found) {
-    auto& e = st.info_cache[std::string(name)];
-    e = FlagEntry{std::string(name), (*found)->GetDefaultText()};
-    return &e;
+    return keep((*found)->GetDefaultText());
   }
   return nullptr;
 }
