@@ -31,10 +31,6 @@ namespace {
 
 std::atomic<TraceFn> g_trace{nullptr};
 
-void Trace(const char* step, const fs::path& path) {
-  if (const TraceFn fn = g_trace.load(std::memory_order_acquire)) fn(step, path);
-}
-
 std::string Why(const char* what, const fs::path& path, uint32_t error) {
   return std::string(what) + " " + Utf8(path) + " (error " + std::to_string(error) + ")";
 }
@@ -49,21 +45,34 @@ bool WriteAll(int fd, std::string_view bytes) {
   }
   return true;
 }
-
-// The folder's own entries: a rename is on the disk only once its folder is.
-void FlushDir(const fs::path& dir) {
-  const int fd = open(dir.empty() ? "." : dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (fd < 0) return;
-  if (fsync(fd) == 0) Trace("flush-dir", dir);
-  close(fd);
-}
 #endif
 
 }  // namespace
 
 TraceFn SetTraceForTest(TraceFn fn) { return g_trace.exchange(fn, std::memory_order_acq_rel); }
 
+void Step(const char* step, const fs::path& path) {
+  if (const TraceFn fn = g_trace.load(std::memory_order_acquire)) fn(step, path);
+}
+
 #if defined(_WIN32)
+namespace {
+
+// A virus scanner or the search index often holds a file that was just written (or one in the folder) for a moment, and
+// the rename is then refused. So it is tried again for up to `patience_ms`.
+bool MoveWithPatience(const fs::path& from, const fs::path& to, DWORD flags, DWORD patience_ms, DWORD* error) {
+  const ULONGLONG start = GetTickCount64();
+  while (!MoveFileExW(from.c_str(), to.c_str(), flags | MOVEFILE_WRITE_THROUGH)) {
+    *error = GetLastError();
+    const bool held = *error == ERROR_ACCESS_DENIED || *error == ERROR_SHARING_VIOLATION;
+    if (!held || GetTickCount64() - start >= patience_ms) return false;
+    Sleep(20);
+  }
+  return true;
+}
+
+}  // namespace
+
 std::string WriteFile(const fs::path& path, std::string_view bytes) {
   fs::path tmp = path;
   tmp += ".tmp";
@@ -75,9 +84,9 @@ std::string WriteFile(const fs::path& path, std::string_view bytes) {
     DWORD wrote = 0;
     ok = ::WriteFile(h, bytes.data(), DWORD(bytes.size()), &wrote, nullptr) && wrote == bytes.size();
     if (ok) {
-      Trace("write", tmp);
+      Step("write", tmp);
       ok = FlushFileBuffers(h) != 0;
-      if (ok) Trace("flush", tmp);
+      if (ok) Step("flush", tmp);
     }
     if (!ok) error = GetLastError();
   }
@@ -86,12 +95,32 @@ std::string WriteFile(const fs::path& path, std::string_view bytes) {
     DeleteFileW(tmp.c_str());
     return Why("cannot write", tmp, error);
   }
-  if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-    error = GetLastError();
+  if (!MoveWithPatience(tmp, path, MOVEFILE_REPLACE_EXISTING, 200, &error)) {
     DeleteFileW(tmp.c_str());
     return Why("cannot replace", path, error);
   }
-  Trace("rename", path);
+  Step("rename", path);
+  return {};
+}
+
+std::string FlushFile(const fs::path& path) {
+  HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return Why("cannot open", path, GetLastError());
+  const bool ok = FlushFileBuffers(h) != 0;
+  const DWORD error = ok ? 0 : GetLastError();
+  CloseHandle(h);
+  if (!ok) return Why("cannot flush", path, error);
+  Step("flush", path);
+  return {};
+}
+
+void FlushDir(const fs::path&) {}
+
+std::string Rename(const fs::path& from, const fs::path& to) {
+  DWORD error = 0;
+  if (!MoveWithPatience(from, to, 0, 3000, &error)) return Why("cannot rename", from, error);
+  Step("rename", to);
   return {};
 }
 #else
@@ -102,9 +131,9 @@ std::string WriteFile(const fs::path& path, std::string_view bytes) {
   if (fd < 0) return Why("cannot create", tmp, uint32_t(errno));
   bool ok = WriteAll(fd, bytes);
   if (ok) {
-    Trace("write", tmp);
+    Step("write", tmp);
     ok = fsync(fd) == 0;
-    if (ok) Trace("flush", tmp);
+    if (ok) Step("flush", tmp);
   }
   const int write_error = ok ? 0 : errno;
   close(fd);
@@ -117,8 +146,34 @@ std::string WriteFile(const fs::path& path, std::string_view bytes) {
     unlink(tmp.c_str());
     return Why("cannot replace", path, uint32_t(e));
   }
-  Trace("rename", path);
+  Step("rename", path);
   FlushDir(path.parent_path());
+  return {};
+}
+
+std::string FlushFile(const fs::path& path) {
+  const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return Why("cannot open", path, uint32_t(errno));
+  const bool ok = fsync(fd) == 0;
+  const int error = ok ? 0 : errno;
+  close(fd);
+  if (!ok) return Why("cannot flush", path, uint32_t(error));
+  Step("flush", path);
+  return {};
+}
+
+void FlushDir(const fs::path& dir) {
+  const int fd = open(dir.empty() ? "." : dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) return;
+  if (fsync(fd) == 0) Step("flush-dir", dir);
+  close(fd);
+}
+
+std::string Rename(const fs::path& from, const fs::path& to) {
+  if (std::rename(from.c_str(), to.c_str()) != 0) return Why("cannot rename", from, uint32_t(errno));
+  Step("rename", to);
+  FlushDir(to.parent_path());
+  if (from.parent_path() != to.parent_path()) FlushDir(from.parent_path());
   return {};
 }
 #endif

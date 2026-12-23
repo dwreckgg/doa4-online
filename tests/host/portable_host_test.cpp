@@ -3,19 +3,33 @@
 // Built and run by run_portable_test.bat (Windows) and
 // tools/run_host_tests_posix.py (Linux).
 
+#include "../../src/doa4_durable.h"
 #include "../../src/doa4_portable.h"
 #include "../../src/doa4_utf8.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shellapi.h>
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 using namespace doa4::portable;
@@ -1125,7 +1139,319 @@ static void TestCleanUpMigratingAtStart() {
   CHECK(CleanUpMigratingAtStart(fs::path{}).empty());
 }
 
-int main() {
+// ---- a kill or a power cut at any step of "move to portable" ----
+//
+// A child process runs the move and leaves by _Exit at step N, as a kill would: no destructor, no clean-up. The parent
+// then does what the next start does and looks for the saves. N goes up until the child gets through.
+
+static int g_stop_at = 0;
+static int g_step = 0;
+static void StopAtStep(const char*, const fs::path&) {
+  if (++g_step == g_stop_at) std::_Exit(77);
+}
+
+struct Pc {
+  fs::path root;
+  fs::path exe_dir() const { return root / "app"; }
+  fs::path old_user() const { return root / "old" / "user data"; }
+  fs::path old_game() const { return root / "old" / "disc"; }
+  fs::path settings() const { return exe_dir() / "settings.txt"; }  // stands for dead_or_alive_4.toml: "<user>\n<game>\n"
+};
+
+static std::string SaveSetting(const Pc& pc, bool user_data) {
+  const std::string text = ReadFileBytes(pc.settings());
+  const size_t nl = text.find('\n');
+  const std::string user = user_data ? "" : text.substr(0, nl);
+  const std::string game = user_data ? text.substr(nl + 1) : "game\n";
+  return doa4::durable::WriteFile(pc.settings(), user + "\n" + game);
+}
+
+static const std::vector<std::pair<std::string, std::string>> kSaves = {
+    {"save.dat", "PROGRESS"}, {"photos/album/1.bin", std::string(5000, 'p')}, {"costumes/a.pak", "SUIT"}};
+static const std::vector<std::pair<std::string, std::string>> kGame = {{"default.xex", "XEX"}, {"data/big.afs", "AFS"}};
+
+static bool Holds(const fs::path& dir, const std::vector<std::pair<std::string, std::string>>& files) {
+  for (const auto& [name, bytes] : files) {
+    if (ReadFileBytes(dir / name) != bytes) return false;
+  }
+  return true;
+}
+
+// `saved`: the settings name the old user folder (the setup did); else it is the older versions' folder, found by itself.
+static void MakePc(const Pc& pc, bool saved) {
+  std::error_code ec;
+  fs::remove_all(pc.root, ec);
+  for (const auto& [name, bytes] : kSaves) CHECK(WriteFileBytes(pc.old_user() / name, bytes));
+  for (const auto& [name, bytes] : kGame) CHECK(WriteFileBytes(pc.old_game() / name, bytes));
+  CHECK(WriteFileBytes(pc.settings(), (saved ? doa4::Utf8Generic(pc.old_user()) : std::string()) + "\n" +
+                                          doa4::Utf8Generic(pc.old_game()) + "\n"));
+}
+
+static std::vector<MoveResult> MoveBoth(const Pc& pc, bool copy) {
+  std::vector<MoveResult> out;
+  const std::atomic<bool> no_cancel{false};
+  for (const bool user_data : {true, false}) {
+    MergeItem item;
+    item.label = user_data ? "saves" : "game files";
+    item.source = user_data ? pc.old_user() : pc.old_game();
+    item.target = pc.exe_dir() / (user_data ? "user" : "game");
+    item.is_user_data = user_data;
+    item.is_game_files = !user_data;
+    MoveOptions opts;
+    opts.force_copy_for_test = copy;
+    opts.commit = [&pc, user_data] { return SaveSetting(pc, user_data); };
+    out.push_back(MoveItem(pc.exe_dir(), item, opts, no_cancel, nullptr));
+  }
+  return out;
+}
+
+static std::vector<std::string> CleanUpLikeAStart(const Pc& pc) {
+  std::vector<std::string> notes = CleanUpMigratingAtStart(pc.exe_dir());
+  for (std::string& line : FinishInterruptedMove(pc.exe_dir(), [&pc](bool user_data) { return SaveSetting(pc, user_data); })) {
+    notes.push_back(std::move(line));
+  }
+  return notes;
+}
+
+// The folders the next start uses, chosen by the game's own functions.
+struct Found {
+  fs::path user;
+  fs::path game;
+};
+static Found ChooseLikeAStart(const Pc& pc) {
+  const std::string text = ReadFileBytes(pc.settings());
+  const size_t nl = text.find('\n');
+  UserDataInputs in;
+  in.exe_dir = pc.exe_dir();
+  in.legacy_dir = pc.old_user();
+  in.saved_dir = doa4::PathFromUtf8(text.substr(0, nl));
+  in.exe_writable = IsDirWritable(in.exe_dir);
+  in.portable_has_content = DirHasContent(in.exe_dir / "user");
+  in.legacy_has_content = DirHasContent(in.legacy_dir);
+  std::string game = text.substr(nl + 1);
+  while (!game.empty() && game.back() == '\n') game.pop_back();
+  return {ResolveUserData(in).path,
+          doa4::gamefiles::ChooseStartPath({}, ResolveSavedPath(in.exe_dir, doa4::PathFromUtf8(game)), doa4::gamefiles::HasXex,
+                                           in.exe_dir / "game").path};
+}
+
+// A child's work: "move" or "start", left at step `stop_at`.
+static int RunChild(const std::string& what, const fs::path& root, bool copy, int stop_at) {
+  const Pc pc{root};
+  g_stop_at = stop_at;
+  doa4::durable::SetTraceForTest(StopAtStep);
+  if (what == "move") {
+    for (const MoveResult& r : MoveBoth(pc, copy)) {
+      if (r.outcome != MoveOutcome::kDone) return 3;
+    }
+  }
+  if (what == "start") CleanUpLikeAStart(pc);
+  return 0;
+}
+
+static std::string g_exe;
+// Runs `what` in a child that leaves at step `stop_at`. True when it was stopped there, false when it got through.
+static bool StoppedChild(const char* what, const Pc& pc, bool copy, int stop_at) {
+#ifdef _WIN32
+  std::wstring cmd = L"\"" + doa4::PathFromUtf8(g_exe).wstring() + L"\" --child " + fs::path(what).wstring() + L" \"" +
+                     pc.root.wstring() + L"\" " + (copy ? L"1 " : L"0 ") + std::to_wstring(stop_at);
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  DWORD code = 0;
+  if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    CHECK(!"the child did not start");
+    return false;
+  }
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+#else
+  const pid_t pid = fork();
+  if (pid == 0) std::_Exit(RunChild(what, pc.root, copy, stop_at));
+  int status = 0;
+  waitpid(pid, &status, 0);
+  const int code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+#endif
+  CHECK(code == 77 || code == 0);
+  return code == 77;
+}
+
+static void TestMoveCutAtEveryStep() {
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  TempDirGuard guard{fs::temp_directory_path() / ("doa4_portable_cut_test_" + std::to_string(stamp))};
+  const Pc pc{guard.dir};
+  for (const bool copy : {false, true}) {
+    for (const bool saved : {true, false}) {
+      int cuts = 0;
+      for (int n = 1; n < 400; ++n) {
+        MakePc(pc, saved);
+        const bool stopped = StoppedChild("move", pc, copy, n);
+        // the next start may be cut as well, at any of its own steps
+        for (int m = 1; stopped && m < 50 && StoppedChild("start", pc, copy, m); ++m) {
+        }
+        CleanUpLikeAStart(pc);
+        const Found found = ChooseLikeAStart(pc);
+        const bool ok = Holds(found.user, kSaves) && Holds(found.game, kGame);
+        if (!ok) std::printf("  copy=%d saved=%d cut at step %d: saves %s, game %s\n", copy, saved, n,
+                             doa4::Utf8(found.user).c_str(), doa4::Utf8(found.game).c_str());
+        CHECK(ok);
+        // and it stays so: nothing is left to do for the start after it
+        CHECK(CleanUpLikeAStart(pc).empty());
+        CHECK(ChooseLikeAStart(pc).user == found.user);
+        if (!stopped) {
+          CHECK(found.user == pc.exe_dir() / "user" && found.game == pc.exe_dir() / "game");
+          CHECK(!fs::exists(pc.old_user()) && !fs::exists(pc.old_game()));
+          break;
+        }
+        ++cuts;
+      }
+      std::printf("  copy=%d saved=%d: %d cuts\n", copy, saved, cuts);
+      CHECK(cuts >= (copy ? 20 : 10));
+    }
+  }
+}
+
+// What a kill cannot show: bytes that were written but never reached the disk. So the order of the steps is checked too.
+static std::vector<std::string> g_order;
+static void TestMoveFlushesBeforeItCounts() {
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  TempDirGuard guard{fs::temp_directory_path() / ("doa4_portable_order_test_" + std::to_string(stamp))};
+  const Pc pc{guard.dir};
+  const auto at = [](const std::string& step) {
+    return size_t(std::find(g_order.begin(), g_order.end(), step) - g_order.begin());
+  };
+  for (const bool copy : {false, true}) {
+    MakePc(pc, true);
+    g_order.clear();
+    doa4::durable::SetTraceForTest([](const char* step, const fs::path& p) {
+      g_order.push_back(std::string(step) + " " + p.filename().string());
+    });
+    const std::vector<MoveResult> r = MoveBoth(pc, copy);
+    doa4::durable::SetTraceForTest(nullptr);
+    CHECK(r[0].outcome == MoveOutcome::kDone && r[1].outcome == MoveOutcome::kDone);
+    const size_t note = at("rename moving_to_portable.txt");
+    const size_t arrived = at("rename user");
+    const size_t setting = at("rename settings.txt");
+    CHECK(note < arrived && arrived < setting && setting < g_order.size());
+    CHECK(at("remove moving_to_portable.txt") > setting && at("remove moving_to_portable.txt") < g_order.size());
+    CHECK(at("rename game") > at("remove moving_to_portable.txt"));  // the game files start when the saves are done
+    if (copy) {
+      for (const char* name : {"flush save.dat", "flush 1.bin", "flush a.pak"}) CHECK(at(name) < arrived);
+      for (const char* name : {"flush default.xex", "flush big.afs"}) CHECK(at(name) < at("rename game"));
+      CHECK(setting < at("remove user data") && at("remove user data") < g_order.size());
+    }
+  }
+}
+
+static void TestMoveWhenTheSettingCannotBeSaved() {
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  TempDirGuard guard{fs::temp_directory_path() / ("doa4_portable_unsaved_test_" + std::to_string(stamp))};
+  const Pc pc{guard.dir};
+  const std::atomic<bool> no_cancel{false};
+  const fs::path note = pc.exe_dir() / "moving_to_portable.txt";
+  for (const bool copy : {false, true}) {
+    MergeItem item;
+    item.source = pc.old_user();
+    item.target = pc.exe_dir() / "user";
+    item.is_user_data = true;
+    MoveOptions opts;
+    opts.force_copy_for_test = copy;
+    {  // undone: the old folder is whole and in use, nothing is left in the portable folder
+      MakePc(pc, true);
+      opts.commit = [] { return std::string("disk full"); };
+      const MoveResult r = MoveItem(pc.exe_dir(), item, opts, no_cancel, nullptr);
+      CHECK(r.outcome == MoveOutcome::kFailed && r.error.find("disk full") != std::string::npos);
+      CHECK(Holds(pc.old_user(), kSaves) && !fs::exists(item.target) && !fs::exists(note));
+      CHECK(!fs::exists(pc.exe_dir() / "user.migrating"));
+      CHECK(ChooseLikeAStart(pc).user == pc.old_user());
+    }
+    {  // not even that works (something took the old place): the files stay where they are, and the next start sets it
+      MakePc(pc, true);
+      opts.commit = [&] {
+        if (!copy) WriteFileBytes(pc.old_user(), "in the way");
+        if (copy) fs::create_directories(pc.exe_dir() / "user.migrating" / "in the way");
+        return std::string("disk full");
+      };
+      const MoveResult r = MoveItem(pc.exe_dir(), item, opts, no_cancel, nullptr);
+      CHECK(r.outcome == MoveOutcome::kDone && r.setting_unsaved);
+      CHECK(r.cleanup_warning.find("disk full") != std::string::npos);
+      CHECK(fs::exists(note));
+      // the next start cannot save it either: the note stays for the one after
+      CHECK(FinishInterruptedMove(pc.exe_dir(), [](bool) { return std::string("disk full"); }).size() >= 1);
+      CHECK(fs::exists(note));
+      CleanUpLikeAStart(pc);
+      CHECK(!fs::exists(note));
+      CHECK(ChooseLikeAStart(pc).user == pc.exe_dir() / "user" && Holds(pc.exe_dir() / "user", kSaves));
+    }
+  }
+  {  // the note itself cannot be written: nothing was touched
+    MakePc(pc, true);
+    MergeItem item;
+    item.source = pc.old_user();
+    item.target = pc.exe_dir() / "user";
+    item.is_user_data = true;
+    MoveOptions opts;
+    opts.commit = [&pc] { return SaveSetting(pc, true); };
+    fs::create_directories(note / "x");
+    const MoveResult r = MoveItem(pc.exe_dir(), item, opts, no_cancel, nullptr);
+    CHECK(r.outcome == MoveOutcome::kFailed && !r.error.empty());
+    CHECK(Holds(pc.old_user(), kSaves) && !fs::exists(item.target));
+  }
+}
+
+static void TestNoteOfAnotherKind() {
+  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+  TempDirGuard guard{fs::temp_directory_path() / ("doa4_portable_note_test_" + std::to_string(stamp))};
+  const Pc pc{guard.dir};
+  const fs::path note = pc.exe_dir() / "moving_to_portable.txt";
+  int saves = 0;
+  const auto save = [&saves](bool) {
+    ++saves;
+    return std::string();
+  };
+  CHECK(FinishInterruptedMove(fs::path{}, save).empty());
+  // no note: a portable folder in normal use is nobody's unfinished move, and a chosen folder stays chosen
+  MakePc(pc, true);
+  CHECK(WriteFileBytes(pc.exe_dir() / "user" / "save.dat", "REAL"));
+  CHECK(FinishInterruptedMove(pc.exe_dir(), save).empty() && saves == 0);
+  // a note that says nothing this version knows: dropped, no setting touched
+  for (const char* text : {"", "garbage", "doa4 move 9\nuser\nD:/x\n", "doa4 move 1\nphotos\nD:/x\n"}) {
+    CHECK(WriteFileBytes(note, text));
+    CHECK(FinishInterruptedMove(pc.exe_dir(), save).size() == 1);
+    CHECK(!fs::exists(note) && saves == 0);
+  }
+  CHECK(ReadFileBytes(pc.exe_dir() / "user" / "save.dat") == "REAL");
+}
+
+// The app side, read from the source: the recovery runs between the first read of the settings and the choice of the
+// folder, and the dialog moves by MoveItem with a commit.
+static void TestAppFinishesTheMoveBeforeItChooses() {
+  const fs::path src = fs::path(__FILE__).parent_path().parent_path().parent_path() / "src";
+  const std::string app = ReadFileBytes(src / "dead_or_alive_4_app.h");
+  const size_t clean = app.find("doa4::portable::CleanUpMigratingAtStart(");
+  const size_t read = app.find("doa4::sdk::LoadLocalCvarsFromToml(ConfigPath())");
+  const size_t finish = app.find("doa4::portable::FinishInterruptedMove(");
+  const size_t choose = app.find("doa4::portable::ResolveUserData(");
+  CHECK(finish != std::string::npos && choose != std::string::npos);
+  CHECK(clean < read && read < finish && finish < choose);
+  const std::string dialog = ReadFileBytes(src / "doa4_portable_dialog.cpp");
+  CHECK(dialog.find("portable::MoveItem(host_.exe_dir") != std::string::npos);
+  CHECK(dialog.find("portable::MoveFolder(") == std::string::npos);
+  CHECK(dialog.find("opts.commit = ") != std::string::npos);
+}
+
+int main(int argc, char** argv) {
+#ifdef _WIN32
+  if (int count = 0; wchar_t** args = CommandLineToArgvW(GetCommandLineW(), &count)) {
+    if (count == 6 && fs::path(args[1]) == "--child") {
+      return RunChild(fs::path(args[2]).string(), args[3], fs::path(args[4]) == "1", _wtoi(args[5]));
+    }
+    LocalFree(args);
+  }
+#endif
+  g_exe = argc > 0 ? argv[0] : "";
   TestIsInsideOrEqual();
   TestResolveAndFormatSavedPath();
   TestFilesystemHelpers();
@@ -1133,6 +1459,11 @@ int main() {
   TestPlanMerge();
   TestMoveFolder();
   TestCleanUpMigratingAtStart();
+  TestMoveCutAtEveryStep();
+  TestMoveFlushesBeforeItCounts();
+  TestMoveWhenTheSettingCannotBeSaved();
+  TestNoteOfAnotherKind();
+  TestAppFinishesTheMoveBeforeItChooses();
 
   if (g_failures == 0) {
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);

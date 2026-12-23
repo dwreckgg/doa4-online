@@ -4,6 +4,7 @@
 #include <cctype>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <system_error>
 #include <utility>
 
@@ -102,6 +103,9 @@ std::string TomlString(std::string_view value) {
 std::string SaveTomlKeys(const std::filesystem::path& path,
                          std::initializer_list<TomlKey> keys) {
   if (keys.size() == 0) return "no setting to save; dead_or_alive_4.toml was left unchanged";
+  // The move into the portable folder saves from its own thread: two saves at once must not drop one another's key.
+  static std::mutex saving;
+  const std::lock_guard<std::mutex> lock(saving);
   std::string text;
   {
 #if !defined(_WIN32)

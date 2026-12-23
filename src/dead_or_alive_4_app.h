@@ -994,6 +994,13 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     } else {
       doa4::sdk::LoadLocalCvarsFromToml(ConfigPath());
     }
+    // A "move to portable" that a kill or a power cut ended: the settings must name the folder the files are in.
+    for (std::string& note : doa4::portable::FinishInterruptedMove(ExeFolder(), [this](bool user_data) {
+           rex::cvar::SetFlagByName(user_data ? "doa4_user_data" : "doa4_game_files", user_data ? "" : "game");
+           return SaveMovedFolder(user_data);
+         })) {
+      portable_cleanup_notes_.push_back(std::move(note));
+    }
     for (const rex::CLIOption& opt : GetCommandLine().GetOptions()) {
       if (doa4::sdk::IsLocalCvar(opt.name)) {
         rex::cvar::SetFlagByName(opt.name, opt.value ? *opt.value : "true");
@@ -1341,6 +1348,12 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     TitleApp::OnStop();
   }
 
+  // The setting that makes the game look for the saves (else: the game files) in the portable folder. "" or the error.
+  std::string SaveMovedFolder(bool user_data) const {
+    return user_data ? doa4::SaveTomlKey(ConfigPath(), "doa4_user_data", doa4::TomlString(""))
+                     : doa4::SaveTomlKey(ConfigPath(), "doa4_game_files", doa4::TomlString("game"));
+  }
+
   // The one message about a repaired settings file. It waits for the player's OK, except on the way into an online session,
   // where the other player is waiting: there the log has it.
   void TellAboutConfigRepair() {
@@ -1400,6 +1413,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
         host.defer = [this](std::function<void()> fn) { PostToUI(std::move(fn)); };
         host.post = [this](std::function<void()> fn) { PostToUI(std::move(fn)); };
         host.log = [](const std::string& line) { REXLOG_INFO("[doa4][PORTABLE] {}", line); };
+        host.save_moved = [this](bool user_data) { return SaveMovedFolder(user_data); };
         host.on_committed = [this](bool user_moved, bool game_moved) {
           if (!user_moved && !game_moved) return;
           const std::string empty_str = doa4::TomlString("");

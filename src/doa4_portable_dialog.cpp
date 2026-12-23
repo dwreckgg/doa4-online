@@ -162,8 +162,12 @@ void PortableDialog::StartMove() {
         opts.verify_xex_sha1 = gamefiles::kSupportedXexSha1;
       }
 
+      opts.commit = [this, user_data = item.is_user_data] {
+        return host_.save_moved ? host_.save_moved(user_data) : std::string();
+      };
+
       const portable::MoveResult r =
-          portable::MoveFolder(item.source, item.target, opts, cancel_, progress_cb);
+          portable::MoveItem(host_.exe_dir, item, opts, cancel_, progress_cb);
 
       if (r.outcome == portable::MoveOutcome::kDone) {
         if (item.is_user_data) {
