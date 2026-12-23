@@ -263,6 +263,32 @@ func TestReturnEndsAClaimedMatch(t *testing.T) {
 	d.tbl.OnMemberLost(d.sid, duelA)
 	wantPenalty(t, "gone for good", one(t, "20 s", d.tick(20*time.Second)), duelA, duelB)
 
+	// The claimant's own short loss says nothing about the one he claims about.
+	d = newDuel(t)
+	d.tbl.OnMemberLost(d.sid, duelB)
+	d.quiet("3 s", 3*time.Second)
+	d.tbl.OnMemberReturned(d.sid, duelB)
+	d.quiet("8 s", 5*time.Second)
+	claim(d)
+	d.quiet("a pulled the cable, not noticed yet", 30*time.Second)
+	d.tbl.OnMemberLost(d.sid, duelA)
+	wantPenalty(t, "b was back, a is gone", one(t, "20 s", d.tick(20*time.Second)), duelA, duelB)
+
+	// Being told that he is in the room when he was never away is no return.
+	for _, claimFirst := range []bool{true, false} {
+		d = newDuel(t)
+		if claimFirst {
+			claim(d)
+		}
+		d.tbl.OnMemberReturned(d.sid, duelA)
+		if !claimFirst {
+			claim(d)
+		}
+		d.quiet("a pulled the cable, not noticed yet", 30*time.Second)
+		d.tbl.OnMemberLost(d.sid, duelA)
+		wantPenalty(t, "never away before", one(t, "20 s", d.tick(20*time.Second)), duelA, duelB)
+	}
+
 	// 2v2: 1 is back in time and goes again; 3 is not, and pays alone.
 	d = &duel{t: t, clk: newClock(), sid: [8]byte{0xDD}}
 	d.tbl = New(d.clk.now)

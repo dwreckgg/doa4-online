@@ -335,4 +335,15 @@ func TestReturnToARecreatedRoomKeepsTheMatch(t *testing.T) {
 	if s := d.report(duelB, 1, wire.MatchOutcomeTeamBWin); s == nil || s.Status != wire.MatchStatusSettled {
 		t.Fatalf("results after the room came back = %+v, want settled", s)
 	}
+
+	// The same for a player whose own absence was never noticed.
+	d = newDuel(t)
+	d.tbl.OnRoomRemoved(d.sid, nil)
+	d.quiet("8 s", 8*time.Second)
+	d.tbl.OnMemberReturned(d.sid, duelA)
+	d.quiet("a minute after the removal", 52*time.Second)
+	d.report(duelA, 1, wire.MatchOutcomeTeamBWin)
+	if s := d.report(duelB, 1, wire.MatchOutcomeTeamBWin); s == nil || s.Status != wire.MatchStatusSettled {
+		t.Fatalf("nobody was noted as gone: results = %+v, want settled", s)
+	}
 }
