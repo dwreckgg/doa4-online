@@ -245,6 +245,21 @@ func TestGoneWithoutAReport(t *testing.T) {
 	d.quiet("waiting for 3", time.Second)
 	wantUntouched(t, "3 disagrees", d.report(3, 1, wire.MatchOutcomeTeamBWin), 1, 2, 3)
 
+	// 2v1: 1 vanished at the KO and 3 reported their win, but 2's report was
+	// lost and 2 left the lobby later. 3 is no opponent of 1's: his result says
+	// nothing about 1, and 2 went too late for it to count against him.
+	d = &duel{t: t, clk: newClock(), sid: [8]byte{0xE5}}
+	d.tbl = New(d.clk.now)
+	for _, x := range []uint64{1, 2} {
+		d.startAs(x, 1, ModeTag, 2, []uint64{1, 3}, []uint64{2})
+	}
+	d.clk.advance(40 * time.Second)
+	d.tbl.OnMemberLost(d.sid, 1)
+	d.report(3, 1, wire.MatchOutcomeTeamAWin)
+	d.quiet("in the lobby", 100*time.Second)
+	d.tbl.OnMemberLeft(d.sid, 2)
+	wantUntouched(t, "2 left the lobby", one(t, "20 s", d.tick(20*time.Second)), 1, 2, 3)
+
 	// 2v2, 1 is gone: everybody who spoke must agree, and both opponents speak.
 	tag := func(reports map[uint64]uint8) *duel {
 		d := &duel{t: t, clk: newClock(), sid: [8]byte{0xE1}}
