@@ -251,6 +251,7 @@ type Server struct {
 	hookEnded          func(number uint32) // called when a signed-in session's end is handled
 	hookBeforeRegister func(number uint32) // called before a new session's register
 	hookBeforeEnded    func(number uint32) // called before a session's end is handled
+	hookLost           func(number uint32) // called in ended before the match table is told of the loss
 	hookTimer            func(where string)                // called at the start of each timer callback
 	hookRelease          func()                            // called at the start of release (a connection's end)
 	hookAfterProbeTarget func(sid [8]byte, joiner uint32)  // called in ROOM_JOIN_PING after ProbeTarget
@@ -375,7 +376,7 @@ func (s *Server) dropPlayer(n uint32) {
 	s.log.Count("player_drops", 1)
 	sid, _, prevMembers, inRoom := s.rooms.MemberRoom(n)
 	if inRoom {
-		s.matches.OnMemberLeft(sid, store.XuidBase+uint64(n))
+		s.matches.OnMemberLost(sid, store.XuidBase+uint64(n))
 	}
 	droppedSid, removed := s.rooms.DropPlayer(n)
 	if removed != 0 {
@@ -837,10 +838,19 @@ func (s *Server) register(c *conn) bool {
 	if replaced {
 		s.dropPlayer(n)
 	}
+	s.backInRoom(n)
 	if !priv.AppearOffline || c.sess.Renamed {
 		s.pushPresenceToFriends(n)
 	}
 	return true
+}
+
+// backInRoom tells the match table that a connected player n still has, or has
+// again, his seat, so a match he dropped out of does not charge him for it.
+func (s *Server) backInRoom(n uint32) {
+	if sid, ok := s.rooms.RoomOf(n); ok {
+		s.matches.OnMemberReturned(sid, store.XuidBase+uint64(n))
+	}
 }
 
 // ended handles a signed-in session's end. When it was still its number's
@@ -879,8 +889,19 @@ func (s *Server) ended(c *conn) {
 	closed := s.closed
 	s.mu.Unlock()
 	if cur {
+		if s.hookLost != nil {
+			s.hookLost(n)
+		}
 		if sid, ok := s.rooms.RoomOf(n); ok {
-			s.matches.OnMemberLeft(sid, c.sess.Player.Xuid)
+			s.matches.OnMemberLost(sid, c.sess.Player.Xuid)
+			// A newer session may have registered since s.mu was released: its
+			// backInRoom ran before this loss was recorded.
+			s.mu.Lock()
+			back := p.cur != nil
+			s.mu.Unlock()
+			if back {
+				s.backInRoom(n)
+			}
 		}
 		if !closed && !wasAppearOffline {
 			s.pushPresenceToFriends(n)
@@ -1230,6 +1251,7 @@ func (s *Server) dispatch(c *conn, f wire.Frame) bool {
 			tok = [16]byte{}
 			s.log.Count("room_create_refused_"+why, 1) // R205 (2), review S4: a count, no address
 		} else {
+			s.backInRoom(n) // the host's own recovery makes its lost room again under the same sid
 			s.pushPresenceIfVisible(n)
 		}
 		return s.replyHeld(c, wire.TypeRoomCreated, wire.RoomCreated{Req: f.Seq, Status: st, Token: tok})
@@ -1822,6 +1844,7 @@ func (s *Server) finishJoin(c *conn, req uint32, sid [8]byte, tok [16]byte, st u
 		tok = [16]byte{}
 		s.log.Count("room_join_refused_"+joinRefusal(st), 1) // review S4: by the status sent
 	} else {
+		s.backInRoom(n)
 		_, _, members, _ = s.rooms.MemberRoom(n)
 		s.pushPresenceForRoomMembersExcept(members, n)
 	}
@@ -2120,7 +2143,7 @@ func (s *Server) onEvictedHosts(evicted []rooms.EvictedHost) {
 		return
 	}
 	for _, eh := range evicted {
-		s.matches.OnMemberLeft(eh.Sid, eh.Xuid)
+		s.matches.OnMemberLost(eh.Sid, eh.Xuid)
 		func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()

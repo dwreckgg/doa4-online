@@ -1,0 +1,267 @@
+package reqside
+
+// The disconnect penalty as players meet it (0.4.46 review, B1), and what the
+// match table is told about seats: every case here runs over real sessions.
+
+import (
+	"sync"
+	"testing"
+	"time"
+
+	"d4ro/internal/matches"
+	"d4ro/internal/rooms"
+	"d4ro/internal/wire"
+)
+
+// nextType returns c's next frame of type typ, skipping others (MEMBERS,
+// presence and settlement pushes come in between).
+func nextType(c *sclient, typ uint8) wire.Frame {
+	c.t.Helper()
+	for i := 0; i < 64; i++ {
+		if f := c.next(); f.Type == typ {
+			return f
+		}
+	}
+	c.t.Fatalf("no frame of type %d within 64 frames", typ)
+	return wire.Frame{}
+}
+
+// fight is a host and a joiner in sidA with a confirmed match of theirs.
+type fight struct {
+	se   *senv
+	a, b *sclient // host, joiner
+	tok  [16]byte
+}
+
+func newFight(t *testing.T, mod func(*ServeConfig)) *fight {
+	t.Helper()
+	se := newServeEnv(t, mod)
+	f := &fight{se: se, a: se.signIn("KASUMI", 0x10, signOpt{}), b: se.signIn("HAYATE", 0x20, signOpt{})}
+	f.tok = f.a.create(sidA)
+	if rj := f.b.join(sidA); rj.Status != 0 {
+		t.Fatalf("join: %+v", rj)
+	}
+	members(t, f.a.next())
+	f.start(f.a, 1)
+	f.start(f.b, 1)
+	return f
+}
+
+func (f *fight) start(c *sclient, seq uint32) {
+	f.se.t.Helper()
+	req := c.send(wire.TypeMatchStart, wire.MatchStart{Sid: sidA, MatchSeq: seq, Track: 1, Mode: matches.ModeSingle,
+		Rounds: 2, TeamA: []uint64{f.a.w.Xuid}, TeamB: []uint64{f.b.w.Xuid}}.Marshal())
+	if st := ack(f.se.t, nextType(c, wire.TypeAck), req); st != StatusOk {
+		f.se.t.Fatalf("MATCH_START of %s: status %d", c.srvEnd.name, st)
+	}
+}
+
+// result sends c's MATCH_RESULT and returns the ACK status.
+func (f *fight) result(c *sclient, seq uint32, outcome uint8) uint8 {
+	f.se.t.Helper()
+	req := c.send(wire.TypeMatchResult, wire.MatchResult{Sid: sidA, MatchSeq: seq, Outcome: outcome}.Marshal())
+	return ack(f.se.t, nextType(c, wire.TypeAck), req)
+}
+
+func (f *fight) settled(c *sclient) wire.MatchSettled {
+	f.se.t.Helper()
+	m, err := wire.UnmarshalMatchSettled(nextType(c, wire.TypeMatchSettled).Body)
+	if err != nil {
+		f.se.t.Fatal(err)
+	}
+	return m
+}
+
+// gp returns a player's stored GP and win streak on track 1.
+func (f *fight) gp(c *sclient) (int64, uint32) {
+	f.se.t.Helper()
+	p, err := f.se.st.InspectPlayer(c.w.Number)
+	if err != nil {
+		f.se.t.Fatal(err)
+	}
+	return p.Gp0f, p.WinStreak0f
+}
+
+func (f *fight) drop(c *sclient) {
+	f.se.t.Helper()
+	c.conn.Close()
+	if n := <-f.se.ended; n != c.w.Number {
+		f.se.t.Fatalf("session end of %d, want %d", n, c.w.Number)
+	}
+}
+
+// pass moves the clock second by second, so every expiry tick runs.
+func (f *fight) pass(seconds int) {
+	f.se.t.Helper()
+	for i := 0; i < seconds; i++ {
+		f.se.advance(time.Second)
+	}
+}
+
+func (f *fight) wantForfeits(what string, n int) {
+	f.se.t.Helper()
+	if got := f.se.log.get("match_forfeits"); got != n {
+		f.se.t.Fatalf("%s: match_forfeits = %d, want %d", what, got, n)
+	}
+}
+
+// (a) of the finding, the joiner: his connection drops during the fight, he
+// signs in again within the 5 s his seat is held, and the result counts.
+func TestMatchJoinerBackInHeldSeatIsNotPenalised(t *testing.T) {
+	f := newFight(t, nil)
+	f.drop(f.b)
+	f.pass(3)
+	b2 := f.se.signIn("HAYATE", 0x21, signOpt{player: f.b.player})
+	f.pass(40)
+	f.wantForfeits("back in the held seat", 0)
+
+	if st := f.result(f.a, 1, wire.MatchOutcomeTeamBWin); st != StatusOk {
+		t.Fatalf("host's result: status %d", st)
+	}
+	if st := f.result(b2, 1, wire.MatchOutcomeTeamBWin); st != StatusOk {
+		t.Fatalf("joiner's result: status %d", st)
+	}
+	if m := f.settled(b2); m.Status != wire.MatchStatusSettled || m.GpDelta != 100 {
+		t.Fatalf("joiner's MATCH_SETTLED = %+v, want +100", m)
+	}
+}
+
+// The joiner whose seat was given up after 5 s and who comes back with
+// ROOM_REJOIN (what the released client sends) at 9 s.
+func TestMatchJoinerRejoinInGraceIsNotPenalised(t *testing.T) {
+	f := newFight(t, nil)
+	f.drop(f.b)
+	f.pass(9)
+	if _, in := f.se.srv.rooms.RoomOf(f.b.w.Number); in {
+		t.Fatal("the seat is still held at 9 s: the test does not reach the re-join")
+	}
+	b2 := f.se.signIn("HAYATE", 0x21, signOpt{player: f.b.player})
+	req := b2.send(wire.TypeRoomRejoin, wire.RoomRejoin{Sid: sidA, Token: f.tok}.Marshal())
+	if rj, err := wire.UnmarshalRoomJoined(nextType(b2, wire.TypeRoomJoined).Body); err != nil || rj.Req != req || rj.Status != 0 {
+		t.Fatalf("ROOM_REJOIN = (%+v, %v)", rj, err)
+	}
+	f.pass(40)
+	f.wantForfeits("re-joined at 9 s", 0)
+
+	// He leaves again, for good this time.
+	f.drop(b2)
+	f.pass(14)
+	f.wantForfeits("14 s after the second drop", 0)
+	f.pass(2)
+	f.wantForfeits("16 s after the second drop", 1)
+	if gp, streak := f.gp(f.b); gp != 9600 || streak != 0 {
+		t.Fatalf("the leaver holds %d GP, streak %d, want 9600 and 0", gp, streak)
+	}
+	if gp, _ := f.gp(f.a); gp != 10_000 {
+		t.Fatalf("the one who stayed holds %d GP, want 10000", gp)
+	}
+}
+
+// The host keeps his seat while he is away, so signing in again is enough.
+func TestMatchHostBackInGraceIsNotPenalised(t *testing.T) {
+	f := newFight(t, nil)
+	f.drop(f.a)
+	f.pass(10)
+	a2 := f.se.signIn("KASUMI", 0x11, signOpt{player: f.a.player})
+	f.pass(40)
+	f.wantForfeits("host back at 10 s", 0)
+	f.result(a2, 1, wire.MatchOutcomeTeamAWin)
+	f.result(f.b, 1, wire.MatchOutcomeTeamAWin)
+	if m := f.settled(a2); m.Status != wire.MatchStatusSettled || m.GpDelta != 100 {
+		t.Fatalf("host's MATCH_SETTLED = %+v, want +100", m)
+	}
+}
+
+// A second sign-in replaces the session the server still thinks is alive (the
+// client noticed the dead connection first). The host never lost his seat; the
+// joiner did, and takes it again.
+func TestMatchReplacedSessionIsNotPenalised(t *testing.T) {
+	f := newFight(t, nil)
+	a2 := f.se.signIn("KASUMI", 0x11, signOpt{player: f.a.player})
+	b2 := f.se.signIn("HAYATE", 0x21, signOpt{player: f.b.player})
+	if rj := b2.join(sidA); rj.Status != 0 {
+		t.Fatalf("joiner's re-join: %+v", rj)
+	}
+	f.pass(40)
+	f.wantForfeits("both replaced", 0)
+	f.result(a2, 1, wire.MatchOutcomeTeamAWin)
+	f.result(b2, 1, wire.MatchOutcomeTeamAWin)
+	if m := f.settled(b2); m.Status != wire.MatchStatusSettled {
+		t.Fatalf("joiner's MATCH_SETTLED = %+v, want settled", m)
+	}
+}
+
+// The end of the old session handled after the new one registered (they run on
+// two goroutines) must not leave a returned host marked as gone.
+func TestMatchLateEndOfOldSessionIsNotPenalised(t *testing.T) {
+	f := newFight(t, nil)
+	reached, goOn := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.se.srv.hookLost = func(n uint32) {
+		if n == f.a.w.Number {
+			once.Do(func() { close(reached); <-goOn })
+		}
+	}
+	f.a.conn.Close()
+	<-reached // the old session is off the books, its loss not yet told
+	f.se.signIn("KASUMI", 0x11, signOpt{player: f.a.player})
+	close(goOn)
+	<-f.se.ended
+	f.pass(40)
+	f.wantForfeits("the loss was told after the return", 0)
+}
+
+// (b) over the wire: both say the other one left, then both leave the room.
+func TestMatchBothForfeitClaimsOverTheWire(t *testing.T) {
+	f := newFight(t, nil)
+	f.result(f.a, 1, wire.MatchOutcomeForfeitByOther)
+	f.result(f.b, 1, wire.MatchOutcomeForfeitByOther)
+	if m := f.settled(f.a); m.Status != wire.MatchStatusConflict || m.GpDelta != 0 || m.NewGp != 10_000 {
+		t.Fatalf("host's MATCH_SETTLED = %+v, want a no-op", m)
+	}
+	req := f.b.send(wire.TypeRoomLeave, wire.RoomLeave{Sid: sidA}.Marshal())
+	ack(t, nextType(f.b, wire.TypeAck), req)
+	req = f.a.send(wire.TypeRoomDelete, wire.RoomDelete{Sid: sidA}.Marshal())
+	ack(t, nextType(f.a, wire.TypeAck), req)
+	f.pass(40)
+	f.wantForfeits("both claimed, both left", 0)
+}
+
+// A host whose heartbeats stopped is taken out of his room; that is a lost
+// connection, not a request to leave, so the opponent's claim waits for 15 s.
+func TestMatchEvictedHostKeepsHisGrace(t *testing.T) {
+	f := newFight(t, func(c *ServeConfig) { c.Rooms.Expiry = 15 * time.Second })
+	f.pass(15)
+	if _, in := f.se.srv.rooms.RoomOf(f.a.w.Number); in {
+		t.Fatal("the host was not evicted")
+	}
+	f.result(f.b, 1, wire.MatchOutcomeForfeitByOther)
+	f.pass(10)
+	f.wantForfeits("10 s after the eviction", 0)
+	f.pass(6)
+	f.wantForfeits("16 s after the eviction", 1)
+}
+
+// The host's recovery after his empty room expired: ROOM_CREATE with the same
+// sid. It counts as being back.
+func TestMatchHostRecreatesRoomInGrace(t *testing.T) {
+	f := newFight(t, func(c *ServeConfig) { c.Rooms.Expiry = 8 * time.Second })
+	f.drop(f.b) // his seat goes after 5 s, the room of the silent host after 8 s
+	f.pass(8)
+	if _, ok := f.se.srv.rooms.MemberXuids(sidA); ok {
+		t.Fatal("the room is still there at 8 s")
+	}
+	req := f.a.send(wire.TypeRoomCreate, wire.RoomCreate{Sid: sidA, PublicSlots: 2, HasToken: 1, Token: f.tok}.Marshal())
+	if rc, err := wire.UnmarshalRoomCreated(nextType(f.a, wire.TypeRoomCreated).Body); err != nil || rc.Req != req || rc.Status != 0 {
+		t.Fatalf("ROOM_CREATED = (%+v, %v)", rc, err)
+	}
+	b2 := f.se.signIn("HAYATE", 0x21, signOpt{player: f.b.player})
+	if rj := b2.join(sidA); rj.Status != rooms.StatusDone {
+		t.Fatalf("re-join: %+v", rj)
+	}
+	f.pass(7)
+	f.wantForfeits("both back", 0)
+	if n := f.se.log.get("match_timeouts"); n != 0 {
+		t.Fatalf("match_timeouts = %d, want 0", n)
+	}
+}
