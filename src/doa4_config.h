@@ -34,9 +34,9 @@ struct TomlKey {
 
 // The file at `path` (created if missing) read once, every key upserted with
 // UpsertTomlKey in list order into the same text, every key checked against
-// the final text, then written once to `path` + ".tmp" and renamed over
-// `path`. Returns "" on success, else a description of the failure, with the
-// file untouched. An empty list is an error.
+// the final text, then written once with durable::WriteFile (flushed to the
+// disk, then renamed over `path`). Returns "" on success, else a description of
+// the failure, with the file untouched. An empty list is an error.
 std::string SaveTomlKeys(const std::filesystem::path& path,
                          std::initializer_list<TomlKey> keys);
 

@@ -20,6 +20,7 @@
 #include <thread>
 #include <vector>
 
+#include "../../src/doa4_durable.h"
 #include "../../src/doa4_update_notice.h"
 
 namespace fs = std::filesystem;
@@ -189,6 +190,7 @@ static bool Exists(const fs::path& p) {
   return fs::exists(p, ec);
 }
 
+static std::string g_steps;
 static void TestMemoryFile() {
   const fs::path d = g_root / "mem";
   fs::create_directories(d);
@@ -198,7 +200,12 @@ static void TestMemoryFile() {
   CHECK_EQ(Bytes(file), "alpha-v0.3.2<0A>");
   CHECK_EQ(un::ReadMemory(d), "alpha-v0.3.2");
   CHECK(!Exists(tmp));
+  // the one durable write (doa4_durable.h): the bytes are on the disk before they take the name
+  doa4::durable::SetTraceForTest([](const char* step, const fs::path& p) { g_steps += std::string(step) + ":" + p.filename().string() + " "; });
   CHECK_EQ(un::WriteMemory(d, "alpha-v0.3.10"), "");  // replaces
+  doa4::durable::SetTraceForTest(nullptr);
+  CHECK_EQ(g_steps.substr(0, g_steps.find("flush-dir")),
+           "write:update_notice.txt.tmp flush:update_notice.txt.tmp rename:update_notice.txt ");
   CHECK_EQ(un::ReadMemory(d), "alpha-v0.3.10");
   CHECK_EQ(un::WriteMemory(d, ""), "");  // cleared = no file
   CHECK(!Exists(file));

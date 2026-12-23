@@ -5,11 +5,9 @@
 #if defined(_WIN32)
 #include <windows.h>
 #else
-#include <fcntl.h>
 #include <unistd.h>
 
 #include <cerrno>
-#include <cstdio>
 #endif
 
 #include <array>
@@ -19,6 +17,7 @@
 #include <system_error>
 #include <utility>
 
+#include "doa4_durable.h"
 #include "net/np_rules.h"
 
 namespace doa4::update_notice {
@@ -123,53 +122,16 @@ std::string WriteMemory(const std::filesystem::path& dir, std::string_view tag) 
     if (e == ERROR_FILE_NOT_FOUND) return {};
     return "cannot delete " + file.filename().string() + " (error " + std::to_string(e) + ")";
   }
-  const std::filesystem::path tmp = dir / (std::string(kMemoryFile) + ".tmp");
-  const std::string bytes = std::string(tag) + "\n";
-  HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (h == INVALID_HANDLE_VALUE) {
-    return "cannot create " + tmp.filename().string() + " (error " + std::to_string(GetLastError()) + ")";
-  }
-  DWORD wrote = 0;
-  const bool ok = WriteFile(h, bytes.data(), DWORD(bytes.size()), &wrote, nullptr) && wrote == bytes.size() &&
-                  FlushFileBuffers(h);
-  const DWORD write_error = ok ? 0 : GetLastError();
-  CloseHandle(h);
-  if (!ok) {
-    DeleteFileW(tmp.c_str());
-    return "cannot write " + tmp.filename().string() + " (error " + std::to_string(write_error) + ")";
-  }
-  if (!MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-    const DWORD e = GetLastError();
-    DeleteFileW(tmp.c_str());
-    return "cannot replace " + file.filename().string() + " (error " + std::to_string(e) + ")";
-  }
-  return {};
+  return durable::WriteFile(file, std::string(tag) + "\n");
 }
 #else
-// As on Windows: written to a .tmp, flushed to the disk, then renamed over the file in one step.
 std::string WriteMemory(const std::filesystem::path& dir, std::string_view tag) {
   const std::filesystem::path file = dir / kMemoryFile;
   if (tag.empty()) {
     if (unlink(file.c_str()) == 0 || errno == ENOENT) return {};
     return "cannot delete " + file.filename().string() + " (error " + std::to_string(errno) + ")";
   }
-  const std::filesystem::path tmp = dir / (std::string(kMemoryFile) + ".tmp");
-  const std::string bytes = std::string(tag) + "\n";
-  const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-  if (fd < 0) return "cannot create " + tmp.filename().string() + " (error " + std::to_string(errno) + ")";
-  const bool ok = write(fd, bytes.data(), bytes.size()) == ssize_t(bytes.size()) && fsync(fd) == 0;
-  const int write_error = ok ? 0 : errno;
-  close(fd);
-  if (!ok) {
-    unlink(tmp.c_str());
-    return "cannot write " + tmp.filename().string() + " (error " + std::to_string(write_error) + ")";
-  }
-  if (std::rename(tmp.c_str(), file.c_str()) != 0) {
-    const int e = errno;
-    unlink(tmp.c_str());
-    return "cannot replace " + file.filename().string() + " (error " + std::to_string(e) + ")";
-  }
-  return {};
+  return durable::WriteFile(file, std::string(tag) + "\n");
 }
 #endif
 

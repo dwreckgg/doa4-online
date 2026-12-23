@@ -114,6 +114,7 @@
 #include "doa4_photo_notice.h"
 #include "doa4_photo_service.h"
 #include "doa4_photo_watch.h"
+#include "doa4_durable.h"
 #include "doa4_update_notice.h"
 #include "doa4_launcher.h"
 #include "doa4_photo_win.h"
@@ -4142,38 +4143,22 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       std::lock_guard<std::mutex> lock(session_saves_mutex_);
       kept = session_saves_;
     }
+    std::string write_error;
     if (kept.empty()) {
       if (has == toml_had_ && now == toml_snapshot_) return;
       if (toml_had_) {
-        const std::filesystem::path tmp = ConfigPath().wstring() + L".np_restore";
-        {
-          std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-          out << toml_snapshot_;
-        }
-#if defined(_WIN32)
-        MoveFileExW(tmp.c_str(), ConfigPath().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-#else
-        std::filesystem::rename(tmp, ConfigPath(), ec);
-#endif
+        write_error = doa4::durable::WriteFile(ConfigPath(), toml_snapshot_);
       } else {
         std::filesystem::remove(ConfigPath(), ec);
       }
     } else {
       const std::string expected = doa4::ConfigAfterSession(toml_had_ ? toml_snapshot_ : std::string(), kept);
       if (has && now == expected) return;
-      const std::filesystem::path tmp = ConfigPath().wstring() + L".np_restore";
-      {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out << expected;
-      }
-#if defined(_WIN32)
-      MoveFileExW(tmp.c_str(), ConfigPath().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-#else
-      std::filesystem::rename(tmp, ConfigPath(), ec);
-#endif
+      write_error = doa4::durable::WriteFile(ConfigPath(), expected);
     }
     doa4::np::LogLine("WARN session: the config file " + doa4::Utf8Generic(ConfigPath()) +
-                      " changed during the session (host-imposed settings must never be saved): restored");
+                      " changed during the session (host-imposed settings must never be saved): " +
+                      (write_error.empty() ? std::string("restored") : "NOT restored, " + write_error));
   }
 
   bool RelaunchGame(const std::filesystem::path* handoff, bool after_session, std::string* error) {

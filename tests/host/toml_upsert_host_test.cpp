@@ -2,10 +2,12 @@
 // Built and run by run_toml_upsert_test.bat.
 
 #include "../../src/doa4_config.h"
+#include "../../src/doa4_durable.h"
 #include "../../src/doa4_utf8.h"
 
 #include <toml++/toml.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -15,8 +17,10 @@
 #include <vector>
 
 static int g_failures = 0;
+static int g_checks = 0;
 #define CHECK(cond)                                               \
   do {                                                            \
+    ++g_checks;                                                   \
     if (!(cond)) {                                                \
       std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
       ++g_failures;                                               \
@@ -100,6 +104,42 @@ static void TestSave() {
   auto blocked = dir / "blocked.toml";
   std::filesystem::create_directories(blocked);
   CHECK(!doa4::SaveTomlKey(blocked, "a", "1").empty());
+  std::filesystem::remove_all(dir);
+}
+
+// A save must survive a power cut right after it: the new bytes are flushed to the disk before they take the file's name
+// (a rename that reaches the disk first leaves an empty settings file).
+static std::vector<std::string> g_steps;
+static void NoteStep(const char* step, const std::filesystem::path& path) {
+  g_steps.push_back(std::string(step) + " " + doa4::Utf8(path.filename()));
+}
+
+static void TestSaveIsFlushedBeforeTheRename() {
+  auto dir = std::filesystem::temp_directory_path() / "doa4_toml_flush_test_data";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  auto path = dir / "dead_or_alive_4.toml";
+  g_steps.clear();
+  doa4::durable::SetTraceForTest(NoteStep);
+  const std::string error = doa4::SaveTomlKey(path, "resolution_scale", "2");
+  const std::vector<std::string> steps = g_steps;
+  // a file the rename cannot replace (a folder in its place): the error is said, no .tmp stays
+  auto blocked = dir / "blocked.toml";
+  std::filesystem::create_directories(blocked / "inside");
+  const std::string blocked_error = doa4::durable::WriteFile(blocked, "a = 1\n");
+  // a folder that does not exist
+  const std::string missing_error = doa4::durable::WriteFile(dir / "no_folder" / "x.toml", "a = 1\n");
+  doa4::durable::SetTraceForTest(nullptr);
+  CHECK(error.empty());
+  const std::vector<std::string> want = {"write dead_or_alive_4.toml.tmp", "flush dead_or_alive_4.toml.tmp",
+                                         "rename dead_or_alive_4.toml"};
+  CHECK(steps.size() >= want.size() && std::equal(want.begin(), want.end(), steps.begin()));
+  CHECK(ReadAll(path) == "resolution_scale = 2\n");
+  CHECK(blocked_error.find("cannot replace") == 0 && blocked_error.find("blocked.toml") != std::string::npos);
+  CHECK(!std::filesystem::exists(dir / "blocked.toml.tmp"));
+  CHECK(std::filesystem::is_directory(blocked / "inside"));
+  CHECK(missing_error.find("cannot create") == 0);
+  CHECK(!std::filesystem::exists(dir / "no_folder"));
   std::filesystem::remove_all(dir);
 }
 
@@ -354,6 +394,7 @@ int main() {
   TestTomlString();
   try {
     TestSave();
+    TestSaveIsFlushedBeforeTheRename();
     TestSaveKeepsFileLoadable();
     TestSaveTwoKeys();
     TestGameFilesPathRoundTrip();
@@ -367,6 +408,6 @@ int main() {
     std::printf("%d check(s) failed\n", g_failures);
     return 1;
   }
-  std::printf("toml_upsert: all checks passed\n");
+  std::printf("toml_upsert: all checks passed (%d checks)\n", g_checks);
   return 0;
 }

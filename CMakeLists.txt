@@ -64,6 +64,7 @@ src/doa4_texture_guard_hooks.cpp
     src/doa4_online_chat.cpp
     src/doa4_chat_overlay.cpp
     src/doa4_config.cpp
+    src/doa4_durable.cpp
     src/doa4_menu.cpp
     src/doa4_online_view.cpp
     src/doa4_online_tab.cpp

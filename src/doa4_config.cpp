@@ -8,6 +8,7 @@
 
 #include <toml++/toml.hpp>
 
+#include "doa4_durable.h"
 #include "doa4_utf8.h"
 
 namespace doa4 {
@@ -124,23 +125,7 @@ std::string SaveTomlKeys(const std::filesystem::path& path,
       return error + "; dead_or_alive_4.toml was left unchanged";
     }
   }
-  std::filesystem::path tmp = path;
-  tmp += ".tmp";
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) return "cannot write " + Utf8(tmp);
-    out << updated;
-    out.flush();
-    if (!out) return "cannot write " + Utf8(tmp);
-  }
-  std::error_code ec;
-  std::filesystem::rename(tmp, path, ec);
-  if (ec) {
-    std::string error = "cannot replace " + Utf8(path) + ": " + ec.message();
-    std::filesystem::remove(tmp, ec);
-    return error;
-  }
-  return {};
+  return durable::WriteFile(path, updated);
 }
 
 std::string SaveTomlKey(const std::filesystem::path& path, std::string_view key,
