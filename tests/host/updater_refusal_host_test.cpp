@@ -1657,6 +1657,67 @@ static void TestNoteHeldForAMoment() {
 }
 #endif
 
+// "Check for Updates" in a folder where a swap was cut off and cannot be repaired now: the update stops before the download,
+// and nothing is touched, above all not the .old files and the first download.
+static void TestCheckAgainStopsWhenNotRepaired() {
+  const auto press = [](const char* what, const fs::path& d, const std::function<up::Result(const up::Env&)>& check) {
+    FakeHttp h;
+    Serve(h);
+    const auto before = Snapshot(d);
+    const up::Result r = check(MakeEnv(h, d, "netplay-v1.0.5"));
+    CHECK(!r.ok && r.message.find("an earlier update was cut off") != std::string::npos);
+    CHECK(h.asked.size() == 1);  // the list of releases only
+    const auto after = Snapshot(d);
+    CHECK(after == before);
+    if (after != before)
+      std::printf("  %s: %s\n  before: %s\n  after:  %s\n", what, r.message.c_str(), Describe(before).c_str(),
+                  Describe(after).c_str());
+  };
+  up::ResetForTest();
+  {  // neither version can be completed
+    const fs::path d = NewDir("again_lost");
+    MakeCut(d);
+    CutAt(d, "rename SDL3.dll");
+    Write(d / "SDL3.dll.old", "broken");
+    Write(CutStaging(d) / "rexapp.dll", "broken");
+    press("lost", d, [](const up::Env& env) { return up::CheckAndUpdate(up::Request{}, env); });
+  }
+#if defined(_WIN32)
+  up::SetReadPatienceForTest(100);
+  for (const bool older : {false, true}) {  // (older: no note, only the download tells)
+    const fs::path d = NewDir("again_held");
+    MakeCut(d);
+    if (older) {
+      OlderSwapUntil(d, 4);
+    } else {
+      CutAt(d, "rename rexapp.dll");
+    }
+    press("held", d, [&](const up::Env& env) {
+      const Held h(d / "SDL3.dll", 0);
+      return up::CheckAndUpdate(up::Request{}, env);
+    });
+  }
+  up::SetReadPatienceForTest(3000);
+#endif
+  up::ResetForTest();
+}
+
+// The .old files of the update before go only when the new one is really swapped in.
+static void TestOldFilesStayWhenTheSwapIsNotAsked() {
+  up::ResetForTest();
+  FakeHttp h;
+  Serve(h);
+  const fs::path d = GameDir("old_stay");
+  for (int i = 0; i < 3; ++i) Write(WithSuffix(d, i, ".old"), "of the update before");
+  const auto before = Snapshot(d);
+  up::Request q;
+  q.may_swap = [] { return false; };  // the player joined a match during the download
+  const up::Result r = up::CheckAndUpdate(q, MakeEnv(h, d, "netplay-v1.0.5"));
+  CHECK(!r.ok && r.message.find("online play started") != std::string::npos);
+  CHECK(Snapshot(d) == before);
+  up::ResetForTest();
+}
+
 // The app side, read from the source: the repair comes before anything else at start, and the title deletes the .old files.
 static void TestAppRepairsFirst() {
   const std::string app = OrNothing(fs::path(__FILE__).parent_path().parent_path().parent_path() / "src" / "dead_or_alive_4_app.h");
@@ -1724,6 +1785,8 @@ int main(int argc, char** argv) {
   TestUndoStopsAtTheFirstFailure();
   TestNoteHeldForAMoment();
 #endif
+  TestCheckAgainStopsWhenNotRepaired();
+  TestOldFilesStayWhenTheSwapIsNotAsked();
   TestAppRepairsFirst();
   fs::remove_all(g_root, ec);
   CHECK(!ec && !Exists(g_root));

@@ -1085,7 +1085,8 @@ struct Swap {
 std::string WriteSwapNote(const Swap& s) {
   const fs::path rel = s.source.lexically_relative(s.dir);  // the game's folder may have moved when it is read
   const bool inside = !rel.empty() && *rel.begin() != "..";
-  std::string text = std::string(s.flushed ? kSwapNoteHead : kOlderNoteHead) + "\n" + s.suffix + "\n" + Utf8Generic(inside ? rel : s.source) + "\n";
+  std::string text = std::string(s.flushed ? kSwapNoteHead : kOlderNoteHead) + "\n" + s.suffix + "\n" +
+                     Utf8Generic(inside ? rel : s.source) + "\n";
   for (const SwapFile& f : s.files) text += f.now + "\t" + f.was + "\t" + f.name + "\n";
   return durable::WriteFile(s.dir / kSwapNote, text);
 }
@@ -1717,7 +1718,14 @@ Result CheckAndUpdate(const Request& request, const Env& env) {
   }
   const fs::path staging = dir / kStagingName;
   std::error_code ec;
-  if (!IsMissing(dir / kSwapNote)) (void)RepairSwap(dir, env.platform);  // a swap that could not be undone just now
+  if (!IsMissing(staging) || !IsMissing(dir / kSwapNote)) {  // what the start left for later, or a swap that got stuck
+    const StartCleanUp earlier = RepairSwap(dir, env.platform);
+    if (!earlier.complete || earlier.later) {  // its .old files and its download may be the only way back
+      r.message = "Update to " + c.tag + " failed: an earlier update was cut off and is not repaired yet. Close the game and "
+                  "start it again. If this comes back, install the game from the GitHub Releases page";
+      return r;
+    }
+  }
   fs::remove_all(staging, ec);  // a leftover of an interrupted check
   ec.clear();
   fs::create_directories(staging, ec);
@@ -1846,7 +1854,6 @@ Result CheckAndUpdate(const Request& request, const Env& env) {
       }
     }
   }
-  DeleteOldFiles(dir);  // leftovers of an earlier update that are no longer in use
   std::string why;
   {
     std::unique_lock<std::timed_mutex> swap(g_swap_mu);  // Shutdown waits for this block (review M-1)
@@ -1854,6 +1861,7 @@ Result CheckAndUpdate(const Request& request, const Env& env) {
     if (request.may_swap && !request.may_swap())  // review I-1: still offline, no session?
       return fail("online play started during the download; nothing was changed");
     if (g_cancel.load()) return fail("the game is closing; nothing was changed");
+    DeleteOldFiles(dir);  // of an earlier update; no swap is half way here (RepairSwap above), so nothing needs them
     why = VerifyAndSwap(dir, swap_src, sums, -1, c.replaces_dev ? ".dev" : ".old", env.platform);
     if (why.empty()) {
       std::lock_guard<std::mutex> lock(g_mu);
