@@ -353,6 +353,26 @@ func TestMatchLeaveAfterALostResultIsFree(t *testing.T) {
 	}
 }
 
+// The same when the host's connection was lost and the joiner's game claimed
+// that he left: making his room again within the 20 s is being back.
+func TestMatchHostRecreatesRoomAfterAClaim(t *testing.T) {
+	f := newFight(t, func(c *ServeConfig) { c.Rooms.Expiry = 8 * time.Second })
+	f.result(f.b, 1, wire.MatchOutcomeForfeitByOther)
+	f.drop(f.b)
+	f.drop(f.a)
+	f.pass(10)
+	if _, ok := f.se.srv.rooms.MemberXuids(sidA); ok {
+		t.Fatal("the room is still there at 10 s: signing in is enough to be back")
+	}
+	a2 := f.se.signIn("KASUMI", 0x11, signOpt{player: f.a.player})
+	req := a2.send(wire.TypeRoomCreate, wire.RoomCreate{Sid: sidA, PublicSlots: 2, HasToken: 1, Token: f.tok}.Marshal())
+	if rc, err := wire.UnmarshalRoomCreated(nextType(a2, wire.TypeRoomCreated).Body); err != nil || rc.Req != req || rc.Status != 0 {
+		t.Fatalf("ROOM_CREATED = (%+v, %v)", rc, err)
+	}
+	f.pass(40)
+	f.wantForfeits("the host made his room again at 10 s", 0)
+}
+
 // B2 over the wire: the joiner's result is lost with his connection, the two
 // play again, and the rematch counts; the first match ends without touching
 // what they hold.

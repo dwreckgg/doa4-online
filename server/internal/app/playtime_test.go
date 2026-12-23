@@ -41,6 +41,7 @@ func TestPlaytimeIsSavedByTickAndClose(t *testing.T) {
 		}
 		return ec.PlaytimeSec
 	}
+	r.tick() // makes the day's backup, which saves too: the next tick does not
 	if err := r.st.AddPlaytime(p.Number, 60); err != nil {
 		t.Fatal(err)
 	}

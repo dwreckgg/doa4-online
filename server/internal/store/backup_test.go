@@ -157,6 +157,34 @@ func TestDailyBackupByCopy(t *testing.T) {
 	}
 }
 
+// The backup's name is made durable (its folder synced) before the save puts a
+// new players.json in place. What a sync does on the disk cannot be seen here,
+// and on Windows there is none.
+func TestBackupFolderIsSynced(t *testing.T) {
+	r := newBackupRig(t)
+	signIn(t, r.s, kA, "KASUMI")
+	var synced []string
+	r.s.syncDir = func(dir string) error { synced = append(synced, dir); return nil }
+	r.backup(0)
+	if want := []string{filepath.Join(r.dir, backupDir), r.dir}; !slices.Equal(synced, want) {
+		t.Fatalf("synced %q, want %q", synced, want)
+	}
+
+	// A sync that fails is a backup that failed: it is reported.
+	r.now = r.now.Add(24 * time.Hour)
+	signIn(t, r.s, kB, "HAYATE")
+	bad := errors.New("no sync")
+	r.s.syncDir = func(dir string) error {
+		if dir != r.dir {
+			return bad
+		}
+		return nil
+	}
+	if err := r.s.BackupDaily(0); !errors.Is(err, bad) {
+		t.Fatalf("BackupDaily = %v, want the sync's error", err)
+	}
+}
+
 // Every start keeps the file as it found it, unless that is the newest backup.
 func TestBackupAtStart(t *testing.T) {
 	r := newBackupRig(t)

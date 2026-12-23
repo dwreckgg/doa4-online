@@ -115,6 +115,45 @@ func TestBackupsAtStartAndTick(t *testing.T) {
 	}
 }
 
+// A backup that cannot be made is logged, at start and again every minute, and
+// keeps nobody out.
+func TestFailedBackupDoesNotStopTheStart(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Keygen(dir); err != nil {
+		t.Fatal(err)
+	}
+	st := Defaults()
+	st.ListenTcp, st.ListenUdp = "127.0.0.1:0", "127.0.0.1:0"
+	st.DataDir, st.KeyFile = filepath.Join(dir, "data"), filepath.Join(dir, "server.key")
+	s, err := store.Open(st.DataDir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SignIn([32]byte{7}, "KASUMI"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if err := os.WriteFile(filepath.Join(st.DataDir, "backups"), nil, 0o600); err != nil { // a file where the folder goes
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	r, err := Start(st, &log)
+	if err != nil {
+		t.Fatalf("the start failed with the backup: %v", err)
+	}
+	defer r.Close()
+	if n := r.st.Players(); n != 1 {
+		t.Fatalf("%d players, want 1", n)
+	}
+	if n := strings.Count(log.String(), " error backup: "); n != 1 {
+		t.Fatalf("%d log lines about the backup after the start, want 1:%s", n, log.String())
+	}
+	r.tick()
+	if n := strings.Count(log.String(), " error backup: "); n != 2 {
+		t.Fatalf("%d log lines about the backup after a tick, want 2:%s", n, log.String())
+	}
+}
+
 // dropEconomy makes a player's record one from before the server kept economies.
 func dropEconomy(t *testing.T, path string, number uint32) {
 	t.Helper()
