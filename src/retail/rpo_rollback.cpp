@@ -132,6 +132,8 @@ void RollbackEngine::ResetMatchState() {
   has_last_saved_cut_ = false;
   last_saved_cut_key_ = -1;
   round_fallback_ = false;
+  load_held_ = false;
+  load_refused_us_ = 0;
   summary_ = MatchSummary{};
   meter_ = MeterDelta{};
 }
@@ -302,6 +304,7 @@ std::optional<RollbackPlan> RollbackEngine::CheckRollback(uint32_t current_tick)
 }
 
 void RollbackEngine::BeginResim(const RollbackPlan& plan) {
+  load_held_ = false;
   has_mispred_ = false;
   earliest_mispred_tick_ = 0;
   resim_active_ = true;
@@ -368,6 +371,7 @@ StepDecision RollbackEngine::PrepareTickInputs(uint32_t tick, bool allow_predict
                                                bool* out_used_prediction) {
   if (out_used_prediction) *out_used_prediction = false;
   if (!active_ || member_count_ < 2) return StepDecision::kWaitLockstep;
+  if (load_held_) return StepDecision::kWaitWindow;
 
   bool all_real = true;
   for (uint32_t i = 0; i < member_count_; ++i) {
@@ -462,16 +466,26 @@ void RollbackEngine::ClearPredictedMarkers() {
   }
 }
 
-void RollbackEngine::NoteLoadRefused() {
-  ++summary_.load_refused;
+LoadRefusal RollbackEngine::NoteLoadRefused(int64_t now_us, bool can_retry) {
+  if (!load_held_) {
+    load_refused_us_ = now_us;
+    ++summary_.load_refused;
+  }
+  load_held_ = can_retry && now_us - load_refused_us_ < kLoadRetryLimitUs;
+  if (load_held_) return LoadRefusal::kRetry;
   round_fallback_ = true;
   has_mispred_ = false;
   earliest_mispred_tick_ = 0;
   AbortResim();
   ClearPredictedMarkers();
+  return LoadRefusal::kGaveUp;
 }
 
 void RollbackEngine::ClearRoundFallback() {
+  // Called whenever the fight state turns to "round", which a rolled-back knockout does too. Without a fallback there is
+  // nothing stale to drop: the markers and the pending misprediction belong to live predictions, and losing them loses
+  // the rollback that corrects them.
+  if (!round_fallback_) return;
   round_fallback_ = false;
   has_mispred_ = false;
   earliest_mispred_tick_ = 0;

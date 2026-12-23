@@ -778,6 +778,7 @@ bool InOnlineMatch();
 bool IsFriendXuid(uint64_t xuid);
 void SetFriendNoticePrefs(bool notices_on, bool online_notices_on);
 std::string CurrentFriendToast();
+void ShowToast(std::string text);  // queues text for the same on-screen toast (any thread)
 void PollFriends();
 void FriendsSearch(std::string_view prefix);
 void FriendsAction(uint8_t op, uint32_t target_number, std::string_view target_name);

@@ -539,6 +539,11 @@ bool Store::IsFriendXuid(uint64_t xuid) const {
                      [xuid](const wire::FriendEntry& f) { return f.xuid == xuid; });
 }
 
+void Store::PushToast(std::string text, uint64_t now_ms) {
+  std::lock_guard<std::mutex> lock(mu_);
+  toasts_.Push(std::move(text), now_ms);
+}
+
 std::string Store::CurrentToast(uint64_t now_ms) {
   std::lock_guard<std::mutex> lock(mu_);
   return toasts_.Current(now_ms);

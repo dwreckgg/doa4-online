@@ -111,6 +111,7 @@ class Store {
 
   bool IsFriendXuid(uint64_t xuid) const;
   std::string CurrentToast(uint64_t now_ms);
+  void PushToast(std::string text, uint64_t now_ms);
   Snapshot ReadSnapshot(uint64_t now_ms);
 
  private:

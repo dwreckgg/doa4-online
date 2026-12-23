@@ -503,6 +503,9 @@ RbLoad LoadNpFrame(::PPCContext& ctx, uint8_t* base, uint32_t target_np, uint32_
 // DOA ONLINE lobby rollback helpers: same savestate/host checks & restores as LoadNpFrame, without requiring
 // np::Active() or rex_audio_lockstep (audio check runs only when lockstep audio is active). Main guest thread only.
 bool CanRollbackToRpoCut(int64_t target_cut_key, std::string* why = nullptr);
+// After LoadRpoCut refused target_cut_key: can the same load work later if no cut is taken until then? False once the
+// driver is off or the cut is lost (out of the ring, marked not loadable, or the window changed since the last cut).
+bool RpoLoadCanRetry(int64_t target_cut_key, RbLoad refused);
 RbLoad LoadRpoCut(::PPCContext& ctx, uint8_t* base, int64_t target_cut_key, int64_t current_cut_key, bool discard_gpu,
                   std::string* why = nullptr);
 // The close sequence (K3, P6): the rollback exe's window listener (dead_or_alive_4_app.h RbCloseListener, put ahead of

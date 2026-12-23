@@ -3757,6 +3757,8 @@ std::string CurrentFriendToast() {
   return FR().store.CurrentToast(uint64_t(Now()));
 }
 
+void ShowToast(std::string text) { FR().store.PushToast(std::move(text), uint64_t(Now())); }
+
 void PollFriends() {
   Client* c = TheClient();
   if (!c) return;

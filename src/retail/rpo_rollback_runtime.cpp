@@ -320,6 +320,13 @@ std::optional<uint32_t> MaxParticipantRttMs(const mt::NetmatchView& v, uint32_t 
   return any_remote ? std::optional<uint32_t>(worst) : std::nullopt;
 }
 
+// Makes the game's match step find no remote input for `tick`, so it stalls there (sub_8242F6E0's own wait).
+void ClearRemoteInputBits(uint8_t* base, uint32_t tick, uint32_t local_idx) {
+  const uint32_t bits_addr = kNetmatch + mt::kNmBits + (tick & 0x1Fu);
+  DOA4_RB_ANNOUNCE(base + bits_addr, 1);
+  base[bits_addr] = static_cast<uint8_t>(base[bits_addr] & static_cast<uint8_t>(1u << local_idx));
+}
+
 void PaceLiveFrame(int target_us, int64_t* next_deadline_us) {
   const int64_t now = NowUs();
   const int64_t rem = rb_core::AdvancePaceDeadlineUs(now, target_us, next_deadline_us);
@@ -502,6 +509,7 @@ FrameHeadAction OnFrameHead(::PPCContext& ctx, uint8_t* base) {
   bool has_unconfirmed = false;
   bool should_cut = false;
   int64_t cut_key = -1;
+  bool load_held = false;  // this head's load was refused and will be asked again: the tick's state is a wrong one
   bool fight_active = false;
   int pace_us = 0;
   std::optional<std::string> meter_line;
@@ -538,7 +546,7 @@ FrameHeadAction OnFrameHead(::PPCContext& ctx, uint8_t* base) {
       DrainCarrierInputsLocked(s, v.match_id);
 
       epoch = s.eng.Epoch();
-      confirmed_tick = s.eng.ConfirmedTick();
+      confirmed_tick = s.eng.SettledTick();  // not past a rollback whose load may be refused below
       has_unconfirmed = s.eng.HasUnconfirmed(current_tick);
 
       if (!s.eng.RoundFallback()) {
@@ -595,8 +603,10 @@ FrameHeadAction OnFrameHead(::PPCContext& ctx, uint8_t* base) {
       RestoreRoomKeepalive(base, keepalive_snap);
       doa4::rpo::chat::RestoreAfterRollback(base, chat_snap);
       uint32_t local_sent_max = 0;
+      bool after_hold = false;
       {
         std::lock_guard<std::mutex> lk(s.mu);
+        after_hold = s.eng.LoadHeld();
         s.eng.NoteLoadTimingUs(ld_us);
         s.eng.BeginResim(*plan);
         s.resim_start_us = NowUs();
@@ -617,6 +627,10 @@ FrameHeadAction OnFrameHead(::PPCContext& ctx, uint8_t* base) {
         const uint32_t sync_end = std::max<uint32_t>(local_sent_max, plan->target_tick);
         SyncGuestRingInputsLocked(base, s.eng, plan->load_cut_tick + 1u, sync_end);
       }
+      if (after_hold) {
+        REXLOG_INFO("[doa4][RPO] rb load ok on a retry tick={} -> {} (depth={})", current_tick, plan->load_cut_tick,
+                    plan->depth);
+      }
       // Restore kLastSentFrameAt (rewound by savestate load) so ResendDelayOverride stays accurate.
       if (local_sent_max > 0) {
         Store32(base, mt::kLastSentFrameAt, local_sent_max);
@@ -629,13 +643,31 @@ FrameHeadAction OnFrameHead(::PPCContext& ctx, uint8_t* base) {
       g_current_sim_tick_key.store(rb_core::MakeCutKey(epoch, plan->first_resim_tick), std::memory_order_release);
       return FrameHeadAction::kSkipRecordAndRp;
     } else {
-      REXLOG_WARN("[doa4][RPO] rb load refused tick={} -> {} (depth={}): {}; falling back to lockstep this round",
-                  current_tick, plan->load_cut_tick, plan->depth, why);
-      std::lock_guard<std::mutex> lk(s.mu);
-      s.eng.NoteLoadRefused();
-      g_hud_window.store(0, std::memory_order_release);
-      g_hud_recent_depth.store(0, std::memory_order_release);
-      EndGpuDiscardLocked(s);
+      // Nothing was written (a failure after the first write ends the process, Driver::Fatal), so the load can be asked
+      // again: the match step is held (OnMatchStepPre) and the next frame head tries once more.
+      const bool can_retry = doa4::rb::RpoLoadCanRetry(target_key, lr);
+      bool first_refusal = false;
+      {
+        std::lock_guard<std::mutex> lk(s.mu);
+        first_refusal = !s.eng.LoadHeld();
+        load_held = s.eng.NoteLoadRefused(NowUs(), can_retry) == rb_core::LoadRefusal::kRetry;
+        EndGpuDiscardLocked(s);
+      }
+      if (load_held) {
+        if (first_refusal) {
+          REXLOG_WARN("[doa4][RPO] rb load refused tick={} -> {} (depth={}): {}; holding the tick and retrying",
+                      current_tick, plan->load_cut_tick, plan->depth, why);
+        }
+        has_unconfirmed = true;  // the ticks after load_cut_tick have not run on their real inputs
+      } else {
+        g_hud_window.store(0, std::memory_order_release);
+        g_hud_recent_depth.store(0, std::memory_order_release);
+        REXLOG_WARN("[doa4][RPO] rb load given up tick={} -> {} (depth={}): {} ({}); falling back to lockstep this round, "
+                    "this copy may differ from the peers'",
+                    current_tick, plan->load_cut_tick, plan->depth, why,
+                    can_retry ? "still refused at the time limit" : "the cut is lost, a retry cannot work");
+        doa4::rpo::live::ShowToast("This match may be out of sync. If the results differ, it won't count.");
+      }
     }
   }
 
@@ -661,7 +693,7 @@ FrameHeadAction OnFrameHead(::PPCContext& ctx, uint8_t* base) {
       ClearSfxLocked(s);
     }
 
-    if (in_round || !has_unconfirmed) {
+    if (!load_held && (in_round || !has_unconfirmed)) {
       cut_key = rb_core::MakeCutKey(epoch, current_tick);
       should_cut = s.eng.ShouldSaveCut(cut_key);
     }
@@ -844,6 +876,11 @@ bool OnMatchStepPre(::PPCContext& ctx, uint8_t* base, bool fight, uint32_t pad_b
   if (v.end_armed != 0u) {
     std::lock_guard<std::mutex> lk(s.mu);
     if (s.eng.Active() && v.match_id == s.eng.MatchId()) {
+      if (s.eng.LoadHeld()) {  // the end must not be reached on a state that a refused load left wrong
+        ClearRemoteInputBits(base, next_tick, s.eng.LocalIndex());
+        if (out_skip_store_send) *out_skip_store_send = true;
+        return true;
+      }
       SyncGuestRingInputsLocked(base, s.eng, next_tick, std::max<uint32_t>(next_tick, s.eng.LocalSentMaxTick()));
     }
     return false;
@@ -1019,9 +1056,7 @@ bool OnMatchStepPre(::PPCContext& ctx, uint8_t* base, bool fight, uint32_t pad_b
       std::lock_guard<std::mutex> lk(s.mu);
       DrainCarrierInputsLocked(s, v.match_id);
     }
-    const uint32_t bits_addr = kNetmatch + mt::kNmBits + (next_tick & 0x1Fu);
-    DOA4_RB_ANNOUNCE(base + bits_addr, 1);
-    base[bits_addr] = static_cast<uint8_t>(base[bits_addr] & static_cast<uint8_t>(1u << local_idx));
+    ClearRemoteInputBits(base, next_tick, local_idx);
     if (out_skip_store_send) *out_skip_store_send = true;
     return true;
   }

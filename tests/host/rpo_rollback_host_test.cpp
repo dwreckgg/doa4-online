@@ -796,7 +796,8 @@ void TestLoadRefusedClearsStalePredictionsAcrossRoundBoundary() {
   // Tick 11 arrives with misprediction -> rollback refused (e.g. kSitesDiffer).
   eng.OnRemoteInput(0xAB10u, 0x2222u, 11u, p1_new);
   CHECK(eng.CheckRollback(14u).has_value());
-  eng.NoteLoadRefused();
+  CHECK(eng.NoteLoadRefused(0, true) == LoadRefusal::kRetry);
+  CHECK(eng.NoteLoadRefused(kLoadRetryLimitUs, true) == LoadRefusal::kGaveUp);
   CHECK(eng.RoundFallback());
   CHECK(!eng.HasPendingMisprediction());
   CHECK(!eng.CheckRollback(14u).has_value());
@@ -838,6 +839,231 @@ void TestLoadRefusedClearsStalePredictionsAcrossRoundBoundary() {
   }
 }
 
+// Brings `eng` to the state after a rolled-back knockout. Ticks 97..100 are predicted and tick 100 shows a knockout;
+// the peer's real tick 97 (a guard) undoes it, and 97..100 are simulated again with 98..100 still predicted. The fight
+// state byte then goes "knockout" -> "round", which OnFrameHead reads as a new round and calls ClearRoundFallback().
+void RunToUndoneKnockout(RollbackEngine& eng, uint64_t match_id, const InputBytes& idle, const InputBytes& guard) {
+  const uint64_t xuids[kMaxParticipants] = {0x1111u, 0x2222u, 0, 0};
+  eng.SyncMatch(match_id, 3u, 2u, xuids, 0u, /*delay=*/2u, /*window=*/8u);
+  std::array<InputBytes, kMaxParticipants> out{};
+  bool pred = false;
+  for (uint32_t t = 1; t <= 102; ++t) eng.RecordLocalInput(t, idle);
+  for (uint32_t t = 1; t <= 96; ++t) eng.OnRemoteInput(match_id, 0x2222u, t, idle);
+  for (uint32_t t = 1; t <= 96; ++t) CHECK(eng.PrepareTickInputs(t, true, out, &pred) == StepDecision::kAdvanceReal);
+  for (uint32_t t = 97; t <= 100; ++t) {
+    CHECK(eng.PrepareTickInputs(t, true, out, &pred) == StepDecision::kAdvancePredicted);
+  }
+  eng.OnRemoteInput(match_id, 0x2222u, 97u, guard);
+  const auto plan = eng.CheckRollback(100u);
+  CHECK(plan.has_value() && plan->load_cut_tick == 96u && plan->depth == 4u);
+  if (!plan) return;
+  eng.BeginResim(*plan);
+  for (uint32_t guard_steps = 0; eng.ResimActive() && guard_steps < 16u; ++guard_steps) {
+    (void)eng.PrepareTickInputs(eng.ResimNextTick(), true, out, &pred);
+    eng.CompleteResimTick();
+  }
+  CHECK(!eng.ResimActive());
+  CHECK(!eng.RoundFallback());
+}
+
+void TestUndoneKnockoutKeepsPredictedMarkers() {
+  // The re-simulated ticks 98..100 used predictions. If the "new round" call forgets that, a real input that differs
+  // from its prediction plans no rollback and the two copies stay apart for the rest of the match.
+  const InputBytes idle = MakeInput(0), guard = MakeInput(0x0004u), other = MakeInput(0x0008u);
+  RollbackEngine eng;
+  RunToUndoneKnockout(eng, 0xAB20u, idle, guard);
+
+  eng.ClearRoundFallback();
+
+  eng.OnRemoteInput(0xAB20u, 0x2222u, 98u, guard);  // as predicted
+  CHECK(!eng.HasPendingMisprediction());
+  eng.OnRemoteInput(0xAB20u, 0x2222u, 99u, other);  // not as predicted
+  const auto plan = eng.CheckRollback(100u);
+  CHECK(plan.has_value());
+  if (plan) {
+    CHECK(plan->load_cut_tick == 98u);
+    CHECK(plan->first_resim_tick == 99u);
+    CHECK(plan->depth == 2u);
+  }
+}
+
+void TestUndoneKnockoutKeepsPendingMisprediction() {
+  // The same, with the differing input already in before the "new round" call (it arrived inside the last match step).
+  const InputBytes idle = MakeInput(0), guard = MakeInput(0x0004u), other = MakeInput(0x0008u);
+  RollbackEngine eng;
+  RunToUndoneKnockout(eng, 0xAB21u, idle, guard);
+  eng.OnRemoteInput(0xAB21u, 0x2222u, 98u, other);
+  CHECK(eng.HasPendingMisprediction());
+
+  eng.ClearRoundFallback();
+
+  CHECK(eng.HasPendingMisprediction());
+  const auto plan = eng.CheckRollback(100u);
+  CHECK(plan.has_value() && plan->load_cut_tick == 97u && plan->depth == 3u);
+}
+
+// Ticks 1..10 real, 11..14 predicted, and the peer's real tick `wrong_tick` differs from its prediction. Local inputs are
+// sent through tick 20.
+void RunToMisprediction(RollbackEngine& eng, uint64_t match_id, uint32_t wrong_tick, const InputBytes& old_input,
+                        const InputBytes& new_input) {
+  const uint64_t xuids[kMaxParticipants] = {0x1111u, 0x2222u, 0, 0};
+  eng.SyncMatch(match_id, 3u, 2u, xuids, 0u, /*delay=*/1u, /*window=*/8u);
+  std::array<InputBytes, kMaxParticipants> out{};
+  bool pred = false;
+  for (uint32_t t = 1; t <= 20; ++t) eng.RecordLocalInput(t, MakeInput(0x0001u));
+  for (uint32_t t = 1; t <= 10; ++t) {
+    eng.OnRemoteInput(match_id, 0x2222u, t, old_input);
+    CHECK(eng.PrepareTickInputs(t, true, out, &pred) == StepDecision::kAdvanceReal);
+  }
+  for (uint32_t t = 11; t <= 14; ++t) {
+    CHECK(eng.PrepareTickInputs(t, true, out, &pred) == StepDecision::kAdvancePredicted);
+  }
+  eng.OnRemoteInput(match_id, 0x2222u, wrong_tick, new_input);
+  CHECK(eng.CheckRollback(14u).has_value());
+}
+
+void TestRefusedLoadHoldsTheTickUntilItLoads() {
+  // The state after a refused load is the wrong one. Stepping it with real inputs (the old "lockstep this round") keeps
+  // the error for the rest of the match, so the tick is held and the same load is asked again.
+  const InputBytes old_input = MakeInput(0x0010u), new_input = MakeInput(0x0020u);
+  RollbackEngine eng;
+  std::array<InputBytes, kMaxParticipants> out{};
+  bool pred = false;
+  RunToMisprediction(eng, 0xAC01u, 12u, old_input, new_input);
+  CHECK(!eng.LoadHeld());
+
+  constexpr int64_t kFrame = 16667;
+  const int64_t t0 = 7'000'000;  // a clock that does not start at 0
+  CHECK(eng.NoteLoadRefused(t0, true) == LoadRefusal::kRetry);
+  CHECK(eng.LoadHeld());
+  CHECK(!eng.RoundFallback());
+  // No step, whether tick 15's inputs are in or not, and whether prediction is allowed or not.
+  CHECK(eng.PrepareTickInputs(15u, true, out, &pred) == StepDecision::kWaitWindow);
+  CHECK(eng.PrepareTickInputs(15u, false, out, &pred) == StepDecision::kWaitWindow);
+  for (uint32_t t = 13; t <= 15; ++t) eng.OnRemoteInput(0xAC01u, 0x2222u, t, new_input);
+  CHECK(eng.PrepareTickInputs(15u, true, out, &pred) == StepDecision::kWaitWindow);
+  CHECK(eng.PrepareTickInputs(15u, false, out, &pred) == StepDecision::kWaitWindow);
+  CHECK(eng.Summary().window_stalls == 0u);  // not a stall for a late peer
+
+  // The next head asks for the same rollback. Tick 11 arrives during the hold and was wrong too: the plan reaches back.
+  auto plan = eng.CheckRollback(14u);
+  CHECK(plan.has_value() && plan->load_cut_tick == 11u && plan->depth == 3u);
+  CHECK(eng.NoteLoadRefused(t0 + kFrame, true) == LoadRefusal::kRetry);
+  eng.OnRemoteInput(0xAC01u, 0x2222u, 11u, new_input);
+  plan = eng.CheckRollback(14u);
+  CHECK(plan.has_value() && plan->load_cut_tick == 10u && plan->first_resim_tick == 11u && plan->depth == 4u);
+  CHECK(eng.LoadHeld());
+  CHECK(eng.PrepareTickInputs(15u, true, out, &pred) == StepDecision::kWaitWindow);
+  // Every input to tick 15 is in, but ticks 11..14 ran on wrong ones: nothing past tick 10 may be published as final.
+  CHECK(eng.ConfirmedTick() == 15u && eng.SettledTick() == 10u);
+  CHECK(eng.Summary().load_refused == 1u);  // one refused rollback, however many tries it takes
+  if (!plan) return;
+
+  // The third try loads: the hold ends, and 11..14 run again on the real inputs.
+  eng.BeginResim(*plan);
+  CHECK(!eng.LoadHeld());
+  for (uint32_t t = 11; t <= 14; ++t) {
+    CHECK(eng.ResimActive() && eng.ResimNextTick() == t);
+    CHECK(eng.PrepareTickInputs(t, true, out, &pred) == StepDecision::kAdvanceReal);
+    CHECK(out[1] == new_input);
+    eng.CompleteResimTick();
+  }
+  CHECK(!eng.ResimActive());
+  CHECK(!eng.HasPendingMisprediction());
+  CHECK(eng.SettledTick() == 15u);
+  CHECK(eng.PrepareTickInputs(15u, true, out, &pred) == StepDecision::kAdvanceReal);
+
+  // A refusal much later is a new one with its own time limit.
+  CHECK(eng.PrepareTickInputs(16u, true, out, &pred) == StepDecision::kAdvancePredicted);
+  eng.OnRemoteInput(0xAC01u, 0x2222u, 16u, old_input);
+  CHECK(eng.CheckRollback(16u).has_value());
+  CHECK(eng.NoteLoadRefused(t0 + 60'000'000, true) == LoadRefusal::kRetry);
+  CHECK(eng.LoadHeld());
+  CHECK(eng.Summary().load_refused == 2u);
+}
+
+void TestRefusedLoadGivesUpAtTheLimit() {
+  // A load that never succeeds must not freeze the match: at the limit the round goes on in lockstep, as before.
+  const InputBytes old_input = MakeInput(0x0010u), new_input = MakeInput(0x0020u);
+  RollbackEngine eng;
+  std::array<InputBytes, kMaxParticipants> out{};
+  bool pred = false;
+  RunToMisprediction(eng, 0xAC02u, 11u, old_input, new_input);
+  const int64_t t0 = 7'000'000;
+  CHECK(eng.NoteLoadRefused(t0, true) == LoadRefusal::kRetry);
+  CHECK(eng.NoteLoadRefused(t0 + kLoadRetryLimitUs - 1, true) == LoadRefusal::kRetry);
+  CHECK(eng.LoadHeld() && !eng.RoundFallback());
+  CHECK(eng.CheckRollback(14u).has_value());
+  CHECK(eng.SettledTick() == 10u);
+  CHECK(eng.NoteLoadRefused(t0 + kLoadRetryLimitUs, true) == LoadRefusal::kGaveUp);
+  CHECK(eng.SettledTick() == eng.ConfirmedTick());
+  CHECK(!eng.LoadHeld() && eng.RoundFallback());
+  CHECK(!eng.HasPendingMisprediction());
+  CHECK(!eng.CheckRollback(14u).has_value());
+  CHECK(eng.Summary().load_refused == 1u);
+  // The match steps again on real inputs, and only on those.
+  CHECK(eng.PrepareTickInputs(15u, false, out, &pred) == StepDecision::kWaitLockstep);
+  for (uint32_t t = 12; t <= 15; ++t) eng.OnRemoteInput(0xAC02u, 0x2222u, t, new_input);
+  CHECK(!eng.HasPendingMisprediction());
+  CHECK(eng.PrepareTickInputs(15u, false, out, &pred) == StepDecision::kAdvanceReal);
+}
+
+void TestRefusedLoadLimitIsNotExtended() {
+  // An earlier wrong tick found during the hold deepens the plan; the time limit still runs from the first refusal.
+  const InputBytes old_input = MakeInput(0x0010u), new_input = MakeInput(0x0020u);
+  RollbackEngine eng;
+  RunToMisprediction(eng, 0xAC06u, 12u, old_input, new_input);
+  const int64_t t0 = 7'000'000;
+  CHECK(eng.NoteLoadRefused(t0, true) == LoadRefusal::kRetry);
+  eng.OnRemoteInput(0xAC06u, 0x2222u, 11u, new_input);
+  CHECK(eng.NoteLoadRefused(t0 + kLoadRetryLimitUs - 1, true) == LoadRefusal::kRetry);
+  CHECK(eng.NoteLoadRefused(t0 + kLoadRetryLimitUs, true) == LoadRefusal::kGaveUp);
+}
+
+void TestLostCutGivesUpAtOnce() {
+  // Holding everyone for a load that can never work only adds a freeze.
+  const InputBytes old_input = MakeInput(0x0010u), new_input = MakeInput(0x0020u);
+  std::array<InputBytes, kMaxParticipants> out{};
+  bool pred = false;
+  {  // Lost at the first refusal.
+    RollbackEngine eng;
+    RunToMisprediction(eng, 0xAC07u, 11u, old_input, new_input);
+    CHECK(eng.NoteLoadRefused(7'000'000, false) == LoadRefusal::kGaveUp);
+    CHECK(!eng.LoadHeld() && eng.RoundFallback() && !eng.HasPendingMisprediction());
+    CHECK(eng.Summary().load_refused == 1u);
+    CHECK(eng.PrepareTickInputs(15u, false, out, &pred) == StepDecision::kWaitLockstep);
+  }
+  {  // Lost during the hold.
+    RollbackEngine eng;
+    RunToMisprediction(eng, 0xAC08u, 11u, old_input, new_input);
+    CHECK(eng.NoteLoadRefused(7'000'000, true) == LoadRefusal::kRetry);
+    CHECK(eng.NoteLoadRefused(7'016'667, false) == LoadRefusal::kGaveUp);
+    CHECK(!eng.LoadHeld() && eng.RoundFallback());
+    CHECK(eng.Summary().load_refused == 1u);
+  }
+}
+
+void TestRefusedLoadHoldEndsWithTheMatch() {
+  const InputBytes old_input = MakeInput(0x0010u), new_input = MakeInput(0x0020u);
+  const uint64_t xuids[kMaxParticipants] = {0x1111u, 0x2222u, 0, 0};
+  {  // The match ends during the hold.
+    RollbackEngine eng;
+    RunToMisprediction(eng, 0xAC03u, 11u, old_input, new_input);
+    CHECK(eng.NoteLoadRefused(1000, true) == LoadRefusal::kRetry);
+    CHECK(eng.LoadHeld());
+    eng.SyncMatch(0u, 0u, 0u, xuids, 0u, 1u, 8u);
+    CHECK(!eng.Active() && !eng.LoadHeld());
+  }
+  {  // The next match (a new id with no gap) starts free, and its first refusal has the whole limit.
+    RollbackEngine eng;
+    RunToMisprediction(eng, 0xAC04u, 11u, old_input, new_input);
+    CHECK(eng.NoteLoadRefused(1000, true) == LoadRefusal::kRetry);
+    RunToMisprediction(eng, 0xAC05u, 11u, old_input, new_input);
+    CHECK(!eng.LoadHeld());
+    CHECK(eng.NoteLoadRefused(1000 + kLoadRetryLimitUs, true) == LoadRefusal::kRetry);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -858,6 +1084,13 @@ int main() {
   TestLiveSfxTickRollbackDedup();
   TestPrepareTickInputsStallsWhenMispredictionPending();
   TestLoadRefusedClearsStalePredictionsAcrossRoundBoundary();
+  TestUndoneKnockoutKeepsPredictedMarkers();
+  TestUndoneKnockoutKeepsPendingMisprediction();
+  TestRefusedLoadHoldsTheTickUntilItLoads();
+  TestRefusedLoadGivesUpAtTheLimit();
+  TestRefusedLoadLimitIsNotExtended();
+  TestLostCutGivesUpAtOnce();
+  TestRefusedLoadHoldEndsWithTheMatch();
   if (g_failures == 0) {
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);
     return 0;

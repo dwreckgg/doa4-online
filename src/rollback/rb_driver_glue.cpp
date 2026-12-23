@@ -725,6 +725,15 @@ bool CanRollbackToRpoCut(int64_t target_cut_key, std::string* why) {
   return true;
 }
 
+bool RpoLoadCanRetry(int64_t target_cut_key, RbLoad refused) {
+  if (refused == RbLoad::kProtectOnRelease) return false;  // latched until the next Start
+  const Driver& d = TheDriver();
+  if (!d.Started() || d.Closing() || d.Dead()) return false;
+  if (PeekWindowChanged()) return false;  // only the next cut takes the flag, and it marks the frame not loadable
+  const uint32_t save_frame = d.SaveOfNpFrame(target_cut_key);
+  return save_frame != 0 && rex::savestate::CanLoad(save_frame) && TheHostRing().FindByNp(target_cut_key) != nullptr;
+}
+
 RbLoad LoadRpoCut(::PPCContext& ctx, uint8_t* base, int64_t target_cut_key, int64_t current_cut_key, bool discard_gpu,
                   std::string* why) {
   if (!CanRollbackToRpoCut(target_cut_key, why)) {

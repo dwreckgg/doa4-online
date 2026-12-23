@@ -47,6 +47,13 @@ enum class StepDecision : uint8_t {
   kWaitWindow = 3,
 };
 
+// A refused savestate load leaves the wrongly predicted state in place. The refusals the driver returns come before any
+// guest write, and one for a host thread caught at a bad moment clears by itself, so the load is asked again at every
+// frame head with the match step held. Past this limit, or at once when the cut itself is lost, the round falls back to
+// lockstep on that state (it may differ from the peers').
+inline constexpr int64_t kLoadRetryLimitUs = 500000;
+enum class LoadRefusal : uint8_t { kRetry = 0, kGaveUp = 1 };
+
 struct RollbackPlan {
   uint32_t load_cut_tick = 0;
   uint32_t first_resim_tick = 0;
@@ -184,13 +191,20 @@ class RollbackEngine {
   void ClearSavedCut() { has_last_saved_cut_ = false; }
 
   uint32_t ConfirmedTick() const { return confirmed_tick_; }
+  // The newest tick whose state is final: its inputs are confirmed and no pending rollback will undo it.
+  uint32_t SettledTick() const {
+    return has_mispred_ && earliest_mispred_tick_ <= confirmed_tick_ ? earliest_mispred_tick_ - 1u : confirmed_tick_;
+  }
   bool HasPendingMisprediction() const { return active_ && has_mispred_; }
   bool HasUnconfirmed(uint32_t current_tick) const { return active_ && current_tick > confirmed_tick_; }
   bool HasPredictedBefore(uint32_t tick) const;
   uint32_t MinRemoteMaxFrame() const;
 
-  // Round-level graceful fallback on savestate load refusal.
-  void NoteLoadRefused();
+  // CheckRollback's plan could not be loaded at now_us (any monotonic clock). kRetry: the plan stays, and
+  // PrepareTickInputs answers kWaitWindow until BeginResim. kGaveUp: can_retry is false, or kLoadRetryLimitUs have passed
+  // since the first refusal; the misprediction is dropped and the round runs in lockstep (RoundFallback).
+  LoadRefusal NoteLoadRefused(int64_t now_us, bool can_retry);
+  bool LoadHeld() const { return load_held_; }
   bool RoundFallback() const { return round_fallback_; }
   void ClearRoundFallback();
 
@@ -256,6 +270,8 @@ class RollbackEngine {
   bool has_last_saved_cut_ = false;
   int64_t last_saved_cut_key_ = -1;
   bool round_fallback_ = false;
+  bool load_held_ = false;
+  int64_t load_refused_us_ = 0;  // the first refusal of the held plan
 
   MatchSummary summary_{};
   MeterDelta meter_{};
