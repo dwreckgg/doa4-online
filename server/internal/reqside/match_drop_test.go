@@ -4,6 +4,7 @@ package reqside
 // match table is told about seats: every case here runs over real sessions.
 
 import (
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -294,5 +295,43 @@ func TestRematchAfterLostResultOverTheWire(t *testing.T) {
 	}
 	if gp, streak := f.gp(f.a); gp != 10_100 || streak != 1 {
 		t.Fatalf("the winner holds %d GP, streak %d, want 10100 and 1", gp, streak)
+	}
+}
+
+// B3 over the wire: a win no real match can end in leaves both players as they
+// were, keeps them connected and in the room, and names them in the log once.
+func TestTooFastWinOverTheWire(t *testing.T) {
+	f := newFight(t, func(c *ServeConfig) { c.MatchLimits.MinDuration = 8 * time.Second })
+	for seq := uint32(1); seq <= 2; seq++ {
+		if seq > 1 {
+			f.start(f.a, seq)
+			f.start(f.b, seq)
+		}
+		f.result(f.a, seq, wire.MatchOutcomeTeamAWin)
+		if st := f.result(f.b, seq, wire.MatchOutcomeTeamAWin); st != StatusOk {
+			t.Fatalf("MATCH_RESULT status %d, want 0", st)
+		}
+		for _, c := range []*sclient{f.a, f.b} {
+			if m := f.settled(c); m.MatchSeq != seq || m.Status != wire.MatchStatusTimeout || m.GpDelta != 0 || m.CashDelta != 0 || m.NewGp != 10_000 {
+				t.Fatalf("MATCH_SETTLED = %+v, want an unrated match", m)
+			}
+		}
+	}
+	if n := f.se.log.get("match_too_fast"); n != 2 {
+		t.Errorf("match_too_fast = %d, want 2", n)
+	}
+	f.se.log.mu.Lock()
+	lines := slices.Clone(f.se.log.errs)
+	f.se.log.mu.Unlock()
+	if len(lines) != 1 || lines[0] != "match unrated: too_fast: players [1 2]" {
+		t.Errorf("log lines %q, want one a minute", lines)
+	}
+	f.start(f.a, 3)
+	f.start(f.b, 3)
+	f.pass(8)
+	f.result(f.a, 3, wire.MatchOutcomeTeamAWin)
+	f.result(f.b, 3, wire.MatchOutcomeTeamAWin)
+	if m := f.settled(f.a); m.Status != wire.MatchStatusSettled || m.NewGp != 10_100 {
+		t.Fatalf("a real match after them = %+v, want it rated", m)
 	}
 }

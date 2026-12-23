@@ -81,6 +81,8 @@ const (
 	DefaultNewPlayersBurst        = 1000.0
 	DefaultNewPlayersPerH         = 1000.0
 
+	unratedLogEvery = time.Minute // logUnrated
+
 	// MembersWait bounds how long a change of a room's members waits for the
 	// MEMBERS it caused to be written, all members together (onSnapshot).
 	MembersWait = 2 * time.Second
@@ -174,6 +176,7 @@ type ServeConfig struct {
 	Rooms                  rooms.Config // Notify must be nil: the server sets it
 	Promos                 *promos.Engine
 	Matches                *matches.Table // nil = auto-created
+	MatchLimits            limits.MatchLimits // on rated wins; a zero field is off
 	MilestoneThresholdsSec []uint64
 	Tcp                    TcpLimits
 	// Signups is the new-player throttle; a zero field takes its default
@@ -226,6 +229,7 @@ type Server struct {
 	rooms               *rooms.Table
 	promos              *promos.Engine
 	matches             *matches.Table
+	unratedLogged       time.Time // s.mu: the last line of logUnrated
 	milestoneThresholds []uint64
 	signups             *limits.Signups     // the new-player throttle (in memory: a restart refills it)
 	sl                  limits.SignupLimits // the throttle's limits, defaults applied (set once in NewServer)
@@ -312,6 +316,7 @@ func NewServer(cfg ServeConfig) (*Server, error) {
 	if mt == nil {
 		mt = matches.New(cfg.Handshake.Now)
 	}
+	mt.SetLimits(cfg.MatchLimits)
 	s := &Server{
 		cfg:                 cfg,
 		lim:                 lim,
@@ -2270,6 +2275,27 @@ func (s *Server) flushPlaytime(c *conn) error {
 	return s.st.AddPlaytime(c.sess.Player.Number, uint64(delta))
 }
 
+// logUnrated counts a win a limit left unrated (match_too_fast,
+// match_pair_limit) and names its players, one line a minute at most.
+func (s *Server) logUnrated(set matches.Settlement) {
+	s.log.Count("match_"+set.Unrated, 1)
+	now := s.now()
+	s.mu.Lock()
+	quiet := !s.unratedLogged.IsZero() && now.Sub(s.unratedLogged) < unratedLogEvery
+	if !quiet {
+		s.unratedLogged = now
+	}
+	s.mu.Unlock()
+	if quiet {
+		return
+	}
+	nums := make([]uint32, 0, len(set.Changes))
+	for _, ch := range set.Changes {
+		nums = append(nums, uint32(ch.Xuid-store.XuidBase))
+	}
+	s.log.Error("match unrated", fmt.Errorf("%s: players %v", set.Unrated, nums))
+}
+
 func (s *Server) applyAndPushSettlement(set matches.Settlement) {
 	switch set.Status {
 	case wire.MatchStatusSettled:
@@ -2280,6 +2306,9 @@ func (s *Server) applyAndPushSettlement(set matches.Settlement) {
 		s.log.Count("match_timeouts", 1)
 	case wire.MatchStatusForfeit:
 		s.log.Count("match_forfeits", 1)
+	}
+	if set.Unrated != "" {
+		s.logUnrated(set)
 	}
 	pct := wire.MinZackCashPct
 	if s.promos != nil {

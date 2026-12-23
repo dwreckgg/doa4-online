@@ -100,6 +100,8 @@ type Settings struct {
 	CashBonusExcludedPlayers []uint32           `json:"cash_bonus_excluded_players"`
 	AdminSocket              string             `json:"admin_socket"`
 	MilestoneThresholdsSec   []uint64           `json:"milestone_thresholds_sec"`
+	MatchMinS                int                `json:"match_min_s"`
+	MatchPairWinsPerH        int                `json:"match_pair_wins_per_h"`
 }
 
 // Defaults returns the settings every absent key takes (WIRE.md W2, W4).
@@ -144,6 +146,8 @@ func Defaults() Settings {
 		Promos:                 nil,
 		AdminSocket:            "",
 		MilestoneThresholdsSec: nil,
+		MatchMinS:              8,
+		MatchPairWinsPerH:      90,
 	}
 }
 
@@ -264,6 +268,14 @@ func (st Settings) Check() error {
 	// heartbeat.
 	if st.RoomExpiryS < MinRoomExpiryS {
 		return fmt.Errorf("room_expiry_s is %d, must be at least %d (2 x the game's fixed 5 s heartbeat)", st.RoomExpiryS, MinRoomExpiryS)
+	}
+	// The limits on rated wins: 0 is off. Over a minute, or under one win a
+	// minute, real matches would stay unrated.
+	if st.MatchMinS < 0 || st.MatchMinS > 60 {
+		return fmt.Errorf("match_min_s is %d, must be 0 (off) to 60", st.MatchMinS)
+	}
+	if st.MatchPairWinsPerH != 0 && st.MatchPairWinsPerH < 60 {
+		return fmt.Errorf("match_pair_wins_per_h is %d, must be 0 (off) or at least 60", st.MatchPairWinsPerH)
 	}
 	if st.DebugDelayMs < 0 {
 		return fmt.Errorf("debug_delay_ms is %d, must be 0 or more", st.DebugDelayMs)
@@ -444,8 +456,9 @@ func Start(st Settings, logw io.Writer) (*Running, error) {
 			HandshakesPerAddr: st.HandshakesPerAddr, Handshakes: st.Handshakes, RefuseSlots: st.RefuseSlots},
 		Signups: limits.SignupLimits{PerAddrBurst: st.NewPlayersPerAddrBurst, PerAddrPerH: st.NewPlayersPerAddrPerH,
 			Burst: st.NewPlayersBurst, PerH: st.NewPlayersPerH},
-		DebugDelay: time.Duration(st.DebugDelayMs) * time.Millisecond,
-		DataDir:    st.DataDir,
+		MatchLimits: limits.MatchLimits{MinDuration: sec(st.MatchMinS), PairPerHour: st.MatchPairWinsPerH},
+		DebugDelay:  time.Duration(st.DebugDelayMs) * time.Millisecond,
+		DataDir:     st.DataDir,
 		Log:        lg,
 	})
 	if err != nil {
@@ -570,6 +583,7 @@ an empty refuse_text means served):
 		v, _ := json.Marshal(d.Field(i).Interface())
 		fmt.Fprintf(w, "  %-27s %s\n", t.Field(i).Tag.Get("json"), v)
 	}
+	fmt.Fprintf(w, "match_min_s and match_pair_wins_per_h at 0 are off.\n")
 	fmt.Fprintf(w, "debug_delay_ms above 0 needs a data_dir with a path element named np_runs.\n")
 }
 

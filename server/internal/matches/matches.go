@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"d4ro/internal/limits"
 	"d4ro/internal/wire"
 )
 
@@ -82,7 +83,11 @@ type PlayerChange struct {
 }
 
 // Settlement describes a completed match or room bonus settlement.
+//
+// Unrated says why a win was settled as a no-op (UnratedTooFast,
+// UnratedPairLimit); empty otherwise.
 type Settlement struct {
+	Unrated  string
 	Sid      [8]byte
 	MatchSeq uint32
 	Track    uint8
@@ -217,6 +222,7 @@ type activeMatch struct {
 	createdAt  time.Time
 	timeoutAt  time.Time
 	confirmed  bool
+	tooFast    bool              // a win was reported sooner than lim.MinDuration after createdAt
 	superseded bool              // its players went on to another match: ends on the next tick (or with a pending grace)
 	oldSeq     map[uint64]uint32 // the participants' numbers in the matches this one superseded
 	snaps      map[uint64]PlayerSnapshot
@@ -357,6 +363,8 @@ func newRoomRun() *roomRun {
 type Table struct {
 	mu       sync.Mutex
 	now      func() time.Time
+	lim      limits.MatchLimits
+	pairs    *limits.Pairs
 	gen      uint64 // matches made so far (matchKey.gen)
 	matches  map[matchKey]*activeMatch
 	bySid    map[[8]byte]map[matchKey]*activeMatch
@@ -370,10 +378,31 @@ func New(now func() time.Time) *Table {
 	}
 	return &Table{
 		now:      now,
+		pairs:    limits.NewPairs(),
 		matches:  make(map[matchKey]*activeMatch),
 		bySid:    make(map[[8]byte]map[matchKey]*activeMatch),
 		roomRuns: make(map[[8]byte]*roomRun),
 	}
+}
+
+// Why a win stays unrated (Settlement.Unrated).
+const (
+	UnratedTooFast   = "too_fast"
+	UnratedPairLimit = "pair_limit"
+)
+
+// SetLimits sets the limits on rated wins; a new table has none.
+func (t *Table) SetLimits(l limits.MatchLimits) {
+	t.mu.Lock()
+	t.lim = l
+	t.mu.Unlock()
+}
+
+// Limits returns the limits on rated wins in use (tests).
+func (t *Table) Limits() limits.MatchLimits {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lim
 }
 
 func (t *Table) ensureRoomRunLocked(sid [8]byte) *roomRun {
@@ -649,6 +678,9 @@ func (t *Table) Report(sid [8]byte, matchSeq uint32, sender uint64, outcome uint
 
 	// Normal outcomes: TeamAWin, TeamBWin, Draw.
 	m.reports[sender] = outcome
+	if outcome != wire.MatchOutcomeDraw && t.now().Sub(m.createdAt) < t.lim.MinDuration {
+		m.tooFast = true
+	}
 	for _, prev := range m.reports {
 		if prev != outcome {
 			s := t.settleNoOpLocked(m, wire.MatchStatusConflict)
@@ -892,6 +924,7 @@ func (t *Table) Tick(now time.Time) []Settlement {
 			delete(t.roomRuns, sid)
 		}
 	}
+	t.pairs.Sweep(now)
 
 	return out
 }
@@ -1045,9 +1078,23 @@ func maxTeamGP(team []uint64, snaps map[uint64]PlayerSnapshot) int64 {
 	return best
 }
 
+// settleNormalLocked settles the outcome both sides reported. A win over one of
+// the limits is a no-op with Unrated set: it moves no GP and counts for no
+// streak and no room bonus.
 func (t *Table) settleNormalLocked(m *activeMatch, outcome uint8) Settlement {
 	if outcome == wire.MatchOutcomeDraw {
 		return t.settleNoOpLocked(m, wire.MatchStatusSettled)
+	}
+	unrated := ""
+	if m.tooFast {
+		unrated = UnratedTooFast
+	} else if t.lim.PairPerHour > 0 && !t.pairs.Take(m.teamA, m.teamB, t.lim.PairPerHour, t.now()) {
+		unrated = UnratedPairLimit
+	}
+	if unrated != "" {
+		s := t.settleNoOpLocked(m, wire.MatchStatusTimeout)
+		s.Unrated = unrated
+		return s
 	}
 
 	teamAWon := outcome == wire.MatchOutcomeTeamAWin
