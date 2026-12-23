@@ -368,7 +368,8 @@ func (f *fight) leave(c *sclient) {
 }
 
 // The joiner's result is lost with a short drop at the end of the fight. Both
-// stay a while, then one of them leaves the lobby as everybody does.
+// stay a while, then one of them leaves the lobby as everybody does. Nobody
+// pays a penalty; when it is the joiner, the host's word for the win counts.
 func TestMatchLeaveAfterALostResultIsFree(t *testing.T) {
 	for _, hostLeaves := range []bool{true, false} {
 		f := newFight(t, nil)
@@ -385,9 +386,13 @@ func TestMatchLeaveAfterALostResultIsFree(t *testing.T) {
 		}
 		f.pass(30)
 		f.wantForfeits("left the lobby 40 s after the match", 0)
-		for _, c := range []*sclient{f.a, f.b} {
-			if gp, _ := f.gp(c); gp != 10_000 {
-				t.Fatalf("host leaves %v: %s holds %d GP, want 10000", hostLeaves, c.srvEnd.name, gp)
+		want := []int64{10_100, 9_900}
+		if hostLeaves {
+			want = []int64{10_000, 10_000}
+		}
+		for i, c := range []*sclient{f.a, f.b} {
+			if gp, _ := f.gp(c); gp != want[i] {
+				t.Fatalf("host leaves %v: %s holds %d GP, want %d", hostLeaves, c.srvEnd.name, gp, want[i])
 			}
 		}
 	}
@@ -451,10 +456,7 @@ func TestRematchAfterARestartOverTheWire(t *testing.T) {
 	f.pass(40)
 	f.drop(f.b)
 	f.result(f.a, 1, wire.MatchOutcomeTeamAWin)
-	for i := 0; i < 5; i++ {
-		f.pass(10)
-		f.a.send(wire.TypePing, nil)
-	}
+	f.pass(18)
 	b2 := f.se.signIn("HAYATE", 0x21, signOpt{player: f.b.player})
 	if rj := b2.join(sidA); rj.Status != 0 {
 		t.Fatalf("join: %+v", rj)

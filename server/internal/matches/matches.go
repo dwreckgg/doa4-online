@@ -324,6 +324,34 @@ func (m *activeMatch) judge(now time.Time) (payers map[uint64]bool, pending, fre
 	return payers, pending, free
 }
 
+// agreedWithout looks for a player who is gone and never reported, but whose
+// opponents did: once nobody's grace runs, the match settles by their finished
+// result. Every report held must say the same, and every opponent who is still
+// there must have reported.
+func (m *activeMatch) agreedWithout() (outcome uint8, ok bool) {
+	for _, o := range m.reports {
+		if o > wire.MatchOutcomeDraw || (outcome != 0 && o != outcome) {
+			return 0, false
+		}
+		outcome = o
+	}
+	for x := range m.departed {
+		if _, reported := m.reports[x]; reported {
+			continue
+		}
+		opponents := m.opponents(x)
+		waitedFor := func(y uint64) bool {
+			_, reported := m.reports[y]
+			_, gone := m.departed[y]
+			return !reported && !gone
+		}
+		if m.anyReported(opponents) && !slices.ContainsFunc(opponents, waitedFor) {
+			return outcome, true
+		}
+	}
+	return 0, false
+}
+
 // contradicted reports whether the reports held can never agree: both sides
 // say the other one left, or one says so and another reports a result.
 func (m *activeMatch) contradicted() bool {
@@ -947,7 +975,8 @@ func (t *Table) OnRoomRemoved(sid [8]byte, memberXuids []uint64) {
 }
 
 // Tick settles elapsed 20s post-disconnect grace windows (charging only players
-// whose own window is over), 2s 2v2 tag collection windows, and aborts matches
+// whose own window is over), 2s 2v2 tag collection windows, matches one player
+// is gone from without a report while the others agree, and aborts matches
 // that can no longer settle: contradicting reports, a newer match of the same
 // players, 30s after the room's removal, or the 10m stale timeout.
 func (t *Table) Tick(now time.Time) []Settlement {
@@ -978,12 +1007,16 @@ func (t *Table) Tick(now time.Time) []Settlement {
 		}
 
 		payers, pending, free := m.judge(now)
+		outcome, agreed := m.agreedWithout()
 		switch {
 		case len(payers) > 0:
 			out = append(out, t.settleForfeitLocked(m, payers))
 			t.removeMatchLocked(m)
 		case m.hasTagWin && !now.Before(m.tagAt):
 			out = append(out, t.settleNormalLocked(m, m.agreedOut))
+			t.removeMatchLocked(m)
+		case agreed && !pending:
+			out = append(out, t.settleNormalLocked(m, outcome))
 			t.removeMatchLocked(m)
 		case !pending && m.contradicted():
 			out = append(out, t.settleNoOpLocked(m, wire.MatchStatusConflict))
