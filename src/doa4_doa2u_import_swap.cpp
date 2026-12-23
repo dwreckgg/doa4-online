@@ -429,7 +429,8 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
   // A library with a file that is there and cannot be read now is not damaged: it stays as it is for the next start, but
   // only while there is another one to use (place_anyway).
   const auto wait = [&](const std::string& problem) {
-    return "The new " + title + " costumes will be put in place at the next start (" + problem + ")";
+    return "The new " + title + " costumes will be put in place at the next start (" + problem +
+           "). If this keeps coming back, import them again";
   };
   // A damaged library while there is another one: kept in costumes_old, where no later start reads it again. When it
   // cannot be moved, the next start tries again.

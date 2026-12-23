@@ -749,7 +749,8 @@ void TestBusyFile() {
     const auto before = Snap(p.ud);
     Log log;
     CHECK(StartWhileBusy(p, p.N / "b.cat", &renames, kind, &log) ==
-          "The new DOA2U costumes will be put in place at the next start (b.cat cannot be read right now)");
+          "The new DOA2U costumes will be put in place at the next start (b.cat cannot be read right now). If this keeps "
+          "coming back, import them again");
     CHECK(renames == 0);
     CHECK(Snap(p.ud) == before);
     CHECK(log.Any("b.cat cannot be read right now"));
