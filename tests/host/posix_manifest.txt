@@ -202,7 +202,7 @@ worker_fast | tests/host/worker_fast_host_test.cpp | -march=x86-64-v2 -mno-fma -
 !photo_win | windows header: src/doa4_photo_win.cpp:11 windows.h
 !present_choice | needs the SDK: %REXSDK_DIR%, %REXSDK_DIR%\include, %REXSDK_DIR%\src
 !rb_driver | needs the SDK: %REXSDK_DIR%, %REXSDK_DIR%\include
-!rb_fiber | windows header: tests/host/rb_fiber_host_test.cpp:46 windows.h
+!rb_fiber | windows header: tests/host/rb_fiber_host_test.cpp:49 windows.h
 !rb_judge | needs the SDK: %REXSDK_DIR%, %REXSDK_DIR%\include, %REXSDK_DIR%\thirdparty\xxHash
 !rb_judge_point | needs the SDK: %REXSDK_DIR%, %REXSDK_DIR%\include, %REXSDK_DIR%\thirdparty\xxHash
 !rb_judge_walk | windows header: tests/host/rb_judge_walk_host_test.cpp:20 windows.h
