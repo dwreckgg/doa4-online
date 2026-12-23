@@ -1534,6 +1534,53 @@ static void TestOlderSwapGarbageIsUndone() {
   CHECK(cuts >= 8);
 }
 
+// The undo of an older updater's swap is cut off when the old exe is back. That exe is 0.4.46: it does not know the note,
+// removes the .old files and the download, updates to a newer release, and is cut off again. The note tells nothing then.
+static void TestNoteFromBeforeAnotherOlderSwap() {
+  const auto newer = [](const CutFile& f) { return "newer " + f.now; };
+  for (const bool broken_download : {false, true}) {
+    for (int k = 2; k <= 2 * int(kCut.size()) - 2; ++k) {
+      const fs::path d = NewDir("old_note");
+      MakeCut(d);
+      OlderSwapUntil(d, 4);
+      Write(CutStaging(d) / "rexapp.dll", std::string(16, 'x'));  // so that it is undone
+      bool cut = false;
+      doa4::durable::SetTraceForTest([](const char* s, const fs::path& p) {
+        if (std::string(s) == "rename" && p.filename() == "dead_or_alive_4.exe") throw 1;
+      });
+      try {
+        up::CleanUpAtStart(d, true, up::Platform::kWindows);
+      } catch (int) {
+        cut = true;
+      }
+      doa4::durable::SetTraceForTest(nullptr);
+      CHECK(cut && Exists(d / "update_swap.txt") && Holds(d / "dead_or_alive_4.exe", "old exe"));
+      std::error_code ec;
+      up::DeleteOldFiles(d);  // the start of 0.4.46
+      fs::remove_all(d / up::kStagingName, ec);
+      fs::create_directories(CutStaging(d), ec);
+      std::string sums;
+      for (const CutFile& f : kCut) {
+        Write(CutStaging(d) / f.name, newer(f));
+        sums += HashBytes(newer(f)) + "  " + f.name + "\n";
+      }
+      Write(CutStaging(d) / up::kSumsName, sums);
+      OlderSwapUntil(d, k);
+      if (broken_download) {
+        if (!Exists(CutStaging(d) / "rexsame.dll")) continue;
+        Write(CutStaging(d) / "rexsame.dll", std::string(16, 'x'));
+      }
+      const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+      CHECK(r.complete && r.relaunch && !r.later);
+      for (const CutFile& f : kCut) {
+        if (broken_download && f.was.empty()) continue;  // may stay, the old release does not load it
+        CHECK_EQ(OrNothing(d / f.name), broken_download ? f.was : newer(f));
+      }
+      CHECK(!Exists(d / up::kStagingName) && !Exists(d / "update_swap.txt"));
+    }
+  }
+}
+
 #if defined(_WIN32)
 // Another program has the file open; `share` 0: it cannot even be read, FILE_SHARE_READ: it cannot be renamed or replaced.
 class Held {
@@ -1831,6 +1878,7 @@ int main(int argc, char** argv) {
   TestHandInstallAfterCut();
   TestFileLostAfterInstall();
   TestOlderSwapGarbageIsUndone();
+  TestNoteFromBeforeAnotherOlderSwap();
 #if defined(_WIN32)
   TestUnreadableFileChangesNothing();
   TestUndoStopsAtTheFirstFailure();

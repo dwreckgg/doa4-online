@@ -1441,7 +1441,21 @@ StartCleanUp RepairSwap(const fs::path& dir, Platform platform) {
   std::string note;
   if (!PatientText(dir / kSwapNote, until, &note)) held = kSwapNote;
   if (!held.empty()) return later();
-  const bool noted = ParseSwapNote(dir, note, &s);
+  bool noted = ParseSwapNote(dir, note, &s);
+  // The note may be from before: 0.4.46, put back by an undo that was cut off, does not know it, and may have been cut off
+  // in an update of its own since then. The exe is neither of the note's two then, and the download tells what happened.
+  const auto exe = std::find_if(s.files.begin(), s.files.end(), [](const SwapFile& f) { return IsExe(f.name); });
+  if (noted && exe != s.files.end()) {
+    const std::string running = PatientIdentity(dir / exe->name, until);
+    if (!running.empty() && running != exe->now && running != exe->was) {
+      Swap since;
+      if (FindOlderSwap(dir, platform, until, &since, &held)) {
+        s = std::move(since);
+        noted = false;
+      }
+      if (!held.empty()) return later();
+    }
+  }
   if (!noted && !FindOlderSwap(dir, platform, until, &s, &held)) {
     if (!held.empty()) return later();
     EndSwap(dir);  // a note without sense says nothing
