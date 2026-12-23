@@ -556,21 +556,20 @@ const FlagEntry* GetFlagInfo(std::string_view name) {
   if (auto it = st.locals.find(std::string(name)); it != st.locals.end()) {
     return &it->second.entry;
   }
-  if (name == "resolution_scale") {
-    auto& e = st.info_cache["resolution_scale"];
-    e = FlagEntry{"resolution_scale", "1"};
-    return &e;
+  // The caller reads the entry after the lock is gone, so an entry is written once and never again (a map's entries stay
+  // where they are). Filling it anew at every call freed the text another thread was reading.
+  if (auto it = st.info_cache.find(std::string(name)); it != st.info_cache.end()) {
+    return &it->second;
   }
-  if (name == "audio_volume") {
-    auto& e = st.info_cache["audio_volume"];
-    e = FlagEntry{"audio_volume", "100"};
-    return &e;
-  }
+  const auto keep = [&st, name](std::string default_text) -> const FlagEntry* {
+    FlagEntry entry{std::string(name), std::move(default_text)};
+    return &st.info_cache.emplace(std::string(name), std::move(entry)).first->second;
+  };
+  if (name == "resolution_scale") return keep("1");
+  if (name == "audio_volume") return keep("100");
   const std::string_view mapped = ResolveSettingName(name);
   if (auto found = rex::GetSettingsRegistry().Find(mapped); found && *found) {
-    auto& e = st.info_cache[std::string(name)];
-    e = FlagEntry{std::string(name), (*found)->GetDefaultText()};
-    return &e;
+    return keep((*found)->GetDefaultText());
   }
   return nullptr;
 }

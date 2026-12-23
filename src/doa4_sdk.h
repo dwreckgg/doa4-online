@@ -78,6 +78,7 @@ struct FlagEntry {
   std::string default_value;
 };
 
+// The entry stays valid and unchanged for the life of the process: it may be read from any thread.
 const FlagEntry* GetFlagInfo(std::string_view name);
 std::string GetFlagByName(std::string_view name);
 bool SetFlagByName(std::string_view name, std::string_view value);
