@@ -125,12 +125,16 @@ type RoomMember struct {
 
 // Snapshot is a room's member list at one change, host first, then joiners in
 // the order they joined. Members is the snapshot's own slice.
+//
+// Expiry is set when Expire made the change: it checks every room in one call,
+// so its Notify must return without waiting for any client.
 type Snapshot struct {
 	Sid     [8]byte
 	Token   [16]byte
 	Verdict uint8
 	Version uint64
 	Members []RoomMember
+	Expiry  bool
 }
 
 // Listing is one ROOM_LIST entry without host_rtt_ms, which the request side
@@ -993,6 +997,7 @@ func (t *Table) Expire() ExpireResult {
 		}
 		oldHost := r.members[0]
 		snap := t.evictHost(r, now)
+		snap.Expiry = true
 		snaps = append(snaps, snap)
 		res.EvictedHosts = append(res.EvictedHosts, EvictedHost{
 			Number:  oldHost.Number,

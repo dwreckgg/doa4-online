@@ -81,6 +81,10 @@ const (
 	DefaultNewPlayersBurst        = 1000.0
 	DefaultNewPlayersPerH         = 1000.0
 
+	// MembersWait bounds how long a change of a room's members waits for the
+	// MEMBERS it caused to be written, all members together (onSnapshot).
+	MembersWait = 2 * time.Second
+
 	// outQueue bounds the frames waiting for one connection's writer; a
 	// connection whose queue is full is not reading and is closed.
 	outQueue = 256
@@ -1902,11 +1906,31 @@ type waiter struct{ done, dead chan struct{} }
 // thing sent for its sid is dropped (R21, R26). The MEMBERS frames are queued
 // under s.mu, then waited for (written, or their connection gone) with no
 // lock held, so the change's caller (a ROOM_JOIN) answers after them.
+//
+// What depends on the wait, and what does not:
+//   - On one connection the order is the queue's: MEMBERS is queued before the
+//     caller queues its reply, waited for or not.
+//   - Between connections the wait makes the other members know a new player
+//     before he is told that he is in. That is a courtesy (written is not yet
+//     received, and the game repeats its greeting), so a client that does not
+//     read may hold it up for MembersWait at most, all members together.
+//   - The expiry tick answers nobody and serves every room and every match, so
+//     it does not wait at all.
 func (s *Server) onSnapshot(snap rooms.Snapshot) {
-	for _, w := range s.acceptSnapshot(snap) {
+	ws := s.acceptSnapshot(snap)
+	if snap.Expiry || len(ws) == 0 {
+		return
+	}
+	over := make(chan struct{})
+	stop := s.afterSafe(MembersWait, "members wait", func() { close(over) }, nil)
+	defer stop()
+	for _, w := range ws {
 		select {
 		case <-w.done:
 		case <-w.dead:
+		case <-over:
+			s.log.Count("members_wait_capped", 1)
+			return
 		}
 	}
 }
