@@ -904,7 +904,11 @@ func (s *Server) ended(c *conn) {
 			s.hookLost(n)
 		}
 		if sid, ok := s.rooms.RoomOf(n); ok {
-			s.matches.OnMemberLost(sid, c.sess.Player.Xuid)
+			if last := c.silentFrom.Load(); last != 0 {
+				s.matches.OnMemberSilent(sid, c.sess.Player.Xuid, time.Unix(0, last))
+			} else {
+				s.matches.OnMemberLost(sid, c.sess.Player.Xuid)
+			}
 			// A newer session may have registered since s.mu was released: its
 			// backInRoom ran before this loss was recorded.
 			s.mu.Lock()
@@ -963,6 +967,7 @@ type conn struct {
 	once           sync.Once
 	lastRecv       atomic.Int64              // UnixNano on the server's clock of the last client frame
 	pingFor        atomic.Int64              // the lastRecv the server's PING was sent for
+	silentFrom     atomic.Int64              // closed for silence: the lastRecv then; 0: not
 	sentCatalogs   map[sentCatalogKey]uint64 // guarded by srv.mu
 	friendsSynced  bool                      // guarded by srv.mu; true after FRIENDS_SYNC (80)
 	activity       uint8                     // guarded by srv.mu
@@ -1076,6 +1081,7 @@ func (s *Server) idleCheck(c *conn) {
 	silent := s.now().Sub(time.Unix(0, last))
 	if silent >= s.lim.Idle {
 		s.log.Count("tcp_idle_closed", 1)
+		c.silentFrom.Store(last)
 		c.kill()
 		return
 	}

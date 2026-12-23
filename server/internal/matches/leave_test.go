@@ -207,8 +207,25 @@ func TestGoneWithoutAReport(t *testing.T) {
 		})
 	}
 
+	// The server gave up a connection silent since the KO a minute later: his
+	// 20 s to come back run from there.
+	silent := func() *duel {
+		d := newDuel(t)
+		d.clk.advance(40 * time.Second)
+		ko := d.clk.now()
+		d.report(duelB, 1, wire.MatchOutcomeTeamBWin)
+		d.quiet("a minute", time.Minute)
+		d.tbl.OnMemberSilent(d.sid, duelA, ko)
+		d.quiet("19.999 s", 19_999*time.Millisecond)
+		return d
+	}
+	wantWinAndLoss(t, "silent from the KO", one(t, "20 s", silent().tick(time.Millisecond)), duelB, duelA)
+	d := silent()
+	d.tbl.OnMemberReturned(d.sid, duelA)
+	d.quiet("back in time", time.Minute)
+
 	// He reported himself: the reports decide, and one alone settles nothing.
-	d := newDuel(t)
+	d = newDuel(t)
 	d.report(duelA, 1, wire.MatchOutcomeTeamAWin)
 	d.quiet("a second", time.Second)
 	d.tbl.OnMemberLeft(d.sid, duelA)

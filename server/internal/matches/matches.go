@@ -248,8 +248,9 @@ type activeMatch struct {
 // departure is a participant who is not in the room now. Coming back
 // (OnMemberReturned) deletes it.
 type departure struct {
-	at   time.Time // when he went; postDisconnectGrace runs from here
-	left bool      // he left the room himself; false: his connection or his seat was lost
+	at    time.Time // when he went; postDisconnectGrace runs from here
+	heard time.Time // when he was last heard: at, or earlier for a connection that had fallen silent
+	left  bool      // he left the room himself; false: his connection or his seat was lost
 }
 
 // pays reports whether x is gone and is charged for it, by what is known now.
@@ -345,7 +346,7 @@ func (m *activeMatch) agreedWithout(now time.Time) (outcome uint8, ok, wait bool
 		}
 		opponents := m.opponents(x)
 		last := m.lastResult(opponents)
-		if last.IsZero() || d.at.After(last.Add(postDisconnectGrace)) {
+		if last.IsZero() || d.heard.After(last.Add(postDisconnectGrace)) {
 			continue
 		}
 		if !slices.ContainsFunc(opponents, m.silentHere) {
@@ -891,16 +892,22 @@ func (t *Table) findMatchForReportLocked(sid [8]byte, matchSeq uint32, sender ui
 // ROOM_DELETE): a confirmed match with him gives him 20 seconds to come back,
 // and an opponent's forfeit_by_other settles it before that. Unconfirmed
 // matches with him are dropped.
-func (t *Table) OnMemberLeft(sid [8]byte, xuid uint64) { t.memberGone(sid, xuid, true) }
+func (t *Table) OnMemberLeft(sid [8]byte, xuid uint64) { t.memberGone(sid, xuid, true, t.now()) }
 
 // OnMemberLost records that xuid's connection to the server, or his seat in
 // room sid, was lost. He pays only when an opponent reports forfeit_by_other
 // (the released game does 6 to 20 s after the other side fell silent), and not
 // if he is back in the room (OnMemberReturned) within 20 seconds from the first
 // loss: the fight runs between the players and may go on without the server.
-func (t *Table) OnMemberLost(sid [8]byte, xuid uint64) { t.memberGone(sid, xuid, false) }
+func (t *Table) OnMemberLost(sid [8]byte, xuid uint64) { t.memberGone(sid, xuid, false, t.now()) }
 
-func (t *Table) memberGone(sid [8]byte, xuid uint64, left bool) {
+// OnMemberSilent is OnMemberLost for a connection given up because nothing came
+// from it after heard. The 20 seconds to come back run from now all the same.
+func (t *Table) OnMemberSilent(sid [8]byte, xuid uint64, heard time.Time) {
+	t.memberGone(sid, xuid, false, heard)
+}
+
+func (t *Table) memberGone(sid [8]byte, xuid uint64, left bool, heard time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -927,7 +934,7 @@ func (t *Table) memberGone(sid [8]byte, xuid uint64, left bool) {
 			if m.superseded { // the fight was over before he went
 				continue
 			}
-			d.at = now
+			d.at, d.heard = now, heard
 			if at, ok := m.resultAt[xuid]; ok && now.After(at.Add(postDisconnectGrace)) {
 				m.excused[xuid] = true
 			}
