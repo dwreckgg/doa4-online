@@ -86,7 +86,8 @@ inline constexpr std::string_view kChosenPrefix = "DOA2U costumes from: ";
 // Measured (Task 7 Run 1, ledger 2026-11-29 06:09; final review A m-1, OP-SDD39), sampling costumes_work and the new
 // library N every 5 s over a full import: the largest sum seen was 2,409.5 MB, and the bound max(costumes_work) +
 // max(N) = 2,177.4 + 671.0 = 2,848 MB is under 3 GiB with about 370 MB of room (a 5 s sample can miss a shorter peak).
-// That measurement is older than the importer's reuse of converted files, so today's peak may be lower.
+// The importer already kept its converted files for reuse then (since 2026-11-28; the store is in costumes_work, so it is
+// in these numbers). It has changed since (a second conversion route, 2026-11-30): measure again before lowering this.
 // An image source adds what its extract writes (Effects::disc_bytes): the costume entries of the three afs files alone
 // on a disc whose tables read, kDiscExtractBytes (the four files whole: 4,184 MB) when that is not known.
 inline constexpr uint64_t kImportPeakBytes = uint64_t(3) << 30;
