@@ -11,6 +11,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -981,6 +982,45 @@ bool HostAllowed(std::string_view host) {
   return true;
 }
 
+// Held while a copy of the game downloads, swaps or cleans up in `dir`, so that a second copy started from the same folder
+// leaves the files alone. The system lets go of it when the process ends, however it ends.
+namespace {
+
+class FolderLock {
+ public:
+  explicit FolderLock(const fs::path& dir) {
+#if defined(_WIN32)
+    file_ = CreateFileW((dir / "update_new.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    busy_ = file_ == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION;
+#else
+    file_ = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    busy_ = file_ >= 0 && flock(file_, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+#endif
+  }
+  ~FolderLock() {
+#if defined(_WIN32)
+    if (file_ != INVALID_HANDLE_VALUE) CloseHandle(file_);
+#else
+    if (file_ >= 0) close(file_);
+#endif
+  }
+  FolderLock(const FolderLock&) = delete;
+  FolderLock& operator=(const FolderLock&) = delete;
+  // Another copy has it. (A folder that cannot be written is not busy: what follows fails by itself and says why.)
+  bool busy() const { return busy_; }
+
+ private:
+#if defined(_WIN32)
+  HANDLE file_ = INVALID_HANDLE_VALUE;
+#else
+  int file_ = -1;
+#endif
+  bool busy_ = false;
+};
+
+}  // namespace
+
 // ---- the swap of the files, and its repair at the next start ----
 //
 // A kill or a power cut may end it anywhere. So:
@@ -1427,9 +1467,16 @@ StartCleanUp CleanUpAtStart(const fs::path& dir, bool may_install, Platform plat
   StartCleanUp r;
   if (!may_install) return r;
   if (dir.empty() || !dir.is_absolute()) return r;
-  r = RepairSwap(dir, platform);
-  std::error_code ec;
-  if (r.complete) fs::remove_all(dir / kStagingName, ec);  // an interrupted check's downloads (review M-2)
+  if (!IsMissing(dir / kStagingName) || !IsMissing(dir / kSwapNote)) {
+    const FolderLock lock(dir);
+    if (lock.busy()) {
+      r.notes.push_back("Another copy of the game is updating in this folder: its files are left alone.");
+      return r;
+    }
+    r = RepairSwap(dir, platform);
+    std::error_code ec;
+    if (r.complete) fs::remove_all(dir / kStagingName, ec);  // an interrupted check's downloads (review M-2)
+  }
   const bool old_files = HasOldFiles(dir);
   std::lock_guard<std::mutex> lock(g_mu);
   g_old_files = old_files;
@@ -1442,7 +1489,8 @@ void TitleReached(const fs::path& dir) {
     if (!g_old_files || !g_installed.empty()) return;
     g_old_files = false;
   }
-  if (IsMissing(dir / kSwapNote)) DeleteOldFiles(dir);
+  const FolderLock lock(dir);
+  if (!lock.busy() && IsMissing(dir / kSwapNote)) DeleteOldFiles(dir);
 }
 
 bool StartTitleReached() {
@@ -1568,6 +1616,12 @@ Result CheckAndUpdate(const Request& request, const Env& env) {
   const fs::path& dir = env.dir;
   if (dir.empty() || !dir.is_absolute()) {
     r.message = "Update to " + c.tag + " failed: the game's own folder could not be read";
+    return r;
+  }
+  const FolderLock folder(dir);  // to the end: the download and the swap
+  if (folder.busy()) {
+    r.message = "Update to " + c.tag + " failed: another copy of the game is updating in this folder. Wait until it is "
+                "done, then restart this one";
     return r;
   }
   const fs::path staging = dir / kStagingName;

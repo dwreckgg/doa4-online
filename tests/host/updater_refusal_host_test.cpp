@@ -1370,6 +1370,52 @@ static void TestCheckAgainRepairsFirst() {
   up::ResetForTest();
 }
 
+// ---- 20: two copies of the game in one folder (a normal test set-up) ----
+static void TestSecondCopyLeavesTheUpdateAlone() {
+  up::ResetForTest();
+  FakeHttp h;
+  Serve(h);
+  const fs::path d = GameDir("two_copies");
+  Write(WithSuffix(d, 0, ".old"), "of the update before");
+  up::CleanUpAtStart(d, true, up::Platform::kWindows);
+  int seen = 0;
+  up::Env env = MakeEnv(h, d, "netplay-v1.0.5");
+  env.get = [&](const std::string& url, bool api, const up::Sink& sink, std::string* error) {
+    if (url == Url(kTestFiles[2])) {  // two files are down, the third is on its way: the second copy starts now
+      ++seen;
+      const auto before = Snapshot(d);
+      CHECK(Holds(d / up::kStagingName / kTestFiles[1], "abc"));
+      const up::StartCleanUp r = up::CleanUpAtStart(d, true, up::Platform::kWindows);
+      CHECK(r.complete && !r.relaunch && r.notes.size() == 1);
+      up::TitleReached(d);  // and it reaches its title
+      FakeHttp other;
+      Serve(other);
+      const up::Result second = up::CheckAndUpdate(up::Request{}, MakeEnv(other, d, "netplay-v1.0.5"));  // and updates too
+      CHECK(!second.ok && second.message.find("another copy of the game") != std::string::npos);
+      CHECK(other.asked.size() == 1);  // the list of releases only
+      const auto after = Snapshot(d);
+      CHECK(after == before);
+      if (after != before) std::printf("  before: %s\n  after:  %s\n", Describe(before).c_str(), Describe(after).c_str());
+    }
+    return h.Get(url, api, sink, error);
+  };
+  const up::Result r = up::CheckAndUpdate(up::Request{}, env);
+  CHECK(seen == 1);
+  CHECK(r.ok);
+  if (!r.ok) std::printf("  %s\n", r.message.c_str());
+  for (int i = 0; i < 3; ++i) CHECK(Holds(d / kTestFiles[i], "abc") && Holds(WithSuffix(d, i, ".old"), kOld[i]));
+  CHECK(!Exists(d / "update_new.lock"));
+  up::ResetForTest();
+  // the file a power cut leaves behind is nobody's lock
+  Write(d / "update_new.lock", "");
+  std::error_code ec;
+  fs::create_directories(d / up::kStagingName, ec);
+  CHECK(up::CleanUpAtStart(d, true, up::Platform::kWindows).notes.empty() && !Exists(d / up::kStagingName));
+  up::TitleReached(d);
+  CHECK(!Exists(WithSuffix(d, 0, ".old")));
+  up::ResetForTest();
+}
+
 // The app side, read from the source: the repair comes before anything else at start, and the title deletes the .old files.
 static void TestAppRepairsFirst() {
   const std::string app = OrNothing(fs::path(__FILE__).parent_path().parent_path().parent_path() / "src" / "dead_or_alive_4_app.h");
@@ -1428,6 +1474,7 @@ int main(int argc, char** argv) {
   TestOlderSwapCut();
   TestOldFilesWaitForTheTitle();
   TestCheckAgainRepairsFirst();
+  TestSecondCopyLeavesTheUpdateAlone();
   TestAppRepairsFirst();
   fs::remove_all(g_root, ec);
   CHECK(!ec && !Exists(g_root));
