@@ -1185,11 +1185,11 @@ func TestE2EPrivateSlotEnforcement(t *testing.T) {
 		t.Fatalf("D presence push after B join = (%+v, %v)", peD, err)
 	}
 
-	// C (uninvited stranger): ROOM_SEARCH hides room, ROOM_LOOKUP returns Full, ROOM_JOIN returns StatusFull.
+	// C (uninvited stranger): ROOM_SEARCH lists the room, ROOM_LOOKUP returns Full, ROOM_JOIN returns StatusFull.
 	seq = c.send(wire.TypeRoomSearch, wire.RoomSearch{Max: 10}.Marshal())
 	rlC, err := wire.UnmarshalRoomList(c.until(wire.TypeRoomList, nil).Body)
-	if err != nil || rlC.Req != seq || len(rlC.Rooms) != 0 {
-		t.Fatalf("C ROOM_SEARCH = (%+v, %v), want 0 rooms (public slots full)", rlC, err)
+	if err != nil || rlC.Req != seq || len(rlC.Rooms) != 1 || rlC.Rooms[0].Sid != sid || rlC.Rooms[0].Filled != 2 {
+		t.Fatalf("C ROOM_SEARCH = (%+v, %v), want A's room (public slots taken)", rlC, err)
 	}
 	seq = c.send(wire.TypeRoomLookup, wire.RoomLookup{Sid: sid}.Marshal())
 	lrC, err := wire.UnmarshalRoomLookupResult(c.until(wire.TypeRoomLookupResult, nil).Body)

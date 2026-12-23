@@ -1226,6 +1226,43 @@ func TestRoomRefusalCounters(t *testing.T) {
 	refuseJoin(e, sidD, rooms.StatusFull, "full")
 }
 
+// Over the wire: a full room is listed behind a younger room with a free slot, so ROOM_SEARCH's max cuts the full one
+// off; joining it, or asking for its ping permit first, is refused with status 4 (rooms.StatusFull).
+func TestSearchOverTheWireListsAFullRoomLast(t *testing.T) {
+	se := newServeEnv(t, nil) // cap 2
+	a := se.signIn("KASUMI", 0x10, signOpt{})
+	b := se.signIn("HAYATE", 0x20, signOpt{})
+	c := se.signIn("AYANE", 0x30, signOpt{})
+	d := se.signIn("HITOMI", 0x40, signOpt{})
+	sidB := [8]byte{'S', 'I', 'D', 'B'}
+	a.create(sidA)
+	if rj := b.join(sidA); rj.Status != 0 {
+		t.Fatalf("b joins A: status %d", rj.Status)
+	}
+	c.create(sidB)
+
+	for _, max := range []uint8{25, 1} {
+		seq := d.send(wire.TypeRoomSearch, wire.RoomSearch{Max: max}.Marshal())
+		rl, err := wire.UnmarshalRoomList(d.expect(wire.TypeRoomList).Body)
+		var got [][8]byte
+		for _, r := range rl.Rooms {
+			got = append(got, r.Sid)
+		}
+		want := [][8]byte{sidB, sidA}[:min(int(max), 2)]
+		if err != nil || rl.Req != seq || !slices.Equal(got, want) {
+			t.Fatalf("ROOM_LIST for max %d = (%+v, %v), want the free room, then the full one", max, rl, err)
+		}
+	}
+	if rj := d.join(sidA); rj.Status != 4 {
+		t.Fatalf("join of the full room: status %d, want 4", rj.Status)
+	}
+	d.send(wire.TypeRoomProbeReq, wire.RoomProbeReq{Sid: sidA}.Marshal())
+	pg, err := wire.UnmarshalRoomProbeGrant(d.expect(wire.TypeRoomProbeGrant).Body)
+	if err != nil || pg.Status != 4 {
+		t.Fatalf("probe grant of the full room = (%+v, %v), want status 4", pg, err)
+	}
+}
+
 // Design 5.3 (Task 6): the rooms table's default is 4 rooms per address, and
 // newServeEnv leaves Rooms.MaxPerAddr unset, so the default binds here. Five
 // players signed in from one address each send ROOM_CREATE with their own sid:
