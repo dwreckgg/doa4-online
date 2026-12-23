@@ -118,7 +118,14 @@ struct GuestCalls {
   int other = 0;          // every other guest function
 } g_guest;
 
+bool g_resim = false;  // a private match is playing a frame again after a rollback
+
 }  // namespace
+
+// The stand-in of src/net/np_session.cpp's.
+namespace doa4::np {
+bool RollbackResimActive() { return g_resim; }
+}  // namespace doa4::np
 
 extern "C" REX_FUNC(sub_82334FE8) {
   ++g_guest.accessory_draw;
@@ -3799,6 +3806,20 @@ void CaseDrawControlNoWindowPasses() {
   if (g_failures) DumpLog();
 }
 
+// A frame that a private match plays again after a rollback is never shown: the hook leaves before its guard, so neither
+// verdict line comes. The same draw outside of one, before and after, reaches the guard.
+void CaseDrawLeavesReplayedFrames() {
+  Scratch s("draw_replayed");
+  DrawSetupA(s);
+  const surf::Matrix frame = DrawFrame(0, 1);
+  CHECK(Draw(0, kHolder, kHeadObject, frame) == kPassed);
+  g_resim = true;
+  CHECK(Draw(0, kHolder, kHeadObject, frame) == "0 new lines");
+  g_resim = false;
+  CHECK(Draw(0, kHolder, kHeadObject, frame) == kPassed);
+  if (g_failures) DumpLog();
+}
+
 // The fix: on a moved frame the object composed before APPLY passes.
 void CaseDrawMovedFramePasses() {
   Scratch s("draw_moved");
@@ -7299,6 +7320,7 @@ const Case kCases[] = {
     {"neck_holder_part1_only_in_owner", CaseNeckHolderPart1OnlyInOwner},
     {"neck_model_before_holder", CaseNeckModelBeforeHolder},
     {"draw_control_no_window_passes", CaseDrawControlNoWindowPasses},
+    {"draw_leaves_replayed_frames", CaseDrawLeavesReplayedFrames},
     {"draw_moved_frame_passes", CaseDrawMovedFramePasses},
     {"draw_moved_composed_passes", CaseDrawMovedComposedPasses},
     {"draw_neither_frame_is_refused", CaseDrawNeitherFrameIsRefused},
