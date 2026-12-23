@@ -68,7 +68,7 @@ func TestDefaultsAreW4(t *testing.T) {
 		NewPlayersPerAddrBurst: 5, NewPlayersPerAddrPerH: 6, NewPlayersBurst: 1000, NewPlayersPerH: 1000,
 		HeartbeatS: 5, DebugDelayMs: 0, ZackCashBasePct: 100,
 		AdminSocket: "", MilestoneThresholdsSec: nil,
-		MatchMinS: 8, MatchPairWinsPerH: 90,
+		MatchMinS: 5, MatchPairWinsPerH: 150,
 	}
 	if !reflect.DeepEqual(d, want) {
 		t.Fatalf("Defaults() = %+v\nwant       %+v", d, want)
@@ -105,7 +105,7 @@ func TestDefaultsAreW4(t *testing.T) {
 	if got := r.Server().Signups(); got != (limits.SignupLimits{PerAddrBurst: 5, PerAddrPerH: 6, Burst: 1000, PerH: 1000}) {
 		t.Errorf("new-player limits in use %+v", got)
 	}
-	if got := r.Server().Matches().Limits(); got != (limits.MatchLimits{MinDuration: 8 * time.Second, PairPerHour: 90}) {
+	if got := r.Server().Matches().Limits(); got != (limits.MatchLimits{MinDuration: 5 * time.Second, PairPerHour: 150}) {
 		t.Errorf("match limits in use %+v", got)
 	}
 	if got := r.UdpLimitsInUse(); got != (udpside.Limits{HelloRate: 10, HelloBurst: 10, RelayRate: 240, RelayBurst: 480,

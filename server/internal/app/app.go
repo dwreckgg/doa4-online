@@ -150,8 +150,8 @@ func Defaults() Settings {
 		Promos:                 nil,
 		AdminSocket:            "",
 		MilestoneThresholdsSec: nil,
-		MatchMinS:              8,
-		MatchPairWinsPerH:      90,
+		MatchMinS:              5,
+		MatchPairWinsPerH:      150, // Survival: 100 wins in a row against one opponent at 30 s each is 120 an hour
 	}
 }
 
