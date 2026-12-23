@@ -239,9 +239,13 @@ type Store struct {
 	maxPlayers        int
 	boardHidePlayers  map[uint32]bool
 	boardHideNames    map[string]bool
+	shopPrices        economy.Prices
 	cashBonusExcluded map[uint32]bool
 	closed            bool
+	playtimePending   bool   // playtime was added since the last save (AddPlaytime)
+	backupDay         string // the UTC day of the last backup (BackupDaily)
 
+	link        func(from, to string) error // os.Link (tests replace it)
 	syncDir     func(dir string) error // the step after the rename (tests replace it)
 	syncErrs    int
 	lastSyncErr error
@@ -256,9 +260,11 @@ func isProbeName(name string) bool {
 }
 
 // Open reads <dir>/players.json (creating dir when missing). A missing file is
-// an empty store; a file that cannot be parsed or breaks a rule is an error
-// and is left as it is.
-func Open(dir string, now func() time.Time) (*Store, error) {
+// an empty store, or ErrMissing when there are backups of it; a file that
+// cannot be parsed or breaks a rule is an error and is left as it is.
+func Open(dir string, now func() time.Time) (*Store, error) { return open(dir, now, false) }
+
+func open(dir string, now func() time.Time, allowMissing bool) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -267,11 +273,17 @@ func Open(dir string, now func() time.Time) (*Store, error) {
 		now:        now,
 		maxPlayers: DefaultMaxPlayers,
 		syncDir:    syncDir,
+		link:       os.Link,
 		data:       fileData{Keys: map[string]uint32{}, Players: map[string]*record{}},
 		nameOwners: map[string]uint32{},
 	}
 	b, err := os.ReadFile(filepath.Join(dir, fileName))
 	if errors.Is(err, os.ErrNotExist) {
+		if !allowMissing {
+			if err := checkMissing(dir); err != nil {
+				return nil, err
+			}
+		}
 		return s, nil
 	}
 	if err != nil {
@@ -368,12 +380,22 @@ func validate(d *fileData) error {
 }
 
 // Close ends the store; later calls return ErrClosed. Every save was already
-// complete when its call returned, so Close writes nothing.
+// complete when its call returned, so Close writes only pending playtime.
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
 	s.closed = true
-	return nil
+	return s.savePendingLocked()
+}
+
+func (s *Store) savePendingLocked() error {
+	if !s.playtimePending {
+		return nil
+	}
+	return s.save()
 }
 
 // MaxPlayers returns the player limit.
@@ -437,6 +459,21 @@ func (s *Store) SetBoardExclusions(players []uint32, hiddenNames []string) {
 	} else {
 		s.boardHideNames = nil
 	}
+}
+
+// SetShopPrices sets the price list ApplyBuy checks purchases against; nil (as
+// a new store has) takes the game's own price.
+func (s *Store) SetShopPrices(p economy.Prices) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shopPrices = p
+}
+
+// ShopPrices returns the price list in use (tests).
+func (s *Store) ShopPrices() economy.Prices {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.shopPrices
 }
 
 // SetCashBonusExclusions sets the player numbers excluded from online Zack Cash
@@ -568,7 +605,7 @@ func (s *Store) SignIn(pub [32]byte, name string) (Player, error) {
 // that rolls back on an error never disagrees with the file. The caller
 // holds mu.
 func (s *Store) save() error {
-	b, err := json.MarshalIndent(&s.data, "", " ")
+	b, err := json.Marshal(&s.data)
 	if err != nil {
 		return err
 	}
@@ -592,6 +629,7 @@ func (s *Store) save() error {
 	if err := os.Rename(tmp, filepath.Join(s.dir, fileName)); err != nil {
 		return err
 	}
+	s.playtimePending = false
 	// The rename is the commit: players.json now holds the change, so a
 	// failure after it is not rolled back. It is counted for the server's
 	// log (SyncErrors) instead of failing the call.
@@ -1184,6 +1222,11 @@ func (s *Store) MigrateEconomy(number uint32, m wire.EconomyMigrate) (wire.Econo
 
 // ApplyMatchSettlement atomically applies a match or room-bonus settlement across
 // all participants in one players.json save, returning per-player MATCH_SETTLED pushes.
+// Each change is applied to what the player has now, not to the snapshot the
+// match began with: another match, or an administrator, may have changed it
+// since. GpDelta is added (never below 0); the streak counts settlements in the
+// order they arrive (a win adds one, a loss or forfeit sets 0). A change that
+// moves neither writes nothing.
 func (s *Store) ApplyMatchSettlement(settlement matches.Settlement, zackCashPct uint16) ([]SettledPush, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1220,11 +1263,11 @@ func (s *Store) ApplyMatchSettlement(settlement matches.Settlement, zackCashPct 
 			saved[r] = snap{stats: r.Stats, econ: cloneEcon(r.Economy)}
 		}
 
-		newGP := ch.NewGP
-		if newGP < 0 {
-			newGP = 0
-		}
 		curGP := readIntProp(r.Stats, vid, propGP, DefaultGP)
+		newGP := max(curGP+ch.GpDelta, 0)
+		if ch.GpDelta == 0 {
+			newGP = curGP
+		}
 		if newGP != curGP {
 			ns, err := stats.Apply(r.Stats, []wire.View{{ViewId: vid, Props: []wire.Prop{gpProp(newGP)}}})
 			if err != nil {
@@ -1237,16 +1280,18 @@ func (s *Store) ApplyMatchSettlement(settlement matches.Settlement, zackCashPct 
 
 		var newCash, cashDelta uint64
 		if r.Economy != nil {
+			streak := &r.Economy.WinStreak0f
 			if settlement.Track == 0 {
-				if r.Economy.WinStreak0e != ch.NewStreak {
-					r.Economy.WinStreak0e = ch.NewStreak
-					dirty = true
-				}
-			} else {
-				if r.Economy.WinStreak0f != ch.NewStreak {
-					r.Economy.WinStreak0f = ch.NewStreak
-					dirty = true
-				}
+				streak = &r.Economy.WinStreak0e
+			}
+			switch {
+			case ch.KeepStreak:
+			case ch.Won:
+				*streak++
+				dirty = true
+			case *streak != 0:
+				*streak = 0
+				dirty = true
 			}
 			oldCash := r.Economy.ZackCash
 			if ch.GpDelta > 0 {
@@ -1279,7 +1324,7 @@ func (s *Store) ApplyMatchSettlement(settlement matches.Settlement, zackCashPct 
 				Track:     settlement.Track,
 				Status:    settlement.Status,
 				NewGp:     newGP,
-				GpDelta:   ch.GpDelta,
+				GpDelta:   newGP - curGP,
 				NewCash:   newCash,
 				CashDelta: cashDelta,
 			},
@@ -1339,6 +1384,7 @@ func (s *Store) applyOwnedChange(number uint32, newOwnedZ []byte, validate func(
 }
 
 // ApplyBuy validates and persists a Zack Shop purchase (or free starter lobby pick).
+// A purchase at another price than SetShopPrices' list has is refused.
 func (s *Store) ApplyBuy(number uint32, m wire.EconomyBuy) (wire.EconomyState, uint8, error) {
 	return s.applyOwnedChange(number, m.OwnedZ, func(econ *EconomyRecord, oldOwned, newOwned []byte) error {
 		if m.IsFreeStarter > 1 {
@@ -1347,6 +1393,11 @@ func (s *Store) ApplyBuy(number uint32, m wire.EconomyBuy) (wire.EconomyState, u
 		newBal, err := economy.ValidateBuy(oldOwned, newOwned, econ.ZackCash, m.Cost, m.IsFreeStarter == 1)
 		if err != nil {
 			return err
+		}
+		if m.IsFreeStarter == 0 {
+			if err := s.shopPrices.Check(oldOwned, newOwned, m.Cost); err != nil {
+				return err
+			}
 		}
 		econ.ZackCash = newBal
 		return nil
@@ -1396,7 +1447,21 @@ func (s *Store) UpdateEquip(number uint32, equipZ []byte) (uint8, error) {
 	return stats.StatusDone, nil
 }
 
+// SavePending writes the file when playtime was added since the last save.
+func (s *Store) SavePending() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	return s.savePendingLocked()
+}
+
 // AddPlaytime adds server-tracked online seconds to a player's economy record.
+// It is kept in memory and written with the next save of anything, by
+// SavePending (the program calls it every minute) or by Close, so a crash loses
+// what was added since then; everything else is still saved before it is
+// answered.
 func (s *Store) AddPlaytime(number uint32, deltaSec uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1416,12 +1481,8 @@ func (s *Store) AddPlaytime(number uint32, deltaSec uint64) error {
 	} else {
 		r.Economy.PlaytimeSec = old + deltaSec
 	}
-	if r.Economy.PlaytimeSec == old {
-		return nil
-	}
-	if err := s.save(); err != nil {
-		r.Economy.PlaytimeSec = old
-		return err
+	if r.Economy.PlaytimeSec != old {
+		s.playtimePending = true
 	}
 	return nil
 }

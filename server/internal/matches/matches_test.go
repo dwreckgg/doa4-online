@@ -429,7 +429,7 @@ func TestHostRoomDeleteSurvivesForJoinerForfeit(t *testing.T) {
 		t.Fatalf("joiner = %+v, want 0 delta and preserved streak 2", chJoiner)
 	}
 
-	// Also verify 15s post-disconnect grace window settles in Tick if joiner never reports.
+	// Also verify 20s post-disconnect grace window settles in Tick if joiner never reports.
 	sid2 := [8]byte{6}
 	if _, err := tbl.Start(sid2, 1, host, 1, ModeSingle, 2, []uint64{host}, []uint64{joiner}, members, snaps.snap); err != nil {
 		t.Fatal(err)
@@ -443,16 +443,16 @@ func TestHostRoomDeleteSurvivesForJoinerForfeit(t *testing.T) {
 	if got := tbl.Tick(clk.now()); len(got) != 0 {
 		t.Fatalf("Tick(+14s) settled too early: %+v", got)
 	}
-	clk.advance(1 * time.Second)
+	clk.advance(6 * time.Second)
 	got := tbl.Tick(clk.now())
 	if len(got) != 1 || got[0].Status != wire.MatchStatusForfeit {
-		t.Fatalf("Tick(+15s) = %+v, want 1 forfeit settlement", got)
+		t.Fatalf("Tick(+20s) = %+v, want 1 forfeit settlement", got)
 	}
 	if ch := findChange(t, &got[0], host); ch.NewGP != 9_600 || ch.NewStreak != 0 {
-		t.Fatalf("15s grace host = %+v", ch)
+		t.Fatalf("20s grace host = %+v", ch)
 	}
 	if ch := findChange(t, &got[0], joiner); ch.GpDelta != 0 || ch.NewStreak != 2 {
-		t.Fatalf("15s grace joiner = %+v", ch)
+		t.Fatalf("20s grace joiner = %+v", ch)
 	}
 }
 

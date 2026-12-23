@@ -81,6 +81,12 @@ const (
 	DefaultNewPlayersBurst        = 1000.0
 	DefaultNewPlayersPerH         = 1000.0
 
+	unratedLogEvery = time.Minute // logUnrated
+
+	// MembersWait bounds how long a change of a room's members waits for the
+	// MEMBERS it caused to be written, all members together (onSnapshot).
+	MembersWait = 2 * time.Second
+
 	// outQueue bounds the frames waiting for one connection's writer; a
 	// connection whose queue is full is not reading and is closed.
 	outQueue = 256
@@ -170,6 +176,7 @@ type ServeConfig struct {
 	Rooms                  rooms.Config // Notify must be nil: the server sets it
 	Promos                 *promos.Engine
 	Matches                *matches.Table // nil = auto-created
+	MatchLimits            limits.MatchLimits // on rated wins; a zero field is off
 	MilestoneThresholdsSec []uint64
 	Tcp                    TcpLimits
 	// Signups is the new-player throttle; a zero field takes its default
@@ -222,6 +229,9 @@ type Server struct {
 	rooms               *rooms.Table
 	promos              *promos.Engine
 	matches             *matches.Table
+	unratedLogged       time.Time // s.mu: the last line of logUnrated
+	roomCounts          []roomCount // s.mu: accepted, not yet told to matches (recordRoomCounts)
+	countMu             sync.Mutex  // taken before s.mu, never with it held
 	milestoneThresholds []uint64
 	signups             *limits.Signups     // the new-player throttle (in memory: a restart refills it)
 	sl                  limits.SignupLimits // the throttle's limits, defaults applied (set once in NewServer)
@@ -251,6 +261,7 @@ type Server struct {
 	hookEnded          func(number uint32) // called when a signed-in session's end is handled
 	hookBeforeRegister func(number uint32) // called before a new session's register
 	hookBeforeEnded    func(number uint32) // called before a session's end is handled
+	hookLost           func(number uint32) // called in ended before the match table is told of the loss
 	hookTimer            func(where string)                // called at the start of each timer callback
 	hookRelease          func()                            // called at the start of release (a connection's end)
 	hookAfterProbeTarget func(sid [8]byte, joiner uint32)  // called in ROOM_JOIN_PING after ProbeTarget
@@ -307,6 +318,7 @@ func NewServer(cfg ServeConfig) (*Server, error) {
 	if mt == nil {
 		mt = matches.New(cfg.Handshake.Now)
 	}
+	mt.SetLimits(cfg.MatchLimits)
 	s := &Server{
 		cfg:                 cfg,
 		lim:                 lim,
@@ -375,7 +387,7 @@ func (s *Server) dropPlayer(n uint32) {
 	s.log.Count("player_drops", 1)
 	sid, _, prevMembers, inRoom := s.rooms.MemberRoom(n)
 	if inRoom {
-		s.matches.OnMemberLeft(sid, store.XuidBase+uint64(n))
+		s.matches.OnMemberLost(sid, store.XuidBase+uint64(n))
 	}
 	droppedSid, removed := s.rooms.DropPlayer(n)
 	if removed != 0 {
@@ -837,10 +849,19 @@ func (s *Server) register(c *conn) bool {
 	if replaced {
 		s.dropPlayer(n)
 	}
+	s.backInRoom(n)
 	if !priv.AppearOffline || c.sess.Renamed {
 		s.pushPresenceToFriends(n)
 	}
 	return true
+}
+
+// backInRoom tells the match table that a connected player n still has, or has
+// again, his seat, so a match he dropped out of does not charge him for it.
+func (s *Server) backInRoom(n uint32) {
+	if sid, ok := s.rooms.RoomOf(n); ok {
+		s.matches.OnMemberReturned(sid, store.XuidBase+uint64(n))
+	}
 }
 
 // ended handles a signed-in session's end. When it was still its number's
@@ -879,8 +900,19 @@ func (s *Server) ended(c *conn) {
 	closed := s.closed
 	s.mu.Unlock()
 	if cur {
+		if s.hookLost != nil {
+			s.hookLost(n)
+		}
 		if sid, ok := s.rooms.RoomOf(n); ok {
-			s.matches.OnMemberLeft(sid, c.sess.Player.Xuid)
+			s.matches.OnMemberLost(sid, c.sess.Player.Xuid)
+			// A newer session may have registered since s.mu was released: its
+			// backInRoom ran before this loss was recorded.
+			s.mu.Lock()
+			back := p.cur != nil
+			s.mu.Unlock()
+			if back {
+				s.backInRoom(n)
+			}
 		}
 		if !closed && !wasAppearOffline {
 			s.pushPresenceToFriends(n)
@@ -1230,6 +1262,7 @@ func (s *Server) dispatch(c *conn, f wire.Frame) bool {
 			tok = [16]byte{}
 			s.log.Count("room_create_refused_"+why, 1) // R205 (2), review S4: a count, no address
 		} else {
+			s.backInRoom(n) // the host's own recovery makes its lost room again under the same sid
 			s.pushPresenceIfVisible(n)
 		}
 		return s.replyHeld(c, wire.TypeRoomCreated, wire.RoomCreated{Req: f.Seq, Status: st, Token: tok})
@@ -1275,7 +1308,10 @@ func (s *Server) dispatch(c *conn, f wire.Frame) bool {
 		if !s.okBody(err) {
 			return false
 		}
-		if s.rooms.InAnyRoom(n) {
+		// A player inside another room may ask: the Friends menu measures first
+		// and leaves its lobby only when the ping is good. The join itself still
+		// needs him to have left (rooms.StatusInRoom).
+		if sid, _, _, in := s.rooms.MemberRoom(n); in && sid == m.Sid {
 			return s.reply(c, wire.TypeRoomProbeGrant, wire.RoomProbeGrant{Req: f.Seq, Status: rooms.StatusInRoom})
 		}
 		lr := s.rooms.Lookup(n, c.sess.BuildId, m.Sid, false)
@@ -1286,23 +1322,13 @@ func (s *Server) dispatch(c *conn, f wire.Frame) bool {
 		if st != rooms.StatusDone {
 			return s.reply(c, wire.TypeRoomProbeGrant, wire.RoomProbeGrant{Req: f.Seq, Status: st})
 		}
-		var hostIp [4]byte
-		var hostPort uint16
-		if hostNum != 0 {
-			if p := s.ep.Load(); p != nil {
-				if ap, ok := (*p)(hostNum); ok && ap.Addr().Unmap().Is4() {
-					hostIp, hostPort = ap.Addr().Unmap().As4(), ap.Port()
-				}
-			}
-		}
 		if bypass {
+			// No probe is needed, so the host's address stays private: the game
+			// joins at max_ping_ms 0 and reads no other field.
 			return s.reply(c, wire.TypeRoomProbeGrant, wire.RoomProbeGrant{
 				Req:        f.Seq,
 				Status:     rooms.StatusDone,
-				MaxPingMs:  0,
 				HostNumber: hostNum,
-				HostIp:     hostIp,
-				HostPort:   hostPort,
 			})
 		}
 		ps := s.preProbeStore()
@@ -1312,6 +1338,13 @@ func (s *Server) dispatch(c *conn, f wire.Frame) bool {
 		tok, ok := ps.IssuePreProbePermit(m.Sid, n, hostNum, maxPingMs)
 		if !ok {
 			return s.reply(c, wire.TypeRoomProbeGrant, wire.RoomProbeGrant{Req: f.Seq, Status: rooms.StatusRefused})
+		}
+		var hostIp [4]byte
+		var hostPort uint16
+		if p := s.ep.Load(); p != nil {
+			if ap, ok := (*p)(hostNum); ok && ap.Addr().Unmap().Is4() {
+				hostIp, hostPort = ap.Addr().Unmap().As4(), ap.Port()
+			}
 		}
 		return s.reply(c, wire.TypeRoomProbeGrant, wire.RoomProbeGrant{
 			Req:        f.Seq,
@@ -1822,6 +1855,7 @@ func (s *Server) finishJoin(c *conn, req uint32, sid [8]byte, tok [16]byte, st u
 		tok = [16]byte{}
 		s.log.Count("room_join_refused_"+joinRefusal(st), 1) // review S4: by the status sent
 	} else {
+		s.backInRoom(n)
 		_, _, members, _ = s.rooms.MemberRoom(n)
 		s.pushPresenceForRoomMembersExcept(members, n)
 	}
@@ -1854,17 +1888,20 @@ func roomEntrySize(l rooms.Listing) int {
 }
 
 // roomList builds ROOM_LIST: host_rtt_ms is the host's latest RTT_REPORT (0
-// when none; ledger R21), and the list is cut at the last room that fits one
-// frame (25 rooms with the largest record and qos would not).
+// when none; ledger R21). A room that does not fit what is left of the one
+// frame is skipped (25 rooms with the largest record and qos do not fit), and
+// the list goes on with the next.
 func (s *Server) roomList(req uint32, ls []rooms.Listing) wire.RoomList {
 	out := wire.RoomList{Req: req}
 	size := 4 + 1
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, l := range ls {
-		if size += roomEntrySize(l); size > wire.MaxFrameBody {
-			break
+		n := roomEntrySize(l)
+		if size+n > wire.MaxFrameBody {
+			continue
 		}
+		size += n
 		out.Rooms = append(out.Rooms, wire.RoomEntry{Sid: l.Sid, HostNumber: l.HostNumber, Filled: l.Filled, Total: l.Total,
 			HostRttMs: s.rtt[l.HostNumber], Verdict: l.Verdict, Record: l.Record, Qos: l.Qos})
 	}
@@ -1879,11 +1916,32 @@ type waiter struct{ done, dead chan struct{} }
 // thing sent for its sid is dropped (R21, R26). The MEMBERS frames are queued
 // under s.mu, then waited for (written, or their connection gone) with no
 // lock held, so the change's caller (a ROOM_JOIN) answers after them.
+//
+// What depends on the wait, and what does not:
+//   - On one connection the order is the queue's: MEMBERS is queued before the
+//     caller queues its reply, waited for or not.
+//   - Between connections the wait makes the other members know a new player
+//     before he is told that he is in. That is a courtesy (written is not yet
+//     received, and the game repeats its greeting), so a client that does not
+//     read may hold it up for MembersWait at most, all members together.
+//   - The expiry tick answers nobody and serves every room and every match, so
+//     it does not wait at all.
 func (s *Server) onSnapshot(snap rooms.Snapshot) {
-	for _, w := range s.acceptSnapshot(snap) {
+	ws := s.acceptSnapshot(snap)
+	s.recordRoomCounts()
+	if snap.Expiry || len(ws) == 0 {
+		return
+	}
+	over := make(chan struct{})
+	stop := s.afterSafe(MembersWait, "members wait", func() { close(over) }, nil)
+	defer stop()
+	for _, w := range ws {
 		select {
 		case <-w.done:
 		case <-w.dead:
+		case <-over:
+			s.log.Count("members_wait_capped", 1)
+			return
 		}
 	}
 }
@@ -1903,8 +1961,30 @@ func (s *Server) acceptSnapshot(snap rooms.Snapshot) []waiter {
 		s.sent[snap.Sid] = ss
 	}
 	ss.ver, ss.removed, ss.snap = snap.Version, false, &snap
-	s.matches.RecordRoomPeak(snap.Sid, len(snap.Members))
+	s.roomCounts = append(s.roomCounts, roomCount{snap.Sid, len(snap.Members)})
 	return s.queueMembersLocked(&snap)
+}
+
+type roomCount struct {
+	sid [8]byte
+	n   int
+}
+
+// recordRoomCounts tells the match table the member counts acceptSnapshot
+// queued, with s.mu free: a match start keeps that table while the store saves,
+// and the relay's goroutine needs s.mu (EndpointChanged). countMu keeps the
+// order the snapshots were accepted in, and the caller's own is recorded when
+// this returns, by him or by whoever took it along.
+func (s *Server) recordRoomCounts() {
+	s.countMu.Lock()
+	defer s.countMu.Unlock()
+	s.mu.Lock()
+	cs := s.roomCounts
+	s.roomCounts = nil
+	s.mu.Unlock()
+	for _, c := range cs {
+		s.matches.RecordRoomPeak(c.sid, c.n)
+	}
 }
 
 // EndpointChanged is udpside's Deps.EndpointChanged: MEMBERS is sent again to
@@ -2120,7 +2200,7 @@ func (s *Server) onEvictedHosts(evicted []rooms.EvictedHost) {
 		return
 	}
 	for _, eh := range evicted {
-		s.matches.OnMemberLeft(eh.Sid, eh.Xuid)
+		s.matches.OnMemberLost(eh.Sid, eh.Xuid)
 		func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -2223,6 +2303,27 @@ func (s *Server) flushPlaytime(c *conn) error {
 	return s.st.AddPlaytime(c.sess.Player.Number, uint64(delta))
 }
 
+// logUnrated counts a win a limit left unrated (match_too_fast,
+// match_pair_limit) and names its players, one line a minute at most.
+func (s *Server) logUnrated(set matches.Settlement) {
+	s.log.Count("match_"+set.Unrated, 1)
+	now := s.now()
+	s.mu.Lock()
+	quiet := !s.unratedLogged.IsZero() && now.Sub(s.unratedLogged) < unratedLogEvery
+	if !quiet {
+		s.unratedLogged = now
+	}
+	s.mu.Unlock()
+	if quiet {
+		return
+	}
+	nums := make([]uint32, 0, len(set.Changes))
+	for _, ch := range set.Changes {
+		nums = append(nums, uint32(ch.Xuid-store.XuidBase))
+	}
+	s.log.Error("match unrated", fmt.Errorf("%s: players %v", set.Unrated, nums))
+}
+
 func (s *Server) applyAndPushSettlement(set matches.Settlement) {
 	switch set.Status {
 	case wire.MatchStatusSettled:
@@ -2233,6 +2334,9 @@ func (s *Server) applyAndPushSettlement(set matches.Settlement) {
 		s.log.Count("match_timeouts", 1)
 	case wire.MatchStatusForfeit:
 		s.log.Count("match_forfeits", 1)
+	}
+	if set.Unrated != "" {
+		s.logUnrated(set)
 	}
 	pct := wire.MinZackCashPct
 	if s.promos != nil {

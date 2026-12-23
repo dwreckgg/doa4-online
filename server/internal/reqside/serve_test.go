@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1081,6 +1082,33 @@ func TestRoomListCutToOneFrame(t *testing.T) {
 	}
 	if rl := se.srv.roomList(1, small); len(rl.Rooms) != 25 {
 		t.Fatalf("small rooms: %d kept, want all 25", len(rl.Rooms))
+	}
+}
+
+// B7: rooms too big for what is left of the frame are skipped, not the end of
+// the list: a few oversized rooms, oldest first, hid every newer one.
+func TestRoomListSkipsWhatDoesNotFit(t *testing.T) {
+	se := newServeEnv(t, nil)
+	var ls []rooms.Listing
+	for i := 0; i < 25; i++ {
+		l := rooms.Listing{Sid: [8]byte{byte(i)}, HostNumber: uint32(i + 1), Record: []byte("r")}
+		if i < 10 {
+			l.Record, l.Qos = make([]byte, 8192), make([]byte, 4096)
+		}
+		ls = append(ls, l)
+	}
+	rl := se.srv.roomList(1, ls)
+	b, err := marshal(rl)
+	if err != nil || len(b) > wire.MaxFrameBody {
+		t.Fatalf("body %d bytes, %v; at most %d", len(b), err, wire.MaxFrameBody)
+	}
+	var got []int
+	for _, r := range rl.Rooms {
+		got = append(got, int(r.Sid[0]))
+	}
+	want := []int{0, 1, 2, 3, 4, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24}
+	if !slices.Equal(got, want) {
+		t.Fatalf("rooms %v listed, want %v", got, want)
 	}
 }
 
@@ -3007,7 +3035,7 @@ func TestMatchAttestationAndForfeitEndToEnd(t *testing.T) {
 		t.Fatalf("B ROOM_LEAVE sidB failed")
 	}
 
-	// 3. Host TCP disconnect immediately marks OnMemberLeft + 15s expireTick settles forfeit + Tournament ROOM_BONUS_CLAIM.
+	// 3. Tournament ROOM_BONUS_CLAIM + a host TCP disconnect nobody claims, which costs nothing.
 	sidC := [8]byte{'S', 'I', 'D', 'C', 1, 2, 3, 4}
 	a.create(sidC)
 	if rj := b.join(sidC); rj.Status != 0 {
@@ -3048,7 +3076,7 @@ func TestMatchAttestationAndForfeitEndToEnd(t *testing.T) {
 		t.Fatalf("B ROOM_BONUS_CLAIM MATCH_SETTLED = (%+v, %v)", bonusB, err)
 	}
 
-	// Now start another match in sidC, then Host A closes TCP -> 15s tick settles A forfeit without JoinerGrace!
+	// Now start another match in sidC, then Host A closes TCP and B reports nothing -> nobody pays.
 	ms5 := wire.MatchStart{Sid: sidC, MatchSeq: 12, Track: 1, Mode: matches.ModeSingle, Rounds: 2, TeamA: []uint64{a.w.Xuid}, TeamB: []uint64{b.w.Xuid}}
 	seq = a.send(wire.TypeMatchStart, ms5.Marshal())
 	if st := ack(t, a.next(), seq); st != StatusOk {
@@ -3058,18 +3086,18 @@ func TestMatchAttestationAndForfeitEndToEnd(t *testing.T) {
 	if st := ack(t, b.next(), seq); st != StatusOk {
 		t.Fatal("start 5B")
 	}
+	inspA, err = se.st.InspectPlayer(a.w.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a.conn.Close()
 	<-se.ended
 	for i := 0; i < 15; i++ {
 		se.advance(time.Second)
 	}
-	tickForfB, err := wire.UnmarshalMatchSettled(b.expect(wire.TypeMatchSettled).Body)
-	if err != nil || tickForfB.MatchSeq != 12 || tickForfB.Status != wire.MatchStatusForfeit || tickForfB.GpDelta != 0 {
-		t.Fatalf("B 15s grace tick MATCH_SETTLED = (%+v, %v)", tickForfB, err)
-	}
 	inspA2, err := se.st.InspectPlayer(a.w.Number)
-	if err != nil || inspA2.Gp0f >= inspA.Gp0f {
-		t.Fatalf("expected A GP drop after TCP disconnect 15s grace, before=%d after=%+v", inspA.Gp0f, inspA2)
+	if err != nil || inspA2.Gp0f != inspA.Gp0f {
+		t.Fatalf("A paid for a TCP disconnect nobody claimed: before=%d after=(%+v, %v)", inspA.Gp0f, inspA2, err)
 	}
 
 	// Client-sent server-only frame types (TypeMatchSettled, TypeEconomyState) are rejected.
@@ -4239,6 +4267,7 @@ func TestRoomJoinPingBypassTOCTOURace(t *testing.T) {
 	se.srv.hookAfterProbeTarget = func(gotSid [8]byte, joiner uint32) {
 		if gotSid == sid && joiner == c.w.Number && !fired {
 			fired = true
+			se.settle(0) // a write whose stall timer is still armed would close its connection
 			se.clk.Advance(rooms.InviteTTL)
 		}
 	}

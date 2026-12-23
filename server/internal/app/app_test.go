@@ -68,6 +68,7 @@ func TestDefaultsAreW4(t *testing.T) {
 		NewPlayersPerAddrBurst: 5, NewPlayersPerAddrPerH: 6, NewPlayersBurst: 1000, NewPlayersPerH: 1000,
 		HeartbeatS: 5, DebugDelayMs: 0, ZackCashBasePct: 100,
 		AdminSocket: "", MilestoneThresholdsSec: nil,
+		MatchMinS: 5, MatchPairWinsPerH: 150,
 	}
 	if !reflect.DeepEqual(d, want) {
 		t.Fatalf("Defaults() = %+v\nwant       %+v", d, want)
@@ -103,6 +104,9 @@ func TestDefaultsAreW4(t *testing.T) {
 	}
 	if got := r.Server().Signups(); got != (limits.SignupLimits{PerAddrBurst: 5, PerAddrPerH: 6, Burst: 1000, PerH: 1000}) {
 		t.Errorf("new-player limits in use %+v", got)
+	}
+	if got := r.Server().Matches().Limits(); got != (limits.MatchLimits{MinDuration: 5 * time.Second, PairPerHour: 150}) {
+		t.Errorf("match limits in use %+v", got)
 	}
 	if got := r.UdpLimitsInUse(); got != (udpside.Limits{HelloRate: 10, HelloBurst: 10, RelayRate: 240, RelayBurst: 480,
 		ForgetAfter: 45 * time.Second, MaxHelloSources: 65536, RelayBytesPerPlayerDay: 4000000000}) {
@@ -145,6 +149,7 @@ func TestSettingsReachComponents(t *testing.T) {
 		CashBonusExcludedPlayers: []uint32{42},
 		AdminSocket:              filepath.Join(sockDir, "a.sock"),
 		MilestoneThresholdsSec:   []uint64{3600, 7200},
+		MatchMinS:                9, MatchPairWinsPerH: 91,
 	}
 	if got := UdpLimits(st); got != (udpside.Limits{HelloRate: 11, HelloBurst: 12, RelayRate: 241, RelayBurst: 481,
 		ForgetAfter: 46 * time.Second, MaxHelloSources: 65537, RelayBytesPerPlayerDay: 4000000001}) {
@@ -167,6 +172,9 @@ func TestSettingsReachComponents(t *testing.T) {
 	}
 	if got := r.Server().Signups(); got != (limits.SignupLimits{PerAddrBurst: 13, PerAddrPerH: 14, Burst: 1003, PerH: 1004}) {
 		t.Errorf("new-player limits in use %+v", got)
+	}
+	if got := r.Server().Matches().Limits(); got != (limits.MatchLimits{MinDuration: 9 * time.Second, PairPerHour: 91}) {
+		t.Errorf("match limits in use %+v", got)
 	}
 	if got := r.UdpLimitsInUse(); got != (udpside.Limits{HelloRate: 11, HelloBurst: 12, RelayRate: 241, RelayBurst: 481,
 		ForgetAfter: 46 * time.Second, MaxHelloSources: 65537, RelayBytesPerPlayerDay: 4000000001}) {
@@ -351,6 +359,12 @@ func TestCheckNewKeys(t *testing.T) {
 	for _, k := range newPlayers {
 		rows = append(rows, row{k, 0.5, k + " is 0.5"}, row{k, math.Inf(1), k + " is +Inf"}, row{k, 1, ""})
 	}
+	rows = append(rows, row{"backup_keep", 0, ""}, row{"backup_keep", 1, ""}, row{"backup_keep", -1, "backup_keep is -1"})
+	rows = append(rows, row{"match_min_s", 0, ""}, row{"match_min_s", 60, ""},
+		row{"match_min_s", -1, "match_min_s is -1"}, row{"match_min_s", 61, "match_min_s is 61"},
+		row{"match_pair_wins_per_h", 0, ""}, row{"match_pair_wins_per_h", 60, ""},
+		row{"match_pair_wins_per_h", -1, "match_pair_wins_per_h is -1"},
+		row{"match_pair_wins_per_h", 59, "match_pair_wins_per_h is 59"})
 	rows = append(rows, row{"max_players", store.Numbers, ""},
 		row{"max_players", store.Numbers + 1, "max_players is 16646145, must be at most 16646144"})
 	for _, c := range rows {

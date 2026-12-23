@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"d4ro/internal/admin"
+	"d4ro/internal/economy"
 	"d4ro/internal/limits"
 	"d4ro/internal/logx"
 	"d4ro/internal/promos"
@@ -100,6 +101,11 @@ type Settings struct {
 	CashBonusExcludedPlayers []uint32           `json:"cash_bonus_excluded_players"`
 	AdminSocket              string             `json:"admin_socket"`
 	MilestoneThresholdsSec   []uint64           `json:"milestone_thresholds_sec"`
+	MatchMinS                int                `json:"match_min_s"`
+	MatchPairWinsPerH        int                `json:"match_pair_wins_per_h"`
+	ShopPriceFile            string             `json:"shop_price_file"`
+	BackupKeep               int                `json:"backup_keep"`
+	AllowMissingPlayers      bool               `json:"allow_missing_players"`
 }
 
 // Defaults returns the settings every absent key takes (WIRE.md W2, W4).
@@ -144,6 +150,8 @@ func Defaults() Settings {
 		Promos:                 nil,
 		AdminSocket:            "",
 		MilestoneThresholdsSec: nil,
+		MatchMinS:              5,
+		MatchPairWinsPerH:      150, // Survival: 100 wins in a row against one opponent at 30 s each is 120 an hour
 	}
 }
 
@@ -170,6 +178,9 @@ func LoadSettings(path string) (Settings, error) {
 	}
 	if !filepath.IsAbs(st.KeyFile) {
 		st.KeyFile = filepath.Join(base, st.KeyFile)
+	}
+	if st.ShopPriceFile != "" && !filepath.IsAbs(st.ShopPriceFile) {
+		st.ShopPriceFile = filepath.Join(base, st.ShopPriceFile)
 	}
 	if err := st.Check(); err != nil {
 		return Settings{}, fmt.Errorf("settings %s: %v", path, err)
@@ -265,6 +276,17 @@ func (st Settings) Check() error {
 	if st.RoomExpiryS < MinRoomExpiryS {
 		return fmt.Errorf("room_expiry_s is %d, must be at least %d (2 x the game's fixed 5 s heartbeat)", st.RoomExpiryS, MinRoomExpiryS)
 	}
+	// The limits on rated wins: 0 is off. Over a minute, or under one win a
+	// minute, real matches would stay unrated.
+	if st.MatchMinS < 0 || st.MatchMinS > 60 {
+		return fmt.Errorf("match_min_s is %d, must be 0 (off) to 60", st.MatchMinS)
+	}
+	if st.MatchPairWinsPerH != 0 && st.MatchPairWinsPerH < 60 {
+		return fmt.Errorf("match_pair_wins_per_h is %d, must be 0 (off) or at least 60", st.MatchPairWinsPerH)
+	}
+	if st.BackupKeep < 0 {
+		return fmt.Errorf("backup_keep is %d, must be 0 (keep all) or more", st.BackupKeep)
+	}
 	if st.DebugDelayMs < 0 {
 		return fmt.Errorf("debug_delay_ms is %d, must be 0 or more", st.DebugDelayMs)
 	}
@@ -295,6 +317,27 @@ func (st Settings) Check() error {
 		}
 	}
 	return nil
+}
+
+// readShopPrices reads the price file and says in a few words what is in use.
+// No file is no list; a file that does not parse is an error.
+func readShopPrices(path string) (economy.Prices, string, error) {
+	const own = ", the game's own prices are taken"
+	if path == "" {
+		return nil, "no shop_price_file set" + own, nil
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, filepath.Base(path) + " does not exist" + own, nil
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("shop_price_file: %v", err)
+	}
+	p, err := economy.ParsePrices(b)
+	if err != nil {
+		return nil, "", fmt.Errorf("shop_price_file %s: %v", path, err)
+	}
+	return p, fmt.Sprintf("%d items from %s", len(p), filepath.Base(path)), nil
 }
 
 // ReadKey reads the server's private key: a file of exactly the 32-byte seed.
@@ -348,6 +391,7 @@ type Running struct {
 	st               *store.Store
 	lg               *logx.Log
 	sweep            func() // the tick's new-player throttle sweep (srv.Sweep; a test wraps it)
+	backupKeep       int
 	wg               sync.WaitGroup
 
 	mu        sync.Mutex
@@ -384,10 +428,22 @@ func Start(st Settings, logw io.Writer) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
-	sto, err := store.Open(st.DataDir, time.Now)
+	prices, pricesLine, err := readShopPrices(st.ShopPriceFile)
 	if err != nil {
 		return nil, err
 	}
+	open := store.Open
+	if st.AllowMissingPlayers {
+		open = store.OpenAllowMissing
+	}
+	sto, err := open(st.DataDir, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	// Before anything below writes. A failed backup is no reason to keep the
+	// players out: it is logged, and tried again every minute.
+	backupErr := sto.BackupDaily(st.BackupKeep)
+	sto.SetShopPrices(prices)
 	sto.SetMaxPlayers(st.MaxPlayers)
 	sto.SetBoardExclusions(st.BoardExcludedPlayers, st.BoardExcludedNames)
 	sto.SetCashBonusExclusions(st.CashBonusExcludedPlayers)
@@ -444,8 +500,9 @@ func Start(st Settings, logw io.Writer) (*Running, error) {
 			HandshakesPerAddr: st.HandshakesPerAddr, Handshakes: st.Handshakes, RefuseSlots: st.RefuseSlots},
 		Signups: limits.SignupLimits{PerAddrBurst: st.NewPlayersPerAddrBurst, PerAddrPerH: st.NewPlayersPerAddrPerH,
 			Burst: st.NewPlayersBurst, PerH: st.NewPlayersPerH},
-		DebugDelay: time.Duration(st.DebugDelayMs) * time.Millisecond,
-		DataDir:    st.DataDir,
+		MatchLimits: limits.MatchLimits{MinDuration: sec(st.MatchMinS), PairPerHour: st.MatchPairWinsPerH},
+		DebugDelay:  time.Duration(st.DebugDelayMs) * time.Millisecond,
+		DataDir:     st.DataDir,
 		Log:        lg,
 	})
 	if err != nil {
@@ -491,10 +548,15 @@ func Start(st Settings, logw io.Writer) (*Running, error) {
 	}
 
 	r := &Running{TcpAddr: tl.Addr().String(), UdpAddr: uc.LocalAddr().String(), srv: srv, side: side, adm: adm, tl: tl, uc: uc, st: sto, lg: lg,
-		sweep: srv.Sweep}
+		sweep: srv.Sweep, backupKeep: st.BackupKeep}
 	// The first line names the server's own bind addresses (ledger R5); it is
 	// the only line that ever holds an address.
-	log.New(logw, "", log.LstdFlags).Printf("listening tcp %s udp %s", shownAddr(st.ListenTcp, tl.Addr()), shownAddr(st.ListenUdp, uc.LocalAddr()))
+	out := log.New(logw, "", log.LstdFlags)
+	out.Printf("listening tcp %s udp %s", shownAddr(st.ListenTcp, tl.Addr()), shownAddr(st.ListenUdp, uc.LocalAddr()))
+	out.Printf("shop prices: %s", pricesLine)
+	if backupErr != nil {
+		lg.Error("backup", backupErr)
+	}
 	r.wg.Add(2)
 	go func() { defer r.wg.Done(); srv.Serve(tl) }()
 	go func() { defer r.wg.Done(); side.Serve() }()
@@ -511,10 +573,17 @@ func UdpLimits(st Settings) udpside.Limits {
 		MaxHelloSources: st.UdpMaxHelloSources, RelayBytesPerPlayerDay: st.RelayBytesPerPlayerDay}
 }
 
-// tick sweeps the new-player throttle's refilled address entries, then
-// writes the counter line.
+// tick sweeps the new-player throttle's refilled address entries, saves
+// playtime no other save has written yet, keeps the day's backup, then writes
+// the counter line.
 func (r *Running) tick() {
 	r.sweep()
+	if err := r.st.SavePending(); err != nil && !errors.Is(err, store.ErrClosed) {
+		r.lg.Error("playtime save", err)
+	}
+	if err := r.st.BackupDaily(r.backupKeep); err != nil && !errors.Is(err, store.ErrClosed) {
+		r.lg.Error("backup", err)
+	}
 	r.lg.Tick()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -545,7 +614,9 @@ func (r *Running) Close() {
 		r.uc.Close()
 		r.srv.Close()
 		r.wg.Wait()
-		r.st.Close()
+		if err := r.st.Close(); err != nil {
+			r.lg.Error("playtime save", err)
+		}
 		r.lg.Tick()
 	})
 }
@@ -570,6 +641,19 @@ an empty refuse_text means served):
 		v, _ := json.Marshal(d.Field(i).Interface())
 		fmt.Fprintf(w, "  %-27s %s\n", t.Field(i).Tag.Get("json"), v)
 	}
+	fmt.Fprintf(w, `shop_price_file (relative to the settings file's folder) is a JSON object,
+{"<item id>": <Zack Cash>, ...}, read at start. An item id is the item's bit in
+the owned area: 32 * <big-endian 32-bit word> + <bit, 0 = lowest>; lobby n is
+%d + n. A purchase at another price is refused; an item not listed is sold at
+the game's own price, and so is everything when there is no file.
+`, 32*(economy.LobbyMaskOffset/4))
+	fmt.Fprintf(w, `At start and once a day players.json is kept as backups/players-<UTC time>.json
+in data_dir. backup_keep above 0 removes the oldest beyond that many; 0 keeps
+all. If players.json is missing while backups exist the server does not start:
+copy a backup to players.json and keep its owner (cp -p), or set
+allow_missing_players to true once.
+`)
+	fmt.Fprintf(w, "match_min_s and match_pair_wins_per_h at 0 are off.\n")
 	fmt.Fprintf(w, "debug_delay_ms above 0 needs a data_dir with a path element named np_runs.\n")
 }
 

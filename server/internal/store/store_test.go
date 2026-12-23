@@ -1658,7 +1658,7 @@ func TestEconomyBuyMilestoneEquipAndPlaytime(t *testing.T) {
 		t.Errorf("EquipZ not updated")
 	}
 
-	// Rollback on failed save for ApplyBuy / UpdateEquip / AddPlaytime.
+	// Rollback on failed save for ApplyBuy / UpdateEquip; AddPlaytime saves nothing itself.
 	ownedRollback := append([]byte(nil), ownedMs...)
 	ownedRollback[0x0100] |= 0x04
 	equipRollback := economy.DefaultEquip()
@@ -1674,14 +1674,14 @@ func TestEconomyBuyMilestoneEquipAndPlaytime(t *testing.T) {
 	if _, err := s.UpdateEquip(p.Number, mustCompress(t, equipRollback)); err == nil {
 		t.Fatal("UpdateEquip succeeded through dir tmp")
 	}
-	if err := s.AddPlaytime(p.Number, 500); err == nil {
-		t.Fatal("AddPlaytime succeeded through dir tmp")
+	if err := s.AddPlaytime(p.Number, 500); err != nil {
+		t.Fatalf("AddPlaytime through dir tmp: %v", err)
 	}
 	if err := os.Remove(tmp); err != nil {
 		t.Fatal(err)
 	}
 	ecAfter, _ := s.GetEconomy(p.Number)
-	if ecAfter.ZackCash != 6000 || ecAfter.PlaytimeSec != 4000 {
+	if ecAfter.ZackCash != 6000 || ecAfter.PlaytimeSec != 4500 {
 		t.Errorf("state changed after failed save: %+v", ecAfter)
 	}
 	if !bytes.Equal(mustDecompress(t, ecAfter.EquipZ, economy.EquipSize), customEquip) {

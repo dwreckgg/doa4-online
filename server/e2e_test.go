@@ -742,6 +742,7 @@ func TestE2EMatchAttestationEconomyAndAdminReset(t *testing.T) {
   "builds": [{"id": %q, "refuse_text": ""}],
   "zack_cash_base_pct": 200,
   "admin_socket": %q,
+  "match_min_s": 0,
   "milestone_thresholds_sec": [60]
 }`, e2eBuild, sockPath)
 	if err := os.WriteFile(w.settings, []byte(body), 0o600); err != nil {
