@@ -11,9 +11,9 @@ import (
 )
 
 // The fight is over and a result is in; the other side's never came. Whoever
-// leaves the lobby then has not run away from a fight and pays no penalty. When
-// he reported, the match stays unrated; when his report is the missing one, the
-// other side's result counts (TestGoneWithoutAReport).
+// leaves the lobby then has not run away from a fight and pays nothing,
+// whether he won, lost, or his own report is the missing one. Vanishing at the
+// KO is another matter (TestGoneWithoutAReport).
 func TestLeavingAfterTheResultIsFree(t *testing.T) {
 	for _, tc := range []struct {
 		what             string
@@ -22,7 +22,8 @@ func TestLeavingAfterTheResultIsFree(t *testing.T) {
 	}{
 		{"the winner reported and leaves", duelA, duelA, wire.MatchOutcomeTeamAWin},
 		{"the loser reported and leaves", duelA, duelA, wire.MatchOutcomeTeamBWin},
-
+		{"the winner reported, the loser leaves", duelA, duelB, wire.MatchOutcomeTeamAWin},
+		{"the loser reported, the winner leaves", duelA, duelB, wire.MatchOutcomeTeamBWin},
 		{"a draw", duelB, duelB, wire.MatchOutcomeDraw},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
@@ -109,8 +110,9 @@ func TestPresentTeammateIsWaitedFor(t *testing.T) {
 	wantUntouched(t, "3 disagrees", d.report(3, 1, wire.MatchOutcomeTeamAWin), 1, 2, 3)
 }
 
-// He is gone for good and never reported a result, and the other side reported
-// a finished one: that counts, as a normal match without the penalty.
+// He vanished around the KO, is gone for good and never reported a result, and
+// the other side reported a finished one: that counts, as a normal match
+// without the penalty.
 func TestGoneWithoutAReport(t *testing.T) {
 	for how, goes := range map[string]func(*Table, [8]byte, uint64){"leaves": (*Table).OnMemberLeft, "lost": (*Table).OnMemberLost} {
 		t.Run(how, func(t *testing.T) {
@@ -124,13 +126,46 @@ func TestGoneWithoutAReport(t *testing.T) {
 			wantWinAndLoss(t, "gone at the KO", one(t, "20 s", d.tick(time.Millisecond)), duelB, duelA)
 			d.quiet("nothing left", time.Hour)
 
-			// The loser's word for the other one's win counts as well.
+			// The loser's word for the other one's win counts as well, up to
+			// 20 s after it.
 			d = newDuel(t)
 			d.clk.advance(40 * time.Second)
 			d.report(duelB, 1, wire.MatchOutcomeTeamAWin)
-			d.quiet("in the lobby", 100*time.Second)
+			d.quiet("in the lobby", 20*time.Second)
 			goes(d.tbl, d.sid, duelA)
 			wantWinAndLoss(t, "the winner's report is missing", one(t, "20 s", d.tick(20*time.Second)), duelA, duelB)
+
+			// Going later is leaving the lobby: the match stays unrated.
+			unrated := func(d *duel) {
+				t.Helper()
+				got := d.tick(20 * time.Second)
+				if how == "lost" { // it waits for him or for a claim
+					if len(got) != 0 {
+						t.Fatalf("a lost connection long after the KO settled %+v", got)
+					}
+					got = d.tick(staleMatchTimeout)
+				}
+				wantUntouched(t, "left the lobby", one(t, "in the end", got), duelA, duelB)
+			}
+			d = newDuel(t)
+			d.clk.advance(40 * time.Second)
+			d.report(duelB, 1, wire.MatchOutcomeTeamBWin)
+			d.quiet("in the lobby", 20_001*time.Millisecond)
+			goes(d.tbl, d.sid, duelA)
+			unrated(d)
+
+			// Away at the KO and his report lost with it, but back in time.
+			for _, away := range []time.Duration{2 * time.Second, 7 * time.Second} {
+				d = newDuel(t)
+				d.clk.advance(40 * time.Second)
+				d.tbl.OnMemberLost(d.sid, duelA)
+				d.report(duelB, 1, wire.MatchOutcomeTeamBWin)
+				d.quiet("away", away)
+				d.tbl.OnMemberReturned(d.sid, duelA)
+				d.quiet("in the lobby", 5*time.Minute)
+				goes(d.tbl, d.sid, duelA)
+				unrated(d)
+			}
 
 			// The winner goes on to another match, or leaves, before the 20 s are over.
 			d = newDuel(t)

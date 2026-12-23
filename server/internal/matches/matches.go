@@ -324,11 +324,13 @@ func (m *activeMatch) judge(now time.Time) (payers map[uint64]bool, pending, fre
 	return payers, pending, free
 }
 
-// agreedWithout looks for a player who is gone and never reported, but whose
-// opponents did: once nobody's grace runs, the match settles by their finished
-// result. Every report held must say the same, and every opponent who is still
-// there must have reported. wait tells that somebody who is still there has not:
-// he has 20 seconds from the last result to say something else.
+// agreedWithout looks for a player who vanished around the KO: he is gone, never
+// reported, and went before his opponents' last finished result or within 20
+// seconds after it. Once nobody's grace runs, the match settles by that result.
+// One who went later only left the lobby. Every report held must say the same,
+// and every opponent who is still there must have reported. wait tells that
+// somebody who is still there has not: he has 20 seconds from the last result to
+// say something else.
 func (m *activeMatch) agreedWithout(now time.Time) (outcome uint8, ok, wait bool) {
 	for _, o := range m.reports {
 		if o > wire.MatchOutcomeDraw || (outcome != 0 && o != outcome) {
@@ -337,12 +339,16 @@ func (m *activeMatch) agreedWithout(now time.Time) (outcome uint8, ok, wait bool
 		outcome = o
 	}
 	all := slices.Concat(m.teamA, m.teamB)
-	for x := range m.departed {
+	for x, d := range m.departed {
 		if _, reported := m.reports[x]; reported {
 			continue
 		}
 		opponents := m.opponents(x)
-		if m.anyReported(opponents) && !slices.ContainsFunc(opponents, m.silentHere) {
+		last := m.lastResult(opponents)
+		if last.IsZero() || d.at.After(last.Add(postDisconnectGrace)) {
+			continue
+		}
+		if !slices.ContainsFunc(opponents, m.silentHere) {
 			wait = slices.ContainsFunc(all, m.silentHere) && now.Before(m.lastResult(all).Add(postDisconnectGrace))
 			return outcome, !wait, wait
 		}
