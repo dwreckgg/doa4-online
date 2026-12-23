@@ -648,7 +648,7 @@ int RunLiveServerCore(const std::string& host, uint16_t port, const crypto::Key3
   // A creates, B joins by the sid
   wire::RoomCreate rc;
   if (!crypto::OsRandom(rc.sid)) return Fail("OsRandom");
-  rc.public_slots = 1;
+  rc.public_slots = 2;
   rc.record = wire::EncodeRecord({});
   *out_sid = rc.sid;
   uint8_t type = 0;
@@ -992,6 +992,7 @@ int RunSelfTest(const std::string& server_exe, const std::string& scratch_dir) {
        << " \"admin_socket\": \"" << sock_rel << "\",\n"
        << " \"builds\": [{\"id\": \"" << kBuildId << "\", \"refuse_text\": \"\"}],\n"
        << " \"zack_cash_base_pct\": 200,\n"
+       << " \"match_min_s\": 0,\n"
        << " \"promos\": [{\n"
        << "  \"id\": \"holiday-2026\",\n"
        << "  \"starts_at\": \"2020-01-01T00:00:00Z\",\n"
@@ -1076,7 +1077,7 @@ int RunSelfTest(const std::string& server_exe, const std::string& scratch_dir) {
       cleanup_all();
       return Fail("OsRandom sid2");
     }
-    rc2.public_slots = 1;
+    rc2.public_slots = 2;
     rc2.record = wire::EncodeRecord({});
     if (!Ask(b.client, wire::kTypeRoomCreate, wire::Encode(rc2), &type, &rep) ||
         type != wire::kTypeRoomCreated || !wire::DecodeRoomCreated(rep) || wire::DecodeRoomCreated(rep)->status != 0) {
