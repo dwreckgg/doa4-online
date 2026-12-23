@@ -168,6 +168,29 @@ func TestLateTeammateResultIsNotTakenForTheRematch(t *testing.T) {
 	}
 }
 
+// 2v2: both sides reported the same win and it waits 2 s for the teammates.
+// A rematch confirmed inside these 2 s does not take the win away.
+func TestAgreedTagWinSurvivesTheRematch(t *testing.T) {
+	d := &duel{t: t, clk: newClock(), sid: [8]byte{0xD7}}
+	d.tbl = New(d.clk.now)
+	teamA, teamB := []uint64{1, 3}, []uint64{2, 4}
+	for _, x := range []uint64{1, 2, 3, 4} {
+		d.startAs(x, 5, ModeTag, 2, teamA, teamB)
+	}
+	d.clk.advance(60 * time.Second)
+	d.report(1, 5, wire.MatchOutcomeTeamAWin)
+	d.report(2, 5, wire.MatchOutcomeTeamAWin)
+	d.clk.advance(time.Second)
+	d.startAs(1, 6, ModeTag, 2, teamA, teamB)
+	d.startAs(2, 6, ModeTag, 2, teamA, teamB)
+	d.quiet("1.5 s: still waiting for 3 and 4", 500*time.Millisecond)
+	s := one(t, "2 s", d.tick(500*time.Millisecond))
+	if s.Status != wire.MatchStatusSettled || !findChange(t, s, 1).Won || !findChange(t, s, 3).Won || findChange(t, s, 2).GpDelta >= 0 {
+		t.Fatalf("the agreed win ended as %+v, want it settled", s)
+	}
+	d.quiet("the rematch goes on", time.Minute)
+}
+
 // A player fights one match at a time: a Start of his that nobody answered is
 // forgotten when he starts another.
 func TestUnansweredStartIsForgotten(t *testing.T) {

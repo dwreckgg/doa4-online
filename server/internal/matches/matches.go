@@ -934,7 +934,7 @@ func (t *Table) Tick(now time.Time) []Settlement {
 		case !pending && m.contradicted():
 			out = append(out, t.settleNoOpLocked(m, wire.MatchStatusConflict))
 			t.removeMatchLocked(m)
-		case (free || m.superseded) && !pending,
+		case (free || m.superseded && !m.hasTagWin) && !pending, // an agreed tag win ends by its own 2 s
 			m.hasRmDead && !now.Before(m.rmDeadline),
 			!now.Before(m.timeoutAt):
 			out = append(out, t.settleNoOpLocked(m, wire.MatchStatusTimeout))
