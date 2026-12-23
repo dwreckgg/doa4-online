@@ -209,6 +209,9 @@ struct Carrier::Impl {
   static constexpr uint32_t kPreProbeReplyLimit = 30u;
   static constexpr uint32_t kPreProbeWindowMs = 1000u;
   static constexpr uint32_t kPreProbePunchMaxPerToken = 2u;
+  // A punch's probe id: no probe has it, so the joiner takes it for no answer. With the probe's own id it counted as that
+  // probe's direct answer, timed over the server on the way out and direct on the way back.
+  static constexpr uint32_t kPreProbePunchId = 0xFFFFFFFFu;
   static constexpr uint32_t kPreProbePunchTtlMs = 10000u;
   static constexpr size_t kPreProbePunchTableMax = 64u;
   static constexpr size_t kPreProbeTableMax = 4u;
@@ -223,14 +226,17 @@ struct Carrier::Impl {
     uint64_t seq = 0;
     PreJoinProbePlanner planner;
   };
-  struct HolePunchEntry {
+  struct HolePunchEntry {  // a probe token the server relayed to us
     wire::Token token{};
-    uint32_t sent = 0;
+    uint32_t sent = 0;  // punches
     uint32_t last_ms = 0;
   };
   std::vector<PreProbeState> pre_probes;
   uint64_t pre_probe_seq = 0;
-  SendCap pre_probe_cap{kPreProbeReplyLimit, kPreProbeWindowMs};
+  // One cap each, so that probes nobody was granted cannot use up the answers of the joiners.
+  SendCap pre_probe_relay_cap{kPreProbeReplyLimit, kPreProbeWindowMs};     // relayed by the server
+  SendCap pre_probe_direct_cap{kPreProbeReplyLimit, kPreProbeWindowMs};    // direct, with a token the server relayed
+  SendCap pre_probe_stranger_cap{kPreProbeReplyLimit, kPreProbeWindowMs};  // direct, before its relayed probe or junk
   std::deque<HolePunchEntry> pre_probe_punches;
 
   // ---- the rings ----
@@ -744,42 +750,37 @@ void Carrier::Impl::PreProbeLocked(const Endpoint& from, std::span<const uint8_t
     ++c.pre_probes_dropped;
     return;
   }
-  if (!pre_probe_cap.Allow(now)) {
+  std::erase_if(pre_probe_punches,
+                [&](const HolePunchEntry& e) { return HeldAgeMs(now, e.last_ms) >= kPreProbePunchTtlMs; });
+  auto known = std::find_if(pre_probe_punches.begin(), pre_probe_punches.end(),
+                            [&](const HolePunchEntry& e) { return e.token == p->probe_token; });
+  const bool relayed = from == cfg.server;
+  SendCap& cap = relayed                              ? pre_probe_relay_cap
+                 : known != pre_probe_punches.end() ? pre_probe_direct_cap
+                                                      : pre_probe_stranger_cap;
+  if (!cap.Allow(now)) {
     ++c.pre_probes_dropped;
     return;
   }
-  pre_probe_cap.Record(now);
+  cap.Record(now);
   const Bytes pong = wire::Encode(wire::PrePong{p->probe_token, cfg.number, p->from, p->id, p->t_ms});
   if (pong.empty()) {
     ++c.pre_probes_dropped;
     return;
   }
   s->push_back({from, pong});
-  // Two-way NAT hole punch: on server-relayed probes carrying a usable peer endpoint, send up to 2 direct
-  // KindPrePong packets per probe_token so our NAT opens a pinhole for the joiner's direct probes.
-  if (from == cfg.server && p->peer_port != 0 && p->peer_ip != std::array<uint8_t, 4>{}) {
+  if (relayed) {
+    if (known == pre_probe_punches.end()) {
+      if (pre_probe_punches.size() >= kPreProbePunchTableMax) pre_probe_punches.pop_front();
+      known = pre_probe_punches.insert(pre_probe_punches.end(), HolePunchEntry{p->probe_token, 0u, now});
+    }
+    known->last_ms = now;
+    // Two-way NAT hole punch: on server-relayed probes carrying a usable peer endpoint, send up to 2 direct
+    // KindPrePong packets per probe_token so our NAT opens a pinhole for the joiner's direct probes.
     const Endpoint peer_ep{p->peer_ip, p->peer_port};
-    if (EndpointUsable(peer_ep, cfg.allow_private)) {
-      for (auto it = pre_probe_punches.begin(); it != pre_probe_punches.end();) {
-        if (HeldAgeMs(now, it->last_ms) >= kPreProbePunchTtlMs) {
-          it = pre_probe_punches.erase(it);
-        } else {
-          ++it;
-        }
-      }
-      auto found = std::find_if(pre_probe_punches.begin(), pre_probe_punches.end(),
-                                [&](const HolePunchEntry& e) { return e.token == p->probe_token; });
-      if (found != pre_probe_punches.end()) {
-        if (found->sent < kPreProbePunchMaxPerToken) {
-          ++found->sent;
-          found->last_ms = now;
-          s->push_back({peer_ep, pong});
-        }
-      } else {
-        if (pre_probe_punches.size() >= kPreProbePunchTableMax) pre_probe_punches.pop_front();
-        pre_probe_punches.push_back(HolePunchEntry{p->probe_token, 1u, now});
-        s->push_back({peer_ep, pong});
-      }
+    if (known->sent < kPreProbePunchMaxPerToken && EndpointUsable(peer_ep, cfg.allow_private)) {
+      ++known->sent;
+      s->push_back({peer_ep, wire::Encode(wire::PrePong{p->probe_token, cfg.number, p->from, kPreProbePunchId, p->t_ms})});
     }
   }
   ++c.pre_probes_answered;
@@ -801,7 +802,10 @@ void Carrier::Impl::PrePongLocked(const Endpoint& from, std::span<const uint8_t>
   PreJoinProbeResult res{};
   if (from == cfg.server) {
     res = it->planner.OnRelayReply(p->id, now);
-  } else if (it->host_usable && from == it->host_ep) {
+  } else if (it->host_usable && from.ip == it->host_ep.ip && from.port != 0) {
+    // The token (128 random bits, known to the server and the two of us) names the sender. The port may differ from the one
+    // the server saw: the host's NAT gave us another. From here on the direct probes go where the host's packets come from.
+    it->host_ep.port = from.port;
     res = it->planner.OnDirectReply(p->id, now);
   } else {
     return;

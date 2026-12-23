@@ -34,7 +34,7 @@ struct PreJoinProbeResult {
 
 // Pure pre-join probe state machine: schedules up to 5 probes at 120 ms spacing
 // (t = 0, 120, 240, 360, 480 ms), finishes early on >= 3 direct replies OR
-// (>= 3 relay replies AND elapsed >= 360 ms), hard timeout 1000 ms; selects direct
+// (>= 3 relay replies AND elapsed >= 360 ms AND not just one direct reply), hard timeout 1000 ms; selects direct
 // lower-middle median if >= 2 direct replies (path = 2), else relay lower-middle median
 // if >= 2 relay replies (path = 1), else {true, 0xFFFF, 0}.
 //

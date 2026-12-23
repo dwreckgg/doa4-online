@@ -3552,12 +3552,18 @@ void PreJoinProbeGroup() {
       CHECK(dm && dm->probe_token == tok && dm->from == kB && dm->to == kMe && dm->t_ms == 100000u + id);
     }
     peer.Pump(60);
-    size_t direct_punches = 0;
+    size_t direct_punches = 0, as_answers = 0;
     for (const auto& b : peer.got) {
       auto m = wire::DecodePrePong(b);
-      if (m && m->probe_token == tok && m->from == kB && m->to == kMe) ++direct_punches;
+      if (m && m->probe_token == tok && m->from == kB && m->to == kMe) {
+        ++direct_punches;
+        if (m->id < 5) ++as_answers;  // the planner's probes are 0..4
+      }
     }
     CHECK(direct_punches == 2);
+    // A punch opens the NAT and answers nothing: with a probe's own id the joiner took it as that probe's direct answer
+    // and measured the way out over the server plus the way back direct (145 ms shown for a true 20).
+    CHECK(as_answers == 0);
 
     // Direct KindPreProbe from peer echoes back to peer only (not server).
     wire::PreProbe direct_req{tok, kMe, kB, 42u, 100050u, {}, 0};
@@ -3698,6 +3704,94 @@ void PreJoinProbeGroup() {
     creator.car.Stop();
   }
 
+  // 3b. Junk direct probes cannot starve the joiners: 60 with tokens nobody was granted, then a probe the server relayed
+  //     and that joiner's direct one, all within the same second, are both answered. Each kind has its own cap of 30.
+  //     Wrong versions: one shared cap; the direct probes of a relayed token under the strangers' cap.
+  {
+    Rig creator;
+    Fake stranger, peer;
+    CHECK(stranger.u.Open() && peer.u.Open() && creator.Up(true, false, nullptr, kB));
+    creator.Set(310000);
+    for (uint32_t i = 0; i < 60; ++i) {
+      wire::Token junk = Tok(uint8_t(i + 1));
+      junk[0] = 0x77;
+      stranger.u.Send(creator.car.port(), wire::Encode(wire::PreProbe{junk, kMe, kB, i, 310000u, {}, 0}));
+    }
+    CHECK(W([&] {
+      const auto c = creator.car.counters();
+      return c.pre_probes_answered + c.pre_probes_dropped == 60;
+    }));
+    CHECK(creator.car.counters().pre_probes_answered == 30 && stranger.Drain(wire::kKindPrePong, 60) == 30);
+    const wire::Token tok = Tok(0xE9);
+    creator.To(wire::Encode(wire::PreProbe{tok, kMe, kB, 0u, 310000u, {127, 0, 0, 1}, peer.u.port}));
+    CHECK(creator.fake.Take(wire::kKindPrePong).has_value());
+    peer.u.Send(creator.car.port(), wire::Encode(wire::PreProbe{tok, kMe, kB, 1u, 310000u, {}, 0}));
+    CHECK(peer.Take(wire::kKindPrePong, [](const Bytes& b) {
+      auto m = wire::DecodePrePong(b);
+      return m && m->id == 1u;
+    }).has_value());
+    // a granted joiner's direct probes have a cap too
+    for (uint32_t i = 0; i < 40; ++i)
+      peer.u.Send(creator.car.port(), wire::Encode(wire::PreProbe{tok, kMe, kB, 100u + i, 310000u, {}, 0}));
+    CHECK(W([&] {
+      const auto c = creator.car.counters();
+      return c.pre_probes_answered + c.pre_probes_dropped == 102;
+    }));
+    CHECK(creator.car.counters().pre_probes_answered == 30 + 1 + 30);
+    creator.car.Stop();
+  }
+
+  // 3c. The creator's NAT gives us another port than the server saw (symmetric NAT): its punch arrives from the same IP and
+  //     another port with our token, and from then on our direct probes go there and its answers count. Another IP never
+  //     counts. Wrong versions: only the granted endpoint accepted (relay ping measured); any IP accepted.
+  {
+    Rig joiner;
+    Fake granted, real;
+    CHECK(granted.u.Open() && real.u.Open() && joiner.Up(true, false, nullptr, kMe));
+    const wire::Token tok = Tok(0xEC);
+    const uint32_t t0 = 320000;
+    const auto probe = [&](Fake& at, uint32_t id) {
+      return at.Take(wire::kKindPreProbe, [&](const Bytes& b) {
+        auto m = wire::DecodePreProbe(b);
+        return m && m->probe_token == tok && m->id == id;
+      }).has_value();
+    };
+    joiner.Set(t0);
+    joiner.car.BeginPreJoinProbe(kB, granted.u.Ep(), tok);
+    CHECK(probe(granted, 0));
+    joiner.Set(t0 + 60);
+    real.u.Send(joiner.car.port(), wire::Encode(wire::PrePong{tok, kB, kMe, 0xFFFFFFFFu, t0}));  // the punch
+    Quiet(30);
+    CHECK(!joiner.car.PollPreJoinProbe(tok).done);
+    const uint32_t rtt[3] = {20, 24, 28};
+    for (uint32_t id = 1; id <= 3; ++id) {
+      joiner.Set(t0 + 120 * id);
+      CHECK(probe(real, id));
+      joiner.Set(t0 + 120 * id + rtt[id - 1]);
+      real.u.Send(joiner.car.port(), wire::Encode(wire::PrePong{tok, kB, kMe, id, t0}));
+      Quiet(30);
+    }
+    const PreJoinProbeResult res = joiner.car.PollPreJoinProbe(tok);
+    CHECK(res.done && res.path == PreJoinProbePlanner::kPathDirect && res.rtt_ms == 24u);
+    // the granted IP is another machine: this one's answers do not count, whatever token they carry
+    const wire::Token other = Tok(0xED);
+    joiner.Set(t0 + 2000);
+    joiner.car.BeginPreJoinProbe(kB, doa4::np::rules::Endpoint{{127, 0, 0, 2}, real.u.port}, other);
+    for (uint32_t id = 0; id < 5; ++id) {
+      joiner.Set(t0 + 2000 + 120 * id);
+      real.u.Send(joiner.car.port(), wire::Encode(wire::PrePong{other, kB, kMe, id, t0}));
+      Quiet(15);
+    }
+    joiner.Set(t0 + 3000);
+    PreJoinProbeResult none;
+    CHECK(W([&] {
+      none = joiner.car.PollPreJoinProbe(other);
+      return none.done;
+    }));
+    CHECK(none.path == PreJoinProbePlanner::kPathNone);
+    joiner.car.Stop();
+  }
+
   // 4. Review fix coverage: relay fallback when direct blocked, zero/unusable host_ep, invalid KindPreProbe drops,
   //    spoofed KindPrePong rejection, and two concurrent keyed pre-join probes completing independently.
   {
@@ -3716,11 +3810,10 @@ void PreJoinProbeGroup() {
     }).has_value());
     joiner.Set(t0 + 40);
     joiner.To(wire::Encode(wire::PrePong{tok_relay, kB, kMe, 0u, t0}));
-    // (d) Spoofed KindPrePong: wrong token, wrong from, wrong to, wrong source endpoint -> all ignored.
+    // (d) Spoofed KindPrePong: wrong token, wrong from, wrong to -> all ignored (another machine's IP: 3c).
     joiner.To(wire::Encode(wire::PrePong{Tok(0xEE), kB, kMe, 0u, t0}));
     joiner.To(wire::Encode(wire::PrePong{tok_relay, 0x9999u, kMe, 0u, t0}));
     joiner.To(wire::Encode(wire::PrePong{tok_relay, kB, 0x9999u, 0u, t0}));
-    impostor.u.Send(joiner.car.port(), wire::Encode(wire::PrePong{tok_relay, kB, kMe, 0u, t0}));
     Quiet(30);
     joiner.Set(t0 + 120);
     CHECK(joiner.fake.Take(wire::kKindPreProbe, [&](const Bytes& b) {

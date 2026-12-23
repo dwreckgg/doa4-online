@@ -247,6 +247,34 @@ void TestPreJoinProbeDirectWinsOverRelay() {
   CHECK(r.rtt_ms == 35);  // lower middle of {35, 45}
 }
 
+// One direct answer beside three over the server at 360 ms (the host's router ate a direct probe, another was lost): the
+// direct path works, so it waits for the second answer instead of judging the slower way over the server.
+void TestPreJoinProbeLoneDirectAnswerWaits() {
+  for (const bool second_comes : {true, false}) {
+    PreJoinProbePlanner planner;
+    planner.Start(0);
+    CHECK(planner.TakeDueProbe(0) == std::optional<uint32_t>{0});
+    CHECK(planner.TakeDueProbe(120) == std::optional<uint32_t>{1});
+    CHECK(!planner.OnRelayReply(0, 140).done);
+    CHECK(!planner.OnDirectReply(1, 180).done);  // rtt = 60
+    CHECK(planner.TakeDueProbe(240) == std::optional<uint32_t>{2});
+    CHECK(!planner.OnRelayReply(1, 260).done);
+    CHECK(planner.TakeDueProbe(360) == std::optional<uint32_t>{3});
+    CHECK(!planner.OnRelayReply(2, 380).done);  // the third over the server, past 360 ms
+    CHECK(!planner.Tick(410).done);
+    PreJoinProbeResult r;
+    if (second_comes) {
+      r = planner.OnDirectReply(3, 422);  // rtt = 62
+      CHECK(r.done && r.path == 2 && r.rtt_ms == 60);
+    } else {
+      CHECK(planner.TakeDueProbe(480) == std::optional<uint32_t>{4});
+      CHECK(!planner.Tick(999).done);
+      r = planner.Tick(1000);
+      CHECK(r.done && r.path == 1 && r.rtt_ms == 140);
+    }
+  }
+}
+
 void TestPreJoinProbeTimeoutAndWrap() {
   PreJoinProbePlanner planner;
 
@@ -305,12 +333,13 @@ void TestPreJoinProbeTimeoutAndWrap() {
 void TestFormatPingRefusalMessage() {
   CHECK(FormatPingRefusalMessage(185, 150) ==
         "Your connection speed doesn't meet the lobby criteria set by the host.\n(Your ping: 185 ms / Max: 150 ms)");
+  // no probe came back: nothing is known about the connection, so the text must not call it slow
   CHECK(FormatPingRefusalMessage(0xFFFF, 150) ==
-        "Your connection speed doesn't meet the lobby criteria set by the host.");
+        "Could not measure your ping to the host. This lobby has a ping limit, so please try again.");
   CHECK(FormatPingRefusalMessage(120, 0) ==
         "Your connection speed doesn't meet the lobby criteria set by the host.");
   CHECK(FormatPingRefusalMessage(0xFFFF, 0) ==
-        "Your connection speed doesn't meet the lobby criteria set by the host.");
+        "Could not measure your ping to the host. This lobby has a ping limit, so please try again.");
 }
 
 std::string DecodeUtf16BeAscii(const std::vector<uint8_t>& bytes) {
@@ -448,7 +477,7 @@ void TestUtf16BeEncoderAndRefusalDialog() {
         "Your connection speed doesn't meet the lobby criteria set by the host.\n(Your ping: 185 ms / Max: 150 ms)");
   const std::vector<uint8_t> plain = FormatPingRefusalUtf16Be(0xFFFF, 150);
   CHECK(DecodeUtf16BeAscii(plain) ==
-        "Your connection speed doesn't meet the lobby criteria set by the host.");
+        "Could not measure your ping to the host. This lobby has a ping limit, so please try again.");
 
   // Dialog interception gate: only online join-failure pages via sub_824A43D8 (r3=1, r4=20).
   CHECK(ShouldSwapJoinRefusalDialog(true, kLrApplyMessageToWidgets, 1u, 20u, kJoinNoticePageAddr));
@@ -473,6 +502,7 @@ int main() {
   TestPreJoinProbeScheduleAndEarlyDirect();
   TestPreJoinProbeRelayWaitsUntil360();
   TestPreJoinProbeDirectWinsOverRelay();
+  TestPreJoinProbeLoneDirectAnswerWaits();
   TestPreJoinProbeTimeoutAndWrap();
   TestFormatPingRefusalMessage();
   TestCreateLobbyMaxPingMenuState();

@@ -1301,6 +1301,14 @@ void SetReconnectForTest(std::optional<std::array<uint32_t, 4>> reconnect_ms) {
   P().reconnect_for_test = reconnect_ms;
 }
 
+// The Max Ping of a room we are or were just in, 0 for none. The caller holds r.mu.
+static uint16_t RoomMaxPingLocked(const Rooms& r, uint64_t sid) {
+  if (r.joined && r.joined->first == sid) return r.joined->second.room_max_ping_ms;
+  if (r.hosting && r.sid == sid) return ReadRecordMaxPing(r.room.record);
+  const auto it = r.listed.find(sid);
+  return it != r.listed.end() ? it->second.room_max_ping_ms : uint16_t{0};
+}
+
 uint32_t BeginCreate(uint64_t sid, const rp::meet::Record& record, std::span<const uint8_t> qos, uint8_t pub,
                      uint8_t priv) {
   Client* c = TheClient();
@@ -1348,10 +1356,18 @@ uint32_t BeginCreate(uint64_t sid, const rp::meet::Record& record, std::span<con
   return t;
 }
 
-uint32_t BeginClaim(uint64_t sid, uint64_t fallback_sid, const rp::meet::Record& record, std::span<const uint8_t> qos,
-                    uint8_t pub, uint8_t priv) {
+uint32_t BeginClaim(uint64_t sid, uint64_t fallback_sid, const rp::meet::Record& game_record,
+                    std::span<const uint8_t> qos, uint8_t pub, uint8_t priv) {
   Client* c = TheClient();
   if (!c || !CarrierRunning() || sid == 0 || fallback_sid == 0) return 0;
+  // The room keeps the Max Ping its first host gave it. The server does that for a claim it grants; the fallback create and
+  // a re-create after a server restart carry only this record.
+  rp::meet::Record record = game_record;
+  {
+    Rooms& r = RM();
+    std::lock_guard<std::mutex> l(r.mu);
+    WriteRecordMaxPing(&record, RoomMaxPingLocked(r, sid));
+  }
   wire::RoomClaim m;
   m.sid = SidBytes(sid);
   m.public_slots = pub;
@@ -1689,7 +1705,8 @@ std::vector<rp::meet::Entry> FinishSearch(uint32_t ticket, uint32_t* result) {
             out.push_back(rp::meet::Entry{sid, *rec});
             const uint8_t listed_total =
                 e.total != 0 ? e.total : uint8_t(std::min<uint32_t>(pub_cap + priv_cap, 255u));
-            r.listed[sid] = ListedRoom{e.host_number, e.host_rtt_ms, e.qos, listed_total, ReadRecordMaxPing(*rec)};
+            const uint16_t max_ping = ReadRecordMaxPing(*rec);
+            r.listed[sid] = ListedRoom{e.host_number, e.host_rtt_ms, e.qos, listed_total, max_ping, max_ping};
           }
           r.counters.rooms_dropped += dropped;
           lines.push_back("rooms: search kept " + std::to_string(out.size()) + " dropped " + std::to_string(dropped) +
@@ -1762,6 +1779,7 @@ uint32_t FinishJoin(uint32_t ticket) {
       // Task 15 (R110 (b)): the joined sid's listing as the latest ROOM_LIST had it, kept until the room ends
       if (const auto lit = r.listed.find(h.sid); lit != r.listed.end()) {
         r.joined = std::make_pair(h.sid, lit->second);
+        if (h.max_ping_ms != 0) r.joined->second.room_max_ping_ms = h.max_ping_ms;  // the probe grant's is the newer one
         r.room_cap = lit->second.total;
       } else {
         r.joined.reset();
@@ -3589,7 +3607,9 @@ void FinishFriendsJoinSuccess(FriendsRt& fr, uint64_t sid, uint64_t inviter_xuid
     Rooms& r = RM();
     std::lock_guard<std::mutex> l(r.mu);
     const uint8_t cap = effective_cap != 0 ? effective_cap : room.total;
-    r.listed[sid] = ListedRoom{room.host_number, room.host_rtt_ms, room.qos, cap, max_ping_ms};
+    const auto rec = wire::DecodeRecord(room.record);
+    r.listed[sid] = ListedRoom{room.host_number, room.host_rtt_ms, room.qos, cap, max_ping_ms,
+                               rec ? ReadRecordMaxPing(*rec) : uint16_t{0}};
   }
   fr.store.ClearInvitesForSid(SidBytes(sid));
   fr.store.SetJoinBusy(false);
@@ -4026,7 +4046,8 @@ void PollFriends() {
     }
     const PreJoinProbeResult res = k->PollPreJoinProbe(*pf_probe_token);
     if (!res.done) return;
-    k->CancelPreJoinProbe(*pf_probe_token);
+    // Two threads poll (the overlay's tick and the session's frame). The one that takes the preflight owns the result, and
+    // only then is the probe cancelled: a cancelled probe reads as "no answer", which the other thread would have reported.
     std::optional<FriendsRt::PendingPreflight> done_pf;
     {
       std::lock_guard<std::mutex> l(fr.mu);
@@ -4037,6 +4058,7 @@ void PollFriends() {
       }
     }
     if (!done_pf) return;
+    k->CancelPreJoinProbe(*pf_probe_token);
     if (res.path == PreJoinProbePlanner::kPathNone || res.rtt_ms == PreJoinProbePlanner::kInvalidRttMs ||
         res.rtt_ms > done_pf->max_ping_ms) {
       fr.store.SetJoinBusy(false);

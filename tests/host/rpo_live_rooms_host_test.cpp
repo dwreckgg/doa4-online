@@ -3798,6 +3798,161 @@ static void ConnTypeAutoPostAndMembersFlags() {
   live::ResetForTest();
 }
 
+// The room's Max Ping survives a host change also where the server cannot re-add it: in the claim's own record, which the
+// fallback create and a re-create after a server restart reuse. The new host's own setting for rooms it creates (200) is
+// not it. Wrong versions: no cap in the claim; the new host's setting. Then an uncapped room: no cap is invented. Then two
+// joins whose listing does not say the cap a claim needs: a stale list (the server's probe grant tells it) and an invited
+// friend, who joins without a probe.
+static void ClaimKeepsTheRoomsMaxPing() {
+  using doa4::rpo::fake::Received;
+  using doa4::rpo::fake::Reply;
+  struct Case {
+    uint16_t cap, listed_cap;
+    bool invited;
+  };
+  for (const Case& cs : {Case{100, 100, false}, Case{0, 0, false}, Case{100, 0, false}, Case{100, 0, true}}) {
+    const uint16_t cap = cs.cap;
+    ProbeResponder host_udp;
+    CHECK(host_udp.Start(true, 0));
+    FakeServer fake({});
+    fake.set_handler([&](const Received& r) -> std::vector<Reply> {
+      if (r.type == wire::kTypeRoomSearch)
+        return {{wire::kTypeRoomList,
+                 wire::Encode(wire::RoomList{
+                     r.seq, {Entry(kRoomSid, kHostNumber, RecordForMaxPing(kHostNumber, cs.listed_cap))}})}};
+      if (r.type == wire::kTypeRoomLookup) {
+        wire::RoomLookupResult res;
+        res.req = r.seq;
+        res.status = wire::kRoomLookupStatusOk;
+        res.flags = uint8_t(wire::kLookupFlagHasRoom | wire::kLookupFlagHasInvite);
+        res.pub_slots = 8;
+        res.effective_cap = 8;
+        res.room = Entry(kRoomSid, kHostNumber, RecordForMaxPing(kHostNumber, cap));
+        return {{wire::kTypeRoomLookupResult, wire::Encode(res)}};
+      }
+      if (r.type == wire::kTypeRoomJoin && cap != 0 && !cs.invited)
+        return {{wire::kTypeRoomJoined, wire::Encode(wire::RoomJoined{r.seq, wire::kStatusProbeRequired, {}})}};
+      if (r.type == wire::kTypeRoomProbeReq)
+        return {{wire::kTypeRoomProbeGrant, wire::Encode(wire::RoomProbeGrant{r.seq, 0, cap, kHostNumber, {127, 0, 0, 1},
+                                                                              host_udp.port, Tok77()})}};
+      if (r.type == wire::kTypeRoomJoinPing)
+        return {{wire::kTypeRoomJoined, wire::Encode(wire::RoomJoined{r.seq, 0, Tok77()})}};
+      if (r.type == wire::kTypeRoomClaim)  // refused for good: the client creates a fresh room
+        return {{wire::kTypeRoomCreated, wire::Encode(wire::RoomCreated{r.seq, 3, {}})}};
+      return FakeServer::DefaultReply(r);
+    });
+    CHECK(fake.Start());
+    GateFresh();
+    CHECK(StartOnline(fake, {{"DOA4_RPO_ALLOW_PRIVATE", "1"}}));
+    live::SetCreateMaxPing(200);
+    At(1000);
+    uint32_t now = 1010;
+    if (cs.invited) {
+      live::SetLiveNotifyReady(true);
+      std::atomic<bool> closed{false};
+      live::FriendsBeginJoin(kRoomSid, doa4::rpo::XuidOf(kHostNumber), false, [&] { closed = true; });
+      CHECK(WaitUntil([&] {
+        Frame(now);
+        now += 5;
+        return closed.load();
+      }, 500));
+    } else {
+      const uint32_t st = live::BeginSearch();
+      CHECK(st != 0 && WaitUntil([&] { return live::Ready(st); }, 500));
+      uint32_t scode = 99;
+      live::FinishSearch(st, &scode);
+      CHECK(scode == 0);
+    }
+    const uint32_t jt = live::BeginJoin(kRoomSid);
+    CHECK(jt != 0 && WaitUntil([&] {
+            Frame(now);
+            now += 5;
+            return live::Ready(jt);
+          }, 1500));
+    CHECK(live::FinishJoin(jt) == 0);
+    const auto call = live::BeginGameCreate(HostCreate(), std::nullopt, SomeSettings(), 0x7777, 0x8888, kRoomSid);
+    CHECK(call.ticket != 0 && WaitUntil([&] {
+            Frame(now);
+            now += 5;
+            return live::Ready(call.ticket);
+          }, 500));
+    const auto cap_in = [](const std::optional<doa4::rp::meet::Record>& rec) {
+      return rec ? int(doa4::rpo::ReadRecordMaxPing(*rec)) : -1;
+    };
+    const auto claims = fake.received_of(wire::kTypeRoomClaim), creates = fake.received_of(wire::kTypeRoomCreate);
+    CHECK(claims.size() == 1 && creates.size() == 1);
+    if (claims.size() == 1 && creates.size() == 1) {
+      const auto cl = wire::DecodeRoomClaim(claims[0].body);
+      const auto cr = wire::DecodeRoomCreate(creates[0].body);
+      CHECK(cl && cap_in(wire::DecodeRecord(cl->record)) == cap);
+      CHECK(cr && cap_in(wire::DecodeRecord(cr->record)) == cap);
+    }
+    CHECK(live::FinishGameCreate(call.ticket) == 0 && live::Hosting());
+    live::SetCreateMaxPing(0);
+    live::ResetForTest();
+  }
+}
+
+// The Friends join's ping probe is polled by two threads (the overlay's tick and the session's frame): a good measurement
+// joins, whichever of them sees it first. A guard for a race: it goes red reliably only with the window between the cancel
+// and the taking of the preflight widened (wrong version: cancel first, so the other thread reads "no answer").
+static void FriendsProbeWithTwoPollers() {
+  using doa4::rpo::fake::Received;
+  using doa4::rpo::fake::Reply;
+  ProbeResponder host_udp;
+  CHECK(host_udp.Start(true, 0));
+  int joined = 0, refused = 0;
+  constexpr int kRounds = 6;
+  for (int round = 0; round < kRounds; ++round) {
+    FakeServer fake({});
+    fake.set_handler([&](const Received& r) -> std::vector<Reply> {
+      if (r.type == wire::kTypeRoomLookup) {
+        wire::RoomEntry room;
+        room.sid = live::SidBytes(kRoomSid);
+        room.host_number = kHostNumber;
+        room.filled = 1;
+        room.total = 8;
+        room.record = RecordForMaxPing(kHostNumber, 100);
+        wire::RoomLookupResult res;
+        res.req = r.seq;
+        res.status = wire::kRoomLookupStatusOk;
+        res.flags = wire::kLookupFlagHasRoom;
+        res.pub_slots = 8;
+        res.effective_cap = 8;
+        res.room = room;
+        return {{wire::kTypeRoomLookupResult, wire::Encode(res)}};
+      }
+      if (r.type == wire::kTypeRoomProbeReq)
+        return {{wire::kTypeRoomProbeGrant, wire::Encode(wire::RoomProbeGrant{r.seq, 0, 100, kHostNumber, {127, 0, 0, 1},
+                                                                              host_udp.port, Tok77()})}};
+      return FakeServer::DefaultReply(r);
+    });
+    CHECK(fake.Start());
+    GateFresh();
+    CHECK(StartOnline(fake, {{"DOA4_RPO_ALLOW_PRIVATE", "1"}}));
+    live::SetLiveNotifyReady(true);
+    At(1000);
+    std::atomic<bool> closed{false}, stop{false};
+    live::FriendsBeginJoin(kRoomSid, doa4::rpo::XuidOf(kHostNumber), false, [&] { closed = true; });
+    std::thread overlay([&] {
+      while (!stop.load()) live::PollFriends();
+    });
+    uint32_t now = 1000;
+    WaitUntil([&] {
+      Frame(now);
+      now += 5;
+      return !live::FriendsSnapshot().join_busy;
+    }, 1500);
+    stop = true;
+    overlay.join();
+    const auto snap = live::FriendsSnapshot();
+    joined += closed.load() && !snap.notice_is_error;
+    refused += snap.notice_is_error;
+    live::ResetForTest();
+  }
+  CHECK(joined == kRounds && refused == 0);
+}
+
 static void CreateMaxPingAndJoinPaths() {
   using doa4::rpo::fake::Received;
   using doa4::rpo::fake::Reply;
@@ -4577,6 +4732,8 @@ int main() {
   PresenceSetSentOnlyOnActivityChange();
   InOnlineMatchTracksRoomStartAndPresenceCtx();
   ConnTypeAutoPostAndMembersFlags();
+  ClaimKeepsTheRoomsMaxPing();
+  FriendsProbeWithTwoPollers();
   CreateMaxPingAndJoinPaths();
   FriendsPreflightProbeAndInviteBypass();
   ReviewFixJoinAndPreflightCases();

@@ -139,7 +139,9 @@ PreJoinProbeResult PreJoinProbePlanner::Evaluate(uint32_t now_ms) {
   if (result_.done) return result_;
   const uint32_t elapsed = now_ms - start_ms_;
   const bool direct_early = direct_rtts_.size() >= kEarlyFinishCount;
-  const bool relay_early = relay_rtts_.size() >= kEarlyFinishCount && elapsed >= kMinRelayWindowMs;
+  // A lone direct answer waits for a second one: the direct path works, and the way over the server is slower.
+  const bool relay_early =
+      relay_rtts_.size() >= kEarlyFinishCount && elapsed >= kMinRelayWindowMs && direct_rtts_.size() != 1u;
   const bool timed_out = elapsed >= kTimeoutMs;
   if (!direct_early && !relay_early && !timed_out) return result_;
 
@@ -158,8 +160,10 @@ PreJoinProbeResult PreJoinProbePlanner::Evaluate(uint32_t now_ms) {
 }
 
 std::string FormatPingRefusalMessage(uint16_t measured_rtt_ms, uint16_t max_ping_ms) {
+  if (measured_rtt_ms == PreJoinProbePlanner::kInvalidRttMs)
+    return "Could not measure your ping to the host. This lobby has a ping limit, so please try again.";
   std::string msg = "Your connection speed doesn't meet the lobby criteria set by the host.";
-  if (measured_rtt_ms != PreJoinProbePlanner::kInvalidRttMs && max_ping_ms > 0) {
+  if (max_ping_ms > 0) {
     msg += "\n(Your ping: " + std::to_string(measured_rtt_ms) + " ms / Max: " + std::to_string(max_ping_ms) + " ms)";
   }
   return msg;

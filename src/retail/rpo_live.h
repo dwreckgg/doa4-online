@@ -499,7 +499,8 @@ struct ListedRoom {
   uint16_t host_rtt_ms = 0;
   std::vector<uint8_t> qos;
   uint8_t total = 0;
-  uint16_t max_ping_ms = 0;
+  uint16_t max_ping_ms = 0;       // what a join here must measure against; 0 = join without a probe
+  uint16_t room_max_ping_ms = 0;  // the room's own Max Ping (an invited friend joins without a probe, the room keeps its cap)
 };
 std::map<uint64_t, ListedRoom> LastRoomList();  // the kept entries of the latest ROOM_LIST, by sid
 
