@@ -776,6 +776,8 @@ void NormalizeStick(int16_t* x, int16_t* y, int16_t deadzone, bool snap_octant) 
 }
 }  // namespace
 
+int RumblePad(int user, int local_slot, bool resim) { return user == local_slot && !resim ? 0 : -1; }
+
 void NormalizeRollbackPadAxes(uint8_t* lt, uint8_t* rt, int16_t* lx, int16_t* ly, int16_t* rx, int16_t* ry,
                               bool snap_sticks) {
   if (lt) {

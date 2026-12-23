@@ -249,6 +249,11 @@ inline constexpr uint8_t kPadTriggerThreshold = 30;
 void NormalizeRollbackPadAxes(uint8_t* lt, uint8_t* rt, int16_t* lx, int16_t* ly, int16_t* rx, int16_t* ry,
                               bool snap_sticks);
 
+// Vibration in a private match. The game's users 0 and 1 are the two players' slots there, while this PC's pad is always
+// its user 0. Returns the pad that gets the vibration the game sends to `user`, or -1 for none: the other player's, a port
+// without a player, and every frame a rollback runs again (its last one is followed by the real frame's own).
+int RumblePad(int user, int local_slot, bool resim);
+
 // ---- Release channel (DOA2U release_channel.c) ----
 // A tag is "<channel>-v<a.b.c>"; each number has at most 9 digits.
 bool ParseVersion(std::string_view tag, std::array<int, 3>* out);  // "netplay-v1.2.3", "v1.2.3", "1.2.3"

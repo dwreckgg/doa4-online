@@ -205,6 +205,7 @@ std::string DotProductSelfTest();
 // For the other netplay files (np_det.cpp).
 struct FrameInput;
 const FrameInput* StagedInput();  // null outside a session
+int VibrationPad(uint32_t user);  // np_rules.h RumblePad in a private match; `user` itself outside one
 uint32_t CurrentFrame();          // the frame being run (the last frame hook's)
 uint64_t SessionSeed();
 void LogLine(const std::string& line);  // np_log.txt and the game log

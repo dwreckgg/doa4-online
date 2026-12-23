@@ -2169,6 +2169,16 @@ static void TestRollbackHelpers() {
   CHECK(!rules::ShouldStepAdxfDuringHold(true, 0u));
   CHECK(rules::ShouldStepAdxfDuringHold(true, 0x835978A0u));
 
+  Group("RumblePad: this player's vibration goes to this PC's pad, the other player's nowhere");
+  CHECK(rules::RumblePad(0, 0, false) == 0);   // the host is user 0
+  CHECK(rules::RumblePad(1, 0, false) == -1);  // the joiner's
+  CHECK(rules::RumblePad(1, 1, false) == 0);   // the joiner is user 1, its pad is user 0
+  CHECK(rules::RumblePad(0, 1, false) == -1);  // the host's
+  for (int slot = 0; slot < 2; ++slot) {
+    CHECK(rules::RumblePad(2, slot, false) == -1 && rules::RumblePad(3, slot, false) == -1);
+    for (int user = 0; user < 4; ++user) CHECK(rules::RumblePad(user, slot, true) == -1);
+  }
+
   Group("NormalizeRollbackPadAxes: deadzone zeroes resting stick/trigger drift");
   {
     uint8_t lt = 30, rt = 12;

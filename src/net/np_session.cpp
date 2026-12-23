@@ -7,6 +7,7 @@
 //   sub_82792040  the game's only XamInputGetState path (users 0-3): in a
 //                 session it returns the staged input of the frame.
 //   sub_82792038  XamInputGetCapabilities (called on connection changes).
+//   sub_82792050  XamInputSetState (vibration, every frame for users 0-3).
 // Outside a session every hook calls the original at once.
 
 #include "np_session.h"
@@ -138,6 +139,7 @@ extern "C" {
 REX_EXTERN(__imp__sub_824F4498);
 REX_EXTERN(__imp__sub_82792040);
 REX_EXTERN(__imp__sub_82792038);
+REX_EXTERN(__imp__sub_82792050);
 #if defined(DOA4_ROLLBACK)
 REX_EXTERN(__imp__sub_82751AF0);  // D3DDevice_CreateVertexShader(r3 = bytecode) -> r3 = process-heap ptr
 REX_EXTERN(__imp__sub_827517E8);  // D3DDevice_CreatePixelShader(r3 = bytecode) -> r3 = process-heap ptr
@@ -3049,6 +3051,11 @@ bool Active() { return g_active.load(std::memory_order_relaxed); }
 
 const FrameInput* StagedInput() { return Active() ? &S().staged : nullptr; }
 
+int VibrationPad(uint32_t user) {
+  if (!Active() || S().mode != Mode::kOnline) return int(user);
+  return rules::RumblePad(int(user), S().slot, RollbackResimActive());
+}
+
 uint32_t CurrentFrame() { return S().frame ? S().frame - 1 : 0; }
 
 static std::mutex g_pause_reset_mu;
@@ -3881,6 +3888,17 @@ REX_HOOK_RAW(sub_82792038) {
     p[16] = p[17] = p[18] = p[19] = 0xFF;  // vibration motors
   }
   ctx.r3.u64 = 0;
+}
+
+// r3 = user, r4 = X_INPUT_VIBRATION*. The game's only caller, the pad poll, ignores the result.
+REX_HOOK_RAW(sub_82792050) {
+  const int pad = doa4::np::VibrationPad(ctx.r3.u32);
+  if (pad < 0) {
+    ctx.r3.u64 = 0;
+    return;
+  }
+  ctx.r3.u64 = uint32_t(pad);
+  __imp__sub_82792050(ctx, base);
 }
 
 #if defined(DOA4_ROLLBACK)
