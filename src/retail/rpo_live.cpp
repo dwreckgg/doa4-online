@@ -3884,6 +3884,8 @@ std::string CurrentFriendToast() {
 
 void ShowToast(std::string text) { FR().store.PushToast(std::move(text), uint64_t(Now())); }
 
+static constexpr const char* kNoPublicSlotNotice = "No public slots are available in that lobby.";
+
 void PollFriends() {
   Client* c = TheClient();
   if (!c) return;
@@ -4072,10 +4074,12 @@ void PollFriends() {
             break;
           case wire::kRoomLookupStatusFull: {
             const uint32_t total_filled = uint32_t(lookup_res->filled_pub) + uint32_t(lookup_res->filled_priv);
-            const bool private_only = (lookup_res->flags & wire::kLookupFlagHasInvite) == 0 &&
-                                      total_filled < uint32_t(lookup_res->effective_cap) &&
+            const bool invited = (lookup_res->flags & wire::kLookupFlagHasInvite) != 0;
+            const bool private_only = !invited && total_filled < uint32_t(lookup_res->effective_cap) &&
                                       lookup_res->filled_priv < lookup_res->priv_slots;
-            err = private_only ? "That lobby has private slots only." : "That lobby is full.";
+            err = !invited && lookup_res->pub_slots > 0 ? kNoPublicSlotNotice
+                  : private_only                        ? "That lobby has private slots only."
+                                                        : "That lobby is full.";
             break;
           }
           case wire::kRoomLookupStatusInviteOnly:
@@ -4120,7 +4124,8 @@ void PollFriends() {
   if (pf_probe_done) {
     if (pf_grant_failed) {
       fr.store.SetJoinBusy(false);
-      fr.store.SetNotice("Could not join that lobby.", true, now_ms);
+      const bool full = pf_grant && pf_grant->status == wire::kStatusFull;  // it filled up since the lookup
+      fr.store.SetNotice(full ? kNoPublicSlotNotice : "Could not join that lobby.", true, now_ms);
     } else if (pf_grant->max_ping_ms == 0) {
       FinishFriendsJoinSuccess(fr, pf_probe_done->sid, pf_probe_done->inviter_xuid, pf_probe_done->room,
                                pf_probe_done->effective_cap, 0, std::nullopt,
