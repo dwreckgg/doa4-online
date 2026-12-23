@@ -230,8 +230,9 @@ type activeMatch struct {
 	startedB   map[uint64]bool
 	seqByUser  map[uint64]uint32
 	reports    map[uint64]uint8
+	resultAt   map[uint64]time.Time // when each finished result came in
 	departed   map[uint64]departure
-	excused    map[uint64]bool // said "the other one left" before leaving the room himself
+	excused    map[uint64]bool // went after the fight: he had claimed first, or reported long before
 	cutOff     map[uint64]bool // lost the connection at some time in the match, and with it perhaps a report
 	wasOut     map[uint64]bool // was out of the room at some time in the match: his next Start is for another one
 	backAt     map[uint64]time.Time
@@ -257,7 +258,8 @@ type departure struct {
 //     opponent was connected all the time and could have spoken.
 //
 // Someone who himself reported that the other one left, and only then left the
-// room, is never charged.
+// room, is never charged. Nor is one who went more than 20 seconds after his
+// own result: a claim against him then is false.
 func (m *activeMatch) pays(x uint64) bool {
 	d, gone := m.departed[x]
 	if !gone || m.excused[x] {
@@ -564,6 +566,7 @@ func (t *Table) Start(
 			startedB:  make(map[uint64]bool),
 			seqByUser: make(map[uint64]uint32),
 			reports:   make(map[uint64]uint8),
+			resultAt:  make(map[uint64]time.Time),
 			departed:  make(map[uint64]departure),
 			excused:   make(map[uint64]bool),
 			cutOff:    make(map[uint64]bool),
@@ -722,6 +725,7 @@ func (t *Table) Report(sid [8]byte, matchSeq uint32, sender uint64, outcome uint
 
 	// Normal outcomes: TeamAWin, TeamBWin, Draw.
 	m.reports[sender] = outcome
+	m.resultAt[sender] = t.now()
 	if outcome != wire.MatchOutcomeDraw && t.now().Sub(m.createdAt) < t.lim.MinDuration {
 		m.tooFast = true
 	}
@@ -867,6 +871,9 @@ func (t *Table) memberGone(sid [8]byte, xuid uint64, left bool) {
 				continue
 			}
 			d.at = now
+			if at, ok := m.resultAt[xuid]; ok && now.After(at.Add(postDisconnectGrace)) {
+				m.excused[xuid] = true
+			}
 		}
 		d.left = d.left || left
 		m.departed[xuid] = d

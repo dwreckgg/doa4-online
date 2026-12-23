@@ -50,6 +50,48 @@ func TestLeavingAfterTheResultIsFree(t *testing.T) {
 	wantPenalty(t, "left the fight", one(t, "30 s", d.tick(30*time.Second)), duelA, duelB)
 }
 
+// He reported his result and went more than 20 s later: the fight had long
+// ended. An opponent who kept his own result back and claims now that the other
+// one left is not believed.
+func TestLateClaimAfterTheResultIsIgnored(t *testing.T) {
+	for how, goes := range map[string]func(*Table, [8]byte, uint64){"leaves": (*Table).OnMemberLeft, "closes his game": (*Table).OnMemberLost} {
+		t.Run(how, func(t *testing.T) {
+			d := newDuel(t)
+			d.report(duelA, 1, wire.MatchOutcomeTeamAWin)
+			d.quiet("20.001 s", 20_001*time.Millisecond)
+			goes(d.tbl, d.sid, duelA)
+			d.quiet("a second later", time.Second)
+			wantUntouched(t, "claimed at once", d.report(duelB, 1, wire.MatchOutcomeForfeitByOther), duelA, duelB)
+			d.quiet("nothing left", time.Hour)
+
+			// Going 20 s after it, he may have made it up and run.
+			d = newDuel(t)
+			d.report(duelA, 1, wire.MatchOutcomeTeamAWin)
+			d.quiet("20 s", 20*time.Second)
+			goes(d.tbl, d.sid, duelA)
+			s := d.report(duelB, 1, wire.MatchOutcomeForfeitByOther)
+			if s == nil {
+				s = one(t, "his time is over", d.tick(20*time.Second))
+			}
+			wantPenalty(t, "went 20 s after his report", s, duelA, duelB)
+		})
+	}
+
+	// 2v2: his teammate, who reported nothing and is gone, still pays.
+	d := &duel{t: t, clk: newClock(), sid: [8]byte{0xDE}}
+	d.tbl = New(d.clk.now)
+	for _, x := range []uint64{1, 2} {
+		d.startAs(x, 1, ModeTag, 2, []uint64{1, 3}, []uint64{2, 4})
+	}
+	d.report(1, 1, wire.MatchOutcomeTeamAWin)
+	d.quiet("30 s", 30*time.Second)
+	d.tbl.OnMemberLeft(d.sid, 1)
+	d.tbl.OnMemberLost(d.sid, 3)
+	d.report(2, 1, wire.MatchOutcomeForfeitByOther)
+	d.quiet("19.999 s", 19_999*time.Millisecond)
+	wantPenalty(t, "tag", one(t, "20 s", d.tick(time.Millisecond)), 3, 1, 2, 4)
+}
+
 // 2v2: the word of the leaver's own teammate is no evidence against him.
 func TestOnlyAnOpponentsWordCounts(t *testing.T) {
 	start := func() *duel {
