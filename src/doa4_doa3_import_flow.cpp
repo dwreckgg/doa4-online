@@ -257,7 +257,13 @@ struct FlowBridge {
     }
     Result r = JudgeChild(lines, job->exit_code(), R.cancel.load());
     r.log = job->log_path();
-    if (r.outcome != Outcome::kReady) DropMarker(run, marker, marker_before);
+    if (r.outcome == Outcome::kReady) CheckFailures(run, r);
+    if (r.outcome == Outcome::kKeptInstalled) {
+      // The marker stays when it cannot be removed: the next start then installs the new library, as kReady says.
+      if (!DropMarker(run, marker, marker_before, "the installed costumes are kept")) r.outcome = Outcome::kReady;
+    } else if (r.outcome != Outcome::kReady) {
+      DropMarker(run, marker, marker_before, "the import did not end ready");
+    }
     {
       std::lock_guard<std::mutex> lock(R.m);
       R.job.reset();
@@ -314,17 +320,38 @@ struct FlowBridge {
     return Make(Outcome::kFailed, "the importer download ended with an unknown result");
   }
 
-  static void DropMarker(const std::shared_ptr<Run>& run, const fs::path& marker, const std::optional<Seen>& before) {
-    std::error_code ec;
-    if (!fs::exists(marker, ec)) return;
-    const std::optional<Seen> now = SeeMarker(marker);
-    if (before && now && *before == *now) return;
-    if (!fs::remove(marker, ec) || ec) {
-      PostLog(run, "could not remove " + Utf8(marker) + " (" + (ec ? ec.message() : std::string("not removed")) +
-                       "): the next start may put the unfinished import's costumes in place");
+  // As the DOA2U flow's: some costumes failed and the installed library lists more than the new one -> kKeptInstalled.
+  static void CheckFailures(const std::shared_ptr<Run>& run, Result& r) {
+    const std::optional<ImportFailures> failures = ReadFailures(r.report);
+    if (!failures) {
+      PostLog(run, "the import report " + Utf8(r.report) + " could not be read: costumes that failed are not counted");
       return;
     }
-    PostLog(run, Utf8(marker) + " removed (the import did not end ready; its doa3.new is left alone at the next start)");
+    r.failures = *failures;
+    if (!failures->any()) return;
+    PostLog(run, FailedText(*failures) + " (named in " + Utf8(r.report) + ")");
+    const std::optional<int> made = doa2u_import::CountCostumes(run->user_data / "costumes_work" / "doa3.new");
+    const std::optional<int> have = doa2u_import::CountCostumes(run->user_data / "costumes" / "doa3");
+    if (!made || !have || *made >= *have) return;
+    r.new_costumes = *made;
+    r.kept_costumes = *have;
+    r.outcome = Outcome::kKeptInstalled;
+  }
+
+  // True when no ready marker is left.
+  static bool DropMarker(const std::shared_ptr<Run>& run, const fs::path& marker, const std::optional<Seen>& before,
+                         const std::string& why) {
+    std::error_code ec;
+    if (!fs::exists(marker, ec)) return true;
+    const std::optional<Seen> now = SeeMarker(marker);
+    if (before && now && *before == *now) return false;
+    if (!fs::remove(marker, ec) || ec) {
+      PostLog(run, "could not remove " + Utf8(marker) + " (" + (ec ? ec.message() : std::string("not removed")) +
+                       "): the next start may put this import's costumes in place");
+      return false;
+    }
+    PostLog(run, Utf8(marker) + " removed (" + why + "; the new doa3.new is left alone at the next start)");
+    return true;
   }
 };
 
@@ -407,11 +434,21 @@ std::vector<std::string> ResultLinesFor(const Result& r, const fs::path& user_da
       break;
     case Outcome::kReady:
       lines.emplace_back(kReadyLine);
+      if (r.failures.any()) {
+        lines.push_back(FailedText(r.failures) + ". Importing again after the restart may fix it.");
+      }
       lines.emplace_back(kRestartLine);
       if (r.old_folders > 0) {
         lines.push_back("Earlier DOA3 costume copies in " + Utf8(user_data / "costumes_old") + " take " +
                         FormatMB(r.old_bytes) + ".");
       }
+      break;
+    case Outcome::kKeptInstalled:
+      lines.push_back(FailedText(r.failures) + ", so this import has fewer costumes (" +
+                      std::to_string(r.new_costumes) + ") than the ones you have (" + std::to_string(r.kept_costumes) +
+                      "). The ones you have stay in use.");
+      lines.emplace_back("Importing again may fix it.");
+      if (!r.log.empty()) lines.push_back("Log: " + Utf8(r.log));
       break;
     case Outcome::kCancelled:
       lines.emplace_back(kCancelledLine);
@@ -571,6 +608,8 @@ std::string_view OutcomeName(Outcome outcome) {
       return "kDownloadFailed";
     case Outcome::kUnpackFailed:
       return "kUnpackFailed";
+    case Outcome::kKeptInstalled:
+      return "kKeptInstalled";
   }
   return "kUnknown";
 }

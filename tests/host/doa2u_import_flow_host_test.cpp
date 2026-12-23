@@ -141,11 +141,15 @@ struct FakeJob : Job {
   bool until_kill = false;
   int kills_needed = 1;
   mutable size_t next = 0;
+  std::function<void()> writes;  // called at the first running() call: the files the importer leaves (N, M, its report)
   fs::path marker;  // OP-SDD39 (A I-1): non-empty: the first running() call writes it, as importer.py's write_ready
   Clock::time_point safety = Clock::now() + std::chrono::seconds(4);
   ~FakeJob() override { st->destroyed = true; }
   bool running() const override {
-    if (++st->running_calls == 1 && !marker.empty()) WriteFile(marker, "0123456789abcdef0123456789abcdef01234567\n");
+    if (++st->running_calls == 1) {
+      if (writes) writes();
+      if (!marker.empty()) WriteFile(marker, "0123456789abcdef0123456789abcdef01234567\n");
+    }
     if (next < chunks.size()) {
       std::ofstream f(log, std::ios::binary | std::ios::app);
       f << chunks[next++];
@@ -179,6 +183,7 @@ struct Fake {
   bool until_kill = false;
   int kills_needed = 1;
   std::string log_suffix;  // the job creates <stem><suffix>.log instead of the requested name
+  std::function<void()> writes;  // FakeJob::writes
   fs::path marker;         // the job writes it at its first running() call (FakeJob::marker)
   bool start_throw = false, start_null = false;
   std::shared_ptr<JobState> job = std::make_shared<JobState>();
@@ -270,6 +275,7 @@ struct Fake {
       j->exit = exit;
       j->until_kill = until_kill;
       j->kills_needed = kills_needed;
+      j->writes = writes;
       j->marker = marker;
       return j;
     };
@@ -643,7 +649,7 @@ static void TestResultLines() {
   for (Outcome o : {Outcome::kRunning, Outcome::kReady, Outcome::kCancelled, Outcome::kWrongDoa2u,
                     Outcome::kGameFilesDiffer, Outcome::kNoSpace, Outcome::kNoWriteAccess, Outcome::kReadError,
                     Outcome::kMissingImporter, Outcome::kUnsupported, Outcome::kAsciiLimit, Outcome::kFailed,
-                    Outcome::kDownloadFailed, Outcome::kUnpackFailed}) {
+                    Outcome::kDownloadFailed, Outcome::kUnpackFailed, Outcome::kKeptInstalled}) {
     CHECK(OutcomeName(o).size() > 1 && OutcomeName(o)[0] == 'k' && OutcomeName(o) != "kUnknown");
   }
   CHECK(OutcomeName(Outcome::kGameFilesDiffer) == "kGameFilesDiffer");
@@ -1935,6 +1941,268 @@ static void TestReadyMarker() {
   }
 }
 
+// ---- Failed costumes (0.4.46 review B1) ------------------------------------------------------------------------------
+// The importer's report as importer.py writes it (json.dump, indent=1, sort_keys=True; this text is json.dumps' own
+// output for a cut-down report): kas04 failed on both routes, gen03 on one, ein05 is the known skip every import has.
+// The reasons hold quotes, brackets and the word "failed", and conversions.*.totals.failed is another "failed" key.
+static const std::string kReportHead = R"JSON({
+ "actions": [],
+ "archived_previous": null,
+ "conversions": {
+  "editor": {
+   "report": "C:\\ud\\x.json",
+   "totals": {
+    "failed": 3,
+    "skipped": 1
+   }
+  }
+ },
+)JSON";
+static const std::string kReportFailed = R"JSON( "failed": [
+  {
+   "asset": "kas04",
+   "reason": "failed twice: attempt 1: \"failed\": [ ] } \\ end",
+   "route": "editor"
+  },
+  {
+   "asset": "kas04",
+   "reason": "failed twice: timeout",
+   "route": "pivot"
+  },
+  {
+   "asset": "gen03",
+   "reason": "\u00dc \"",
+   "route": "editor"
+  }
+ ],
+)JSON";
+static const std::string kReportNoneFailed = " \"failed\": [],\n";
+static const std::string kReportMid = R"JSON( "format": 1,
+ "library": {
+  "outfits": 240,
+  "per_character": {
+   "1": {
+    "outfits": 240
+   }
+  }
+ },
+)JSON";
+static const std::string kReportPlanFailures = R"JSON( "plan_failures": [
+  {
+   "character": 7,
+   "reason": "no body"
+  }
+ ],
+)JSON";
+static const std::string kReportNoPlanFailures = " \"plan_failures\": [],\n";
+static const std::string kReportTail = R"JSON( "plans_removed": true,
+ "result": "ready",
+ "seconds": 12.5,
+ "skipped": [
+  {
+   "asset": "ein05",
+   "reason": "ein05: skipped (known editor failure)",
+   "route": "editor"
+  }
+ ]
+}
+)JSON";
+static std::string ReportText(bool failed, bool plan_failures) {
+  return kReportHead + (failed ? kReportFailed : kReportNoneFailed) + kReportMid +
+         (plan_failures ? kReportPlanFailures : kReportNoPlanFailures) + kReportTail;
+}
+// A format 2 manifest with `outfits` costumes, its other lines holding the word too.
+static std::string ManifestOf(int outfits) {
+  std::string text = "doa4-costumes 2\n# outfit 9 old 1 none\nfile outfit.tpr 16 " + std::string(40, 'a') + "\n";
+  for (int i = 0; i < outfits; ++i) {
+    text += "outfit 1 kas" + std::to_string(i) + " 2 none\nbody outfit.tpr outfit.tpr\nbody default\n";
+  }
+  return text;
+}
+
+static void TestReadFailures() {
+  g_row = "read_failures";
+  const fs::path root = Fresh("failures");
+  const auto read = [&](const std::string& text) {
+    WriteFile(root / "r.json", text);
+    return ReadFailures(root / "r.json");
+  };
+  auto f = read(ReportText(true, false));
+  CHECK(f && f->costumes == 2 && f->characters == 0 && f->any());  // kas04 once, gen03; never ein05
+  f = read(ReportText(true, true));
+  CHECK(f && f->costumes == 2 && f->characters == 1 && f->any());
+  f = read(ReportText(false, true));
+  CHECK(f && f->costumes == 0 && f->characters == 1 && f->any());
+  f = read(ReportText(false, false));  // a complete import: ein05 alone is skipped
+  CHECK(f && f->costumes == 0 && f->characters == 0 && !f->any());
+  f = read("{\"failed\":[{\"asset\":\"kas04\"},{\"asset\":\"kas05\"}],\"plan_failures\":[]}");  // no white space
+  CHECK(f && f->costumes == 2);
+  // no answer: missing, empty, cut short, not JSON, not a report
+  CHECK(!ReadFailures(root / "none.json"));
+  CHECK(!ReadFailures(fs::path()));
+  CHECK(!read(""));
+  const std::string whole = ReportText(true, true);
+  CHECK(!read(whole.substr(0, whole.size() - 3)));
+  CHECK(!read(whole.substr(0, whole.size() / 3)));
+  CHECK(!read("importer: done"));
+  CHECK(!read("[]"));
+  CHECK(!read(kReportHead + kReportMid + kReportNoPlanFailures + kReportTail));  // only totals has a "failed" key
+  CHECK(!read("{\"failed\": 3, \"plan_failures\": []}"));
+  // nested deeper than any report (whole JSON, so only the depth can refuse it), and far past what a stack holds
+  const auto nested = [](size_t n) { return std::string(n, '[') + std::string(n, ']'); };
+  CHECK(read("{\"actions\": " + nested(20) + ", \"failed\": []}"));
+  CHECK(!read("{\"actions\": " + nested(100) + ", \"failed\": []}"));
+  CHECK(!read("{\"actions\": " + nested(200000) + ", \"failed\": []}"));
+}
+
+static void TestFailedText() {
+  g_row = "failed_text";
+  const auto text = [](int costumes, int characters) {
+    ImportFailures f;
+    f.costumes = costumes;
+    f.characters = characters;
+    return FailedText(f);
+  };
+  CHECK(text(1, 0) == "1 costume could not be converted");
+  CHECK(text(3, 0) == "3 costumes could not be converted");
+  CHECK(text(0, 1) == "The costumes of 1 character could not be converted");
+  CHECK(text(0, 2) == "The costumes of 2 characters could not be converted");
+  CHECK(text(1, 1) == "1 costume and all those of 1 character could not be converted");
+  CHECK(text(3, 2) == "3 costumes and all those of 2 characters could not be converted");
+  Result r;
+  r.outcome = Outcome::kReady;
+  r.failures.costumes = 3;
+  CHECK_LINES(ResultLinesFor(r, "C:/ud"),
+              (Lines{S(kReadyLine), "3 costumes could not be converted. Importing again after the restart may fix it.",
+                     S(kRestartLine)}));
+  r.outcome = Outcome::kKeptInstalled;
+  r.new_costumes = 240;
+  r.kept_costumes = 255;
+  CHECK_LINES(ResultLinesFor(r, "C:/ud"),
+              (Lines{"3 costumes could not be converted, so this import has fewer costumes (240) than the ones you have "
+                     "(255). The ones you have stay in use.",
+                     "Importing again may fix it."}));
+  r.log = "C:/ud/x.log";
+  const Lines with_log = ResultLinesFor(r, "C:/ud");
+  CHECK(with_log.size() == 3 && with_log.back() == "Log: C:/ud/x.log");
+}
+
+// One run whose importer ends ready with a new library of `made` costumes and the report `report` ("" = none written),
+// over an installed library of `have` costumes (-1 = none).
+struct FailedRun {
+  Env e;
+  Fake f;
+  std::unique_ptr<Flow> flow;
+  fs::path N, M, C;
+  FailedRun(const std::string& what, int made, int have, const std::string& report, bool image = false) {
+    e = MakeEnv(what);
+    N = e.ud / "costumes_work" / "doa2u.new";
+    M = e.ud / "costumes_work" / "doa2u.ready";
+    C = e.ud / "costumes" / "doa2u";
+    if (have >= 0) WriteFile(C / "manifest.txt", ManifestOf(have));
+    const fs::path report_path = e.ud / "costumes_work" / "doa2u-import-1.json";
+    f.chunks = {"@phase writing\n", "@phase ready\n@result ready " + doa4::Utf8Generic(report_path) + "\n"};
+    f.writes = [this, made, report, report_path] {
+      WriteFile(N / "manifest.txt", ManifestOf(made));
+      WriteFile(M, "marker of the new library\n");
+      if (!report.empty()) WriteFile(report_path, report);
+      if (hold_marker) held.open(M, std::ios::binary);
+    };
+    if (image) WriteFile(e.root / "d.iso", "x");
+    source = image ? e.root / "d.iso" : e.src;
+  }
+  fs::path source;
+  bool hold_marker = false;
+  std::ifstream held;
+  void Go() {
+    flow = std::make_unique<Flow>(f.Make());
+    flow->SetSource(source);
+    CHECK(flow->Start(e.game, e.ud, e.exe));
+    CHECK(flow->result().has_value());
+  }
+  bool Is(Outcome o) const { return flow->result() && flow->result()->outcome == o; }
+};
+
+static void TestFailedCostumes() {
+  g_row = "failed_smaller_kept";  // 4 made, 2 failed, 5 installed: the installed library stays
+  {
+    FailedRun x("failed_kept", 4, 5, ReportText(true, false), /*image=*/true);
+    const fs::path disc_file = DiscFolder(x.e.ud) / "DOA2" / "datahdd.afs";
+    WriteFile(disc_file, "kept for the retry");
+    x.Go();
+    CHECK(x.Is(Outcome::kKeptInstalled));
+    CHECK(!fs::exists(x.M));                                // the next start's swap leaves N alone
+    CHECK(ReadAll(x.N / "manifest.txt") == ManifestOf(4));  // N stays for the next import to use up
+    CHECK(ReadAll(x.C / "manifest.txt") == ManifestOf(5));
+    CHECK(x.flow->result() && x.flow->result()->failures.costumes == 2);
+    CHECK_LINES(x.flow->ResultLines(),
+                (Lines{"2 costumes could not be converted, so this import has fewer costumes (4) than the ones you have "
+                       "(5). The ones you have stay in use.",
+                       "Importing again may fix it.", "Log: " + doa4::Utf8(LogOf(x.e))}));
+    CHECK(x.flow->can_retry() && x.flow->back_offered());
+    CHECK(x.f.pending_calls == std::vector<bool>{true});  // the next start offers the import again
+    CHECK(fs::exists(disc_file));
+    CHECK(AnyHas(x.f.logs, "result kKeptInstalled"));
+  }
+  g_row = "failed_character_kept";  // a whole character missing counts as a failure too
+  {
+    FailedRun x("failed_character", 4, 5, ReportText(false, true));
+    x.Go();
+    CHECK(x.Is(Outcome::kKeptInstalled));
+    CHECK(!fs::exists(x.M));
+  }
+  g_row = "failed_not_smaller_installed";  // the same number as installed: put in place as always, and told
+  {
+    FailedRun x("failed_equal", 5, 5, ReportText(true, false));
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(ReadAll(x.M) == "marker of the new library\n");
+    CHECK_LINES(x.flow->ResultLines(),
+                (Lines{S(kReadyLine), "2 costumes could not be converted. Importing again after the restart may fix it.",
+                       S(kRestartLine)}));
+    CHECK(x.f.pending_calls == (std::vector<bool>{true, false}));
+  }
+  g_row = "failed_nothing_installed";
+  {
+    FailedRun x("failed_first", 4, -1, ReportText(true, false));
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(fs::exists(x.M));
+    CHECK(AnyHas(x.flow->ResultLines(), "2 costumes could not be converted."));
+  }
+  g_row = "smaller_without_failures";  // another source picked on purpose: installed, no word of failures
+  {
+    FailedRun x("smaller_clean", 1, 5, ReportText(false, false));
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(fs::exists(x.M));
+    CHECK_LINES(x.flow->ResultLines(), (Lines{S(kReadyLine), S(kRestartLine)}));
+  }
+  g_row = "failed_report_missing";  // no report: today's text and a log line
+  {
+    FailedRun x("failed_no_report", 4, 5, "");
+    x.Go();
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(fs::exists(x.M));
+    CHECK_LINES(x.flow->ResultLines(), (Lines{S(kReadyLine), S(kRestartLine)}));
+    CHECK(AnyHas(x.f.logs, "doa2u-import-1.json could not be read"));
+  }
+#if defined(_WIN32)
+  g_row = "failed_marker_held";  // M cannot be removed: the next start will install N, so the text must say that
+  {
+    FailedRun x("failed_held", 4, 5, ReportText(true, false));
+    x.hold_marker = true;
+    x.Go();
+    CHECK(x.held.is_open());
+    CHECK(fs::exists(x.M));
+    CHECK(x.Is(Outcome::kReady));
+    CHECK(AnyHas(x.flow->ResultLines(), S(kReadyLine)));
+    CHECK(AnyHas(x.f.logs, "could not remove"));
+    x.held.close();
+  }
+#endif
+}
+
 // ---- The importer download (importer download plan Task 3) --------------------------------------------------------------
 namespace dl = doa4::doa2u_importer;
 using GetOutcome = dl::GetResult::Outcome;
@@ -2653,6 +2921,9 @@ int main() {
   TestQueuedEdges();
   TestBackOffered();
   TestReadyMarker();
+  TestReadFailures();
+  TestFailedText();
+  TestFailedCostumes();
   TestDownloadAgreement();
   TestReimportNotePin();
   TestDownloadProgressTexts();

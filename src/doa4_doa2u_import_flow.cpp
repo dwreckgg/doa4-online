@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
@@ -12,10 +13,12 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <set>
 #include <system_error>
 #include <thread>
 
 #include "doa4_doa2u_import_runner.h"
+#include "doa4_doa2u_import_swap.h"
 #include "doa4_utf8.h"
 
 namespace doa4::doa2u_import {
@@ -296,7 +299,13 @@ struct FlowBridge {
     }
     Result r = JudgeChild(lines, job->exit_code(), R.cancel.load());
     r.log = job->log_path();
-    if (r.outcome != Outcome::kReady) DropMarker(run, marker, marker_before);
+    if (r.outcome == Outcome::kReady) CheckFailures(run, r);
+    if (r.outcome == Outcome::kKeptInstalled) {
+      // The marker stays when it cannot be removed: the next start then installs the new library, as kReady says.
+      if (!DropMarker(run, marker, marker_before, "the installed costumes are kept")) r.outcome = Outcome::kReady;
+    } else if (r.outcome != Outcome::kReady) {
+      DropMarker(run, marker, marker_before, "the import did not end ready");
+    }
     {
       std::lock_guard<std::mutex> lock(R.m);
       R.job.reset();
@@ -356,6 +365,26 @@ struct FlowBridge {
     return Make(Outcome::kFailed, "the importer download ended with an unknown result");
   }
 
+  // 0.4.46 review B1: a ready run can have failed costumes (importer.py refuses only when no outfit survives). Reads the
+  // report into r.failures; when some failed and the installed library lists more costumes than the new one, r becomes
+  // kKeptInstalled. Without a readable report nothing is known: r stays as it is, with a log line.
+  static void CheckFailures(const std::shared_ptr<Run>& run, Result& r) {
+    const std::optional<ImportFailures> failures = ReadFailures(r.report);
+    if (!failures) {
+      PostLog(run, "the import report " + Utf8(r.report) + " could not be read: costumes that failed are not counted");
+      return;
+    }
+    r.failures = *failures;
+    if (!failures->any()) return;
+    PostLog(run, FailedText(*failures) + " (named in " + Utf8(r.report) + ")");
+    const std::optional<int> made = CountCostumes(run->user_data / "costumes_work" / "doa2u.new");
+    const std::optional<int> have = CountCostumes(run->user_data / "costumes" / "doa2u");
+    if (!made || !have || *made >= *have) return;
+    r.new_costumes = *made;
+    r.kept_costumes = *have;
+    r.outcome = Outcome::kKeptInstalled;
+  }
+
   // OP-SDD39 (final review A, I-1). importer.py writes M (version file, then M) before its sweep and its "@result
   // ready"; a cancel, a game exit (Shutdown's cancel) or a failure after that point is judged kCancelled / kFailed
   // with "Nothing was changed", yet CompleteSwapAtStart would put N in place at the next start. So once a started
@@ -366,17 +395,20 @@ struct FlowBridge {
   // (refused until kResult, and for good after Shutdown) can overlap it. A worker Shutdown abandoned (detached) still
   // removes M when it gets here, inside this process's life only: it dies with the process. Not covered: the process
   // ending before the worker gets here (the detach case); then M stays and the next start installs the N it names.
-  static void DropMarker(const std::shared_ptr<Run>& run, const fs::path& marker, const std::optional<Seen>& before) {
+  // `why` goes to the log. True when no M is left.
+  static bool DropMarker(const std::shared_ptr<Run>& run, const fs::path& marker, const std::optional<Seen>& before,
+                         const std::string& why) {
     std::error_code ec;
-    if (!fs::exists(marker, ec)) return;
+    if (!fs::exists(marker, ec)) return true;
     const std::optional<Seen> now = SeeMarker(marker);
-    if (before && now && *before == *now) return;
+    if (before && now && *before == *now) return false;
     if (!fs::remove(marker, ec) || ec) {
       PostLog(run, "could not remove " + Utf8(marker) + " (" + (ec ? ec.message() : std::string("not removed")) +
-                       "): the next start may put the unfinished import's costumes in place");
-      return;
+                       "): the next start may put this import's costumes in place");
+      return false;
     }
-    PostLog(run, Utf8(marker) + " removed (the import did not end ready; its doa2u.new is left alone at the next start)");
+    PostLog(run, Utf8(marker) + " removed (" + why + "; the new doa2u.new is left alone at the next start)");
+    return true;
   }
 };
 
@@ -453,6 +485,136 @@ Outcome OutcomeForRefusal(std::string_view code) {
   return Outcome::kFailed;  // locked, other, and any code a newer importer adds
 }
 
+namespace {
+
+// Just enough JSON to find two lists in the importer's report. Each call reads one value (or the member and item starts
+// of one) at the cursor and answers false when the text is not JSON or is nested deeper than any report.
+class JsonReader {
+ public:
+  explicit JsonReader(std::string_view text) : text_(text) {}
+
+  // fn(key) must read the member's value; false from it stops the walk. Keys and strings keep their escapes.
+  bool Object(const std::function<bool(const std::string&)>& fn) {
+    return List('{', '}', [&] {
+      std::string key;
+      return String(&key) && Take(':') && fn(key);
+    });
+  }
+  bool Array(const std::function<bool()>& fn) { return List('[', ']', fn); }
+  bool String(std::string* out) {
+    if (!Take('"')) return false;
+    const size_t start = at_;
+    for (; at_ < text_.size(); ++at_) {
+      if (text_[at_] == '\\') {
+        ++at_;  // the escaped character, a quote among them
+      } else if (text_[at_] == '"') {
+        if (out) *out = std::string(text_.substr(start, at_ - start));
+        ++at_;
+        return true;
+      }
+    }
+    return false;
+  }
+  bool Skip() {
+    switch (Peek()) {
+      case '{':
+        return Object([this](const std::string&) { return Skip(); });
+      case '[':
+        return Array([this] { return Skip(); });
+      case '"':
+        return String(nullptr);
+      default: {  // a number, true, false or null
+        const size_t start = at_;
+        while (at_ < text_.size() && (std::isalnum(static_cast<unsigned char>(text_[at_])) || text_[at_] == '-' ||
+                                      text_[at_] == '+' || text_[at_] == '.')) {
+          ++at_;
+        }
+        return at_ > start;
+      }
+    }
+  }
+  char Peek() {
+    while (at_ < text_.size() && std::string_view(" \t\r\n").find(text_[at_]) != std::string_view::npos) ++at_;
+    return at_ < text_.size() ? text_[at_] : '\0';
+  }
+
+ private:
+  static constexpr int kMaxDepth = 64;
+  bool Take(char c) {
+    if (Peek() != c) return false;
+    ++at_;
+    return true;
+  }
+  bool List(char open, char close, const std::function<bool()>& item) {
+    if (depth_ >= kMaxDepth || !Take(open)) return false;
+    ++depth_;
+    bool ok = Take(close);
+    if (!ok) {
+      do {
+        if (!item()) return false;
+      } while (Take(','));
+      ok = Take(close);
+    }
+    --depth_;
+    return ok;
+  }
+
+  std::string_view text_;
+  size_t at_ = 0;
+  int depth_ = 0;
+};
+
+std::string Count(int n, const char* what) { return std::to_string(n) + " " + what + (n == 1 ? "" : "s"); }
+
+}  // namespace
+
+std::optional<ImportFailures> ReadFailures(const fs::path& report) {
+  std::ifstream in(report, std::ios::binary);
+  if (!in) return std::nullopt;
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  ImportFailures out;
+  std::set<std::string> assets;
+  bool failed_seen = false;
+  JsonReader json(text);
+  const bool ok = json.Object([&](const std::string& key) {
+    if (key == "failed") {
+      failed_seen = true;
+      return json.Array([&] {
+        return json.Object([&](const std::string& field) {
+          std::string asset;
+          if (field != "asset" || json.Peek() != '"') return json.Skip();
+          if (!json.String(&asset)) return false;
+          assets.insert(asset);
+          return true;
+        });
+      });
+    }
+    if (key == "plan_failures") {
+      return json.Array([&] {
+        ++out.characters;
+        return json.Skip();
+      });
+    }
+    return json.Skip();
+  });
+  if (!ok || !failed_seen) return std::nullopt;
+  out.costumes = int(assets.size());
+  return out;
+}
+
+std::string FailedText(const ImportFailures& f) {
+  const std::string characters = Count(f.characters, "character");
+  std::string who;
+  if (f.characters == 0) {
+    who = Count(f.costumes, "costume");
+  } else if (f.costumes == 0) {
+    who = "The costumes of " + characters;
+  } else {
+    who = Count(f.costumes, "costume") + " and all those of " + characters;
+  }
+  return who + " could not be converted";
+}
+
 std::vector<std::string> ResultLinesFor(const Result& r, const fs::path& user_data) {
   std::vector<std::string> lines;
   const auto with_detail = [&](const std::string& head) {
@@ -463,11 +625,21 @@ std::vector<std::string> ResultLinesFor(const Result& r, const fs::path& user_da
       break;
     case Outcome::kReady:
       lines.emplace_back(kReadyLine);
+      if (r.failures.any()) {
+        lines.push_back(FailedText(r.failures) + ". Importing again after the restart may fix it.");
+      }
       lines.emplace_back(kRestartLine);
       if (r.old_folders > 0) {
         lines.push_back("Earlier DOA2U costume copies in " + Utf8(user_data / "costumes_old") + " take " +
                         FormatMB(r.old_bytes) + ".");
       }
+      break;
+    case Outcome::kKeptInstalled:
+      lines.push_back(FailedText(r.failures) + ", so this import has fewer costumes (" +
+                      std::to_string(r.new_costumes) + ") than the ones you have (" + std::to_string(r.kept_costumes) +
+                      "). The ones you have stay in use.");
+      lines.emplace_back("Importing again may fix it.");
+      if (!r.log.empty()) lines.push_back("Log: " + Utf8(r.log));
       break;
     case Outcome::kCancelled:
       lines.emplace_back(kCancelledLine);
@@ -668,6 +840,8 @@ std::string_view OutcomeName(Outcome outcome) {
       return "kDownloadFailed";
     case Outcome::kUnpackFailed:
       return "kUnpackFailed";
+    case Outcome::kKeptInstalled:
+      return "kKeptInstalled";
   }
   return "kUnknown";
 }

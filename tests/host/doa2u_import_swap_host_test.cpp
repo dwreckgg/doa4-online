@@ -181,6 +181,26 @@ void TestMarkerTable() {
   CHECK(!imp::MarkerMatches(dir / "no_such_M", dir / "N"));
 }
 
+// ---- the costumes a library lists --------------------------------------------------------------------------------
+
+void TestCountCostumes() {
+  Group("CountCostumes: outfit lines of format 2, costume lines of format 1");
+  const fs::path row = Row("count");
+  const auto count = [&](const std::string& text) {
+    WriteAll(row / "manifest.txt", text);
+    return imp::CountCostumes(row);
+  };
+  CHECK(count("doa4-costumes 2\nfile outfit 16 x\npart 1 h0 a b ORIGINAL\noutfit 1 kas01 2 h0\nbody a b\nbody default\n"
+              "outfit 1 kas02 1 none\nbody a b\npackage a surface=outfit\n") == 2);
+  CHECK(count("doa4-costumes 2\r\n# outfit\r\noutfit 1 kas01 1 none\r\nbody a b\r\n\r\n") == 1);  // CRLF, a comment
+  CHECK(count("doa4-costumes 2\noutfit 1 kas01 1 none") == 1);                                    // no last line end
+  CHECK(count("doa4-costumes 2\noutfits 3\noutfit\t1 a 1 none\n outfit 1 b 1 none\n") == 2);      // whole words
+  CHECK(count("doa4-costumes 1\ncostume 1 0 a x 1 y z 1 y\ncostume 1 0 b x 1 y z 1 y\n") == 2);
+  CHECK(count("doa4-costumes 2\n") == 0);
+  CHECK(count("") == 0);
+  CHECK(!imp::CountCostumes(row / "no_such_folder"));
+}
+
 // ---- the swap table ----------------------------------------------------------------------------------------------
 
 void TestNWithMatchingMNoC() {
@@ -706,6 +726,7 @@ int main() {
     return 1;
   }
   TestMarkerTable();
+  TestCountCostumes();
   TestNWithMatchingMNoC();
   TestNWithMatchingMAndC();
   TestMWithoutN();

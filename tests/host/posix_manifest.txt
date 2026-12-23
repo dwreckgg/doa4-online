@@ -55,7 +55,7 @@ doa2u_arms | tests/host/doa2u_arms_host_test.cpp src/doa4_doa2u_arms.cpp | -D_GL
 doa2u_chain | tests/host/doa2u_chain_host_test.cpp src/doa2u_chain.cpp | -D_GLIBCXX_ASSERTIONS
 doa2u_eyes | tests/host/doa2u_eyes_host_test.cpp src/doa4_doa2u_eyes.cpp | -D_GLIBCXX_ASSERTIONS
 doa2u_import_disc | tests/host/doa2u_import_disc_host_test.cpp src/doa4_doa2u_import_disc.cpp src/doa4_xdvdfs.cpp | -D_GLIBCXX_ASSERTIONS
-doa2u_import_flow | tests/host/doa2u_import_flow_host_test.cpp src/doa4_doa2u_import_flow.cpp src/doa4_doa2u_import_runner.cpp src/doa4_doa2u_importer_get.cpp | -D_GLIBCXX_ASSERTIONS
+doa2u_import_flow | tests/host/doa2u_import_flow_host_test.cpp src/doa4_doa2u_import_flow.cpp src/doa4_doa2u_import_runner.cpp src/doa4_doa2u_importer_get.cpp src/doa4_doa2u_import_swap.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp | -D_GLIBCXX_ASSERTIONS
 doa2u_import_runner | tests/host/doa2u_import_runner_host_test.cpp src/doa4_doa2u_import_runner.cpp | -D_GLIBCXX_ASSERTIONS
 doa2u_import_swap | tests/host/doa2u_import_swap_host_test.cpp src/doa4_doa2u_import_swap.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp | -D_GLIBCXX_ASSERTIONS
 doa2u_neck | tests/host/doa2u_neck_host_test.cpp src/doa4_doa2u_neck.cpp | -D_GLIBCXX_ASSERTIONS

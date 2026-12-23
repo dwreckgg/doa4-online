@@ -114,11 +114,15 @@ struct FakeJob : Job {
   bool until_kill = false;
   int kills_needed = 1;
   mutable size_t next = 0;
+  std::function<void()> writes;  // the files the importer leaves, at the first running() call
   fs::path marker;
   Clock::time_point safety = Clock::now() + std::chrono::seconds(4);
   ~FakeJob() override { st->destroyed = true; }
   bool running() const override {
-    if (++st->running_calls == 1 && !marker.empty()) WriteFile(marker, "0123456789abcdef0123456789abcdef01234567\n");
+    if (++st->running_calls == 1) {
+      if (writes) writes();
+      if (!marker.empty()) WriteFile(marker, "0123456789abcdef0123456789abcdef01234567\n");
+    }
     if (next < chunks.size()) {
       std::ofstream f(log, std::ios::binary | std::ios::app);
       f << chunks[next++];
@@ -151,6 +155,7 @@ struct Fake {
   bool until_kill = false;
   int kills_needed = 1;
   std::string log_suffix;
+  std::function<void()> writes;
   fs::path marker;
   bool start_throw = false, start_null = false;
   std::shared_ptr<JobState> job = std::make_shared<JobState>();
@@ -232,6 +237,7 @@ struct Fake {
       j->exit = exit;
       j->until_kill = until_kill;
       j->kills_needed = kills_needed;
+      j->writes = writes;
       j->marker = marker;
       return j;
     };
@@ -1416,6 +1422,68 @@ static void TestEdgeBehaviors() {
   }
 }
 
+// ---- Failed costumes (0.4.46 review B1; the report reader and the texts' plurals are the DOA2U suite's rows) ----------
+static std::string ReportText(bool failed) {
+  return std::string("{\n \"failed\": [") +
+         (failed ? "\n  {\n   \"asset\": \"kas04\",\n   \"reason\": \"failed twice\",\n   \"route\": \"editor\"\n  }\n " : "") +
+         "],\n \"plan_failures\": [],\n \"result\": \"ready\",\n \"skipped\": []\n}\n";
+}
+static std::string ManifestOf(int outfits) {
+  std::string text = "doa4-costumes 2\n";
+  for (int i = 0; i < outfits; ++i) text += "outfit 1 kas" + std::to_string(i) + " 1 none\nbody a.tpr a.cat\n";
+  return text;
+}
+
+static void TestFailedCostumes() {
+  struct Case {
+    const char* row;
+    int made, have;
+    std::string report;
+    Outcome want;
+    Lines lines;  // the log line of kKeptInstalled is added below
+  };
+  const std::vector<Case> cases = {
+      {"failed_smaller_kept", 4, 5, ReportText(true), Outcome::kKeptInstalled,
+       {"1 costume could not be converted, so this import has fewer costumes (4) than the ones you have (5). The ones you "
+        "have stay in use.",
+        "Importing again may fix it."}},
+      {"failed_not_smaller", 5, 5, ReportText(true), Outcome::kReady,
+       {S(kReadyLine), "1 costume could not be converted. Importing again after the restart may fix it.",
+        S(kRestartLine)}},
+      {"smaller_without_failures", 1, 5, ReportText(false), Outcome::kReady, {S(kReadyLine), S(kRestartLine)}},
+      {"failed_report_missing", 4, 5, "", Outcome::kReady, {S(kReadyLine), S(kRestartLine)}},
+  };
+  for (const Case& c : cases) {
+    g_row = c.row;
+    Env e = MakeEnv(c.row);
+    const fs::path work = e.ud / "costumes_work", report = work / "doa3-import-1.json";
+    WriteFile(e.ud / "costumes" / "doa3" / "manifest.txt", ManifestOf(c.have));
+    Fake f;
+    f.chunks = {"@phase ready\n@result ready " + doa4::Utf8Generic(report) + "\n"};
+    f.writes = [&] {
+      WriteFile(work / "doa3.new" / "manifest.txt", ManifestOf(c.made));
+      WriteFile(work / "doa3.ready", "marker\n");
+      if (!c.report.empty()) WriteFile(report, c.report);
+    };
+    Flow flow(f.Make());
+    flow.SetSource(e.src);
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == c.want);
+    const bool kept = c.want == Outcome::kKeptInstalled;
+    CHECK(fs::exists(work / "doa3.ready") == !kept);
+    CHECK(ReadAll(work / "doa3.new" / "manifest.txt") == ManifestOf(c.made));
+    CHECK(ReadAll(e.ud / "costumes" / "doa3" / "manifest.txt") == ManifestOf(c.have));
+    Lines want = c.lines;
+    if (kept) want.push_back("Log: " + doa4::Utf8(LogOf(e)));
+    CHECK_LINES(flow.ResultLines(), want);
+    CHECK(flow.can_retry() == kept && flow.back_offered() == kept);
+    CHECK(f.pending_calls == (kept ? std::vector<bool>{true} : std::vector<bool>{true, false}));
+    CHECK(AnyHas(f.logs, "doa3-import-1.json could not be read") == c.report.empty());
+  }
+  g_row = "kept_name";
+  CHECK(OutcomeName(Outcome::kKeptInstalled) == "kKeptInstalled");
+}
+
 int main() {
   TestTexts();
   TestDecideStartup();
@@ -1432,6 +1500,7 @@ int main() {
   TestIsoAndDiscPolicy();
   TestStartChecksAndQueue();
   TestReadyMarkerAndShutdown();
+  TestFailedCostumes();
   TestOldBytes();
   TestSharedDownloadAndExtractCancel();
   TestEdgeBehaviors();

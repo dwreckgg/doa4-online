@@ -27,6 +27,7 @@
 #include <ctime>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 
 namespace doa4::doa2u_import {
@@ -47,6 +48,10 @@ std::string CompleteSwapAtStart(const std::filesystem::path& user_data, std::fun
 
 // importer.py's M check (leftovers, step 3): see above.
 bool MarkerMatches(const std::filesystem::path& marker, const std::filesystem::path& new_folder);
+
+// How many costumes a library folder lists: the `outfit` lines of its manifest.txt (format 2) or its `costume` lines
+// (format 1; doa4_library.h). nullopt when it has no manifest.txt that can be read.
+std::optional<int> CountCostumes(const std::filesystem::path& folder);
 
 // importer.py's free_name(folder, base): <folder>/<base>, or the first of <base>-1, <base>-2, ... that does not exist.
 std::filesystem::path FreeName(const std::filesystem::path& folder, const std::string& base);

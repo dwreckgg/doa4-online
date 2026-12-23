@@ -26,10 +26,12 @@ using Job = doa2u_import::Job;
 using StartJobFn = doa2u_import::StartJobFn;
 using GetImporterFn = doa2u_import::GetImporterFn;
 using EtaSample = doa2u_import::EtaSample;
+using ImportFailures = doa2u_import::ImportFailures;
 
 using doa2u_import::EtaFromSamples;
 using doa2u_import::EtaSeconds;
 using doa2u_import::EtaText;
+using doa2u_import::FailedText;
 using doa2u_import::FormatMB;
 using doa2u_import::kEtaMaxS;
 using doa2u_import::kEtaMinJobs;
@@ -37,6 +39,7 @@ using doa2u_import::kEtaMinS;
 using doa2u_import::kEtaWindowS;
 using doa2u_import::kWindows;
 using doa2u_import::PythonExe;
+using doa2u_import::ReadFailures;
 using doa2u_import::ReadLibraryVersion;
 using doa2u_import::StartChildJob;
 using doa2u_import::SteadySeconds;
@@ -84,7 +87,8 @@ enum class Outcome {
   kAsciiLimit,
   kFailed,
   kDownloadFailed,
-  kUnpackFailed
+  kUnpackFailed,
+  kKeptInstalled  // the import ended ready, but some costumes failed and the library in use has more: that one stays
 };
 enum class Stage { kChoose, kQueued, kRunning, kResult };
 
@@ -99,6 +103,8 @@ struct Result {
   std::filesystem::path space_folder;
   std::string asset;
   doa2u_importer::FailCause cause = doa2u_importer::FailCause::kNone;
+  ImportFailures failures;                  // kReady and kKeptInstalled: what the report says failed
+  int new_costumes = 0, kept_costumes = 0;  // kKeptInstalled: this import's costumes, and those of the library kept
 };
 
 struct Progress {

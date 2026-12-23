@@ -16,7 +16,11 @@
 // importer's --doa2u); (2) StartJobFn inside a try (a throw or a null job is kFailed); (3) every poll_ms: read the
 // job's log_path() (the name the job actually created) with LogTail, parse each whole line with ParseAtLine, and on
 // a cancel kill the job once; once the process has ended, one last read, then JudgeChild. A torn last line (no LF)
-// is never read, so it counts as absent. (4) The disc folder <ud>/costumes_work/doa2u-disc is removed at kReady,
+// is never read, so it counts as absent. A ready run's report is then read for failed costumes (ReadFailures): when some
+// failed and the library in <ud>/costumes/doa2u lists more costumes than the new one, the ready marker is removed, so
+// the next start leaves the new library alone in costumes_work/doa2u.new (the next import moves it to costumes_old), and
+// the result is kKeptInstalled. A smaller library without failures (another source, picked on purpose) is put in place
+// as always. (4) The disc folder <ud>/costumes_work/doa2u-disc is removed at kReady,
 // kWrongDoa2u and kGameFilesDiffer (whatever the source; plan-check S8 and the Task 4 carry), kept otherwise; at kReady
 // the bytes under <ud>/costumes_old/doa2u* are summed for the result screen (spec 11.4). (5) The result is posted.
 //
@@ -98,9 +102,25 @@ enum class Outcome {
   kAsciiLimit,  // OP5; no producer yet: spec 11.6's fallback comes only if Task 7 Run 1 needs it
   kFailed,
   kDownloadFailed,  // the importer download (GetResult kDownloadFailed): detail = the reason, asset = the pin's name
-  kUnpackFailed     // the importer download's unpack or swap (GetResult kUnpackFailed): detail = the entry or reason
+  kUnpackFailed,    // the importer download's unpack or swap (GetResult kUnpackFailed): detail = the entry or reason
+  kKeptInstalled    // the import ended ready, but some costumes failed and the library in use has more: that one stays
 };
 enum class Stage { kChoose, kQueued, kRunning, kResult };
+
+// What the importer's report (the path on its "@result ready" line) says went wrong: the different costumes of its
+// "failed" list (one that failed on both routes counts once) and its "plan_failures" (one entry for each character
+// whose costumes were all left out). Its "skipped" list is not counted: it only ever holds ein05, whose conversion is
+// known to fail (convert.py EIN05_SKIP), so a complete import has that entry too.
+struct ImportFailures {
+  int costumes = 0;
+  int characters = 0;
+  bool any() const { return costumes > 0 || characters > 0; }
+};
+// nullopt when the report is missing, is not JSON or has no "failed" list.
+std::optional<ImportFailures> ReadFailures(const std::filesystem::path& report);
+// "3 costumes could not be converted", "The costumes of 1 character could not be converted", or "3 costumes and all
+// those of 1 character could not be converted".
+std::string FailedText(const ImportFailures& failures);
 
 struct Result {
   Outcome outcome = Outcome::kRunning;
@@ -114,6 +134,8 @@ struct Result {
   std::string asset;                      // kDownloadFailed: the pin's asset name (the manual route's file)
   // kDownloadFailed / kUnpackFailed: GetResult::cause, copied by the worker; picks ResultLinesFor's advice sentence
   doa2u_importer::FailCause cause = doa2u_importer::FailCause::kNone;
+  ImportFailures failures;                  // kReady and kKeptInstalled: what the report says failed
+  int new_costumes = 0, kept_costumes = 0;  // kKeptInstalled: this import's costumes, and those of the library kept
 };
 
 // What the worker shows while it runs. step kImporter carries the importer's last @phase word and @progress numbers

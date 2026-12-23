@@ -78,6 +78,20 @@ bool MarkerMatches(const fs::path& marker, const fs::path& new_folder) {
   return hex && first == *hex;
 }
 
+std::optional<int> CountCostumes(const fs::path& folder) {
+  std::ifstream in(folder / "manifest.txt", std::ios::binary);
+  if (!in) return std::nullopt;
+  int count = 0;
+  for (std::string line; std::getline(in, line);) {
+    const size_t start = line.find_first_not_of(" \t");
+    if (start == std::string::npos) continue;
+    const std::string word = line.substr(start, line.find_first_of(" \t\r", start) - start);
+    if (word == "outfit" || word == "costume") ++count;
+  }
+  if (in.bad()) return std::nullopt;
+  return count;
+}
+
 fs::path FreeName(const fs::path& folder, const std::string& base) {
   // importer.py: path, n = os.path.join(folder, base + ext), 0
   //              while os.path.lexists(path): n += 1; path = os.path.join(folder, "%s-%d%s" % (base, n, ext))
