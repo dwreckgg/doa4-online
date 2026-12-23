@@ -121,16 +121,17 @@ std::array<uint8_t, kRbCapBytes> PackRbCap(uint8_t window);
 bool IsRbCapPacket(std::span<const uint8_t> d);
 std::optional<uint8_t> ParseRbCap(std::span<const uint8_t> d);
 
-// Three-zone drift-free frame-period pacer:
+// Three-zone frame-period pacer:
 //   - Returns 0 if min_remote_max_frame == 0.
 //   - When max_rtt_ms is std::nullopt (unknown RTT during e.g. a 3s relay<->direct switch), holds exact 16667 us
 //     without corrupting *ema_ahead.
 //   - Estimates raw_ahead = (local_tick - (min_remote_max_frame - delay)) - rtt_ms / 33.333f.
-//     Because remote sends send_tick = (remote_tick + 1) + delay, E[raw_ahead] == 0.0 for synced peers,
-//     and two synced peers in any phase alignment can never both exceed +0.50f simultaneously.
+//     Because remote sends send_tick = (remote_tick + 1) + delay, raw_ahead is about 0 for synced peers. It is an
+//     estimate: in a model of two peers without vsync (2026-12-23, 1180 cases of delay, frame work and offset) both ran
+//     fast in 60 cases (up to 62.5 fps) and both a little slow in 24 (down to 59.72 fps).
 //   - Smooths into *ema_ahead (0.85 / 0.15).
 //   - Behind (<= -0.75f) -> 16000 us gentle catch-up (~62.5 Hz);
-//     deadband (-0.75f, +0.60f) -> 16667 us (exact 60.000 Hz, zero runaway drift);
+//     deadband (-0.75f, +0.60f) -> 16667 us (60 Hz);
 //     ahead (>= +0.60f) -> 16667 + clamp(lround((ahead - 0.60) * 550), 0, 1500).
 int ComputeFramePaceUs(uint32_t local_tick, uint32_t min_remote_max_frame, uint32_t delay,
                        std::optional<uint32_t> max_rtt_ms, float* ema_ahead);

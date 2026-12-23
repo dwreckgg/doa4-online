@@ -12,7 +12,8 @@
 //
 // Environment, read once at start:
 //   DOA4_NATIVE_HOT         unset or 1: on; 0: off (fall back to recompiled functions)
-//   DOA4_NATIVE_HOT_VERIFY  1: run both native and recompiled on every call and log any mismatch
+//   DOA4_NATIVE_HOT_VERIFY  1: run both native and recompiled on every call of sub_82311FA8 and sub_82627E08 and log any
+//                           mismatch; the other hooks have no such check
 
 #include <simde/x86/sse4.1.h>
 
@@ -1040,7 +1041,7 @@ void NativeCollisionLoop(PPCContext& ctx, uint8_t* base) {
     const uint32_t fn = LoadU32(base, kColliderTable + (collider_type << 2));
     ctx.r3.u64 = frame + 96u;
     ctx.r4.u64 = list_ptr + 4u;
-    ctx.lr = 0x82339654u;
+    ctx.lr = 0x82339650u;
     REX_CALL_INDIRECT_FUNC(fn);
 
     list_ptr += 28u;

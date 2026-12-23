@@ -1,6 +1,7 @@
 // Third-party code: DOA2U import patch (2026-11-04), used in DOA4 Online with its authors' permission; see THIRD_PARTY_NOTICES.md.
 #include "generated/default/dead_or_alive_4_funcs.h"
 #include "doa2u_runtime.h"
+#include "net/np_session.h"
 #include "retail/rpo_rollback_runtime.h"
 #include "rollback/rb_announce.h"
 #include "doa2u_bridge.h"
@@ -1891,7 +1892,7 @@ bool head_chain(PPCContext& ctx,uint8_t* base,uint32_t descriptor,bool reset) {
   }
 }
 void draw(PPCContext& ctx,uint8_t* base,uint32_t target,uint32_t composed) {
-  if (doa4::rpo::rollback::GpuDiscardActive()) return;
+  if (doa4::rpo::rollback::GpuDiscardActive() || doa4::np::RollbackResimActive()) return;  // a re-simulated frame
   const uint32_t holder=REX_LOAD_U32(0x8302B908);
   if(!holder) return;
   const uint32_t model=REX_LOAD_U32(holder);

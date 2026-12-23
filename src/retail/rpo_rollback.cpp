@@ -37,10 +37,9 @@ int ComputeFramePaceUs(uint32_t local_tick, uint32_t min_remote_max_frame, uint3
   const float raw_ahead = static_cast<float>(static_cast<double>(local_tick) - est_remote_tick - one_way_frames);
   const float smoothed = 0.85f * (*ema_ahead) + 0.15f * raw_ahead;
   *ema_ahead = smoothed;
-  // Deadband (-0.75f, +0.60f) holds exact 16,667 us (60.000 Hz) via the phase-locked deadline pacer so synced peers
-  // never drift into runaway >60 Hz bursts after a rollback and never mutually brake each other (max equal-phase
-  // raw_ahead for synced peers is < +0.50f). Catch-up activates only when genuinely behind (<= -0.75f), and gentle
-  // braking starts at +0.60f so a leading peer never pins +1.8 frames ahead.
+  // The deadband (-0.75f, +0.60f) holds 16,667 us (60 Hz), so that peers that are about level neither speed up nor
+  // brake. Catch-up starts at -0.75f, gentle braking at +0.60f. Both peers can still do the same thing at once: see the
+  // header.
   if (smoothed <= -0.75f) return 16000;
   if (smoothed < 0.60f) return 16667;
   const int extra = std::clamp(static_cast<int>(std::lround((static_cast<double>(smoothed) - 0.60) * 550.0)), 0, 1500);
