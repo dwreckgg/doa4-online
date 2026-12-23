@@ -221,6 +221,8 @@ struct CarrierCounters {
   uint32_t input_forged = 0;   // type-9 datagrams (plain or bundle) naming a sender that is not `from`: dropped whole
   uint32_t spectator_resends = 0;  // staggered plain 0x29D spectator resends sent
   uint32_t keepalive_resends = 0;  // staggered plain 0x15 room-keepalive resends sent
+  uint32_t join_resends = 0;       // copies of our join request or accept sent after the first (rpo_match.h IsJoinPacket)
+  uint32_t join_dups = 0;          // copies of a member's that the game had already (not counted in DroppedTotal)
   uint32_t pre_probes_answered = 0;  // creator KindPreProbe replies echoed
   uint32_t pre_probes_dropped = 0;   // invalid or rate-limited creator KindPreProbe datagrams
   uint32_t DroppedTotal() const {

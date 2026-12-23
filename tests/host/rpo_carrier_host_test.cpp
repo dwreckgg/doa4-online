@@ -4082,6 +4082,110 @@ int main() {
 
     r.car.Stop();
   }
+  {  // A join survives lost datagrams: the request and the accept leave again 200, 500, 1000 and 2000 ms later, the game on
+     // the other side sees each once, whatever the carrier's K. Wrong versions: sent once; copies handed to the game (its
+     // host removes and adds the player again, and an old accept would put back an old member list); any type repeated.
+    const auto packet = [](uint8_t type, size_t size, uint8_t stamp) {
+      Bytes d(size, 0);
+      d[0] = uint8_t((size - 2) >> 8);
+      d[1] = uint8_t(size - 2);
+      d[2] = type;
+      d[10] = stamp;
+      return d;
+    };
+    const Bytes request = packet(0, 43, 1), later_request = packet(0, 43, 2);
+    Bytes accept = packet(1, 0xDA + 0x3E * 2, 3);
+    accept[0xD5] = 2;
+    for (const int k : {4, 0}) {
+      Rig r;
+      r.repeats = [k] { return k; };
+      const wire::Token tok = Tok(0xBA);
+      constexpr uint32_t kThird = kMwFrom + 1u;
+      CHECK(MwUp(r, tok, {kMe, kMwFrom, kThird}));
+      const auto next_copy = [&](uint32_t at) {
+        r.Set(at);
+        std::optional<Bytes> got;
+        CHECK(W([&] {
+          got = TakeRelayTo(r, kMwFrom);
+          return got.has_value();
+        }));
+        const auto relay = got ? wire::DecodeRelay(*got) : std::nullopt;
+        return relay ? relay->payload : Bytes{};
+      };
+      for (const Bytes& d : {request, accept}) {
+        const uint32_t t0 = r.clock.load();
+        CHECK(SendWire(r, kMwFrom, d) == d);
+        for (const uint32_t at : {200u, 500u, 1000u, 2000u}) {
+          r.Set(t0 + at - 10);
+          Quiet();
+          CHECK(!TakeRelayTo(r, kMwFrom).has_value());
+          CHECK(next_copy(t0 + at) == d);
+        }
+        r.Set(t0 + 6000);
+        Quiet();
+        CHECK(!TakeRelayTo(r, kMwFrom).has_value());
+      }
+      CHECK(r.car.counters().join_resends == 8);
+      // the host's refusal and a member list are not repeated
+      for (const Bytes& d : {packet(2, 0x16, 4), packet(10, 0x1A + 0x3E, 5)}) CHECK(SendWire(r, kMwFrom, d) == d);
+      r.Set(r.clock.load() + 2500);
+      Quiet();
+      CHECK(!TakeRelayTo(r, kMwFrom).has_value());
+      // received: each once and in order; a later join by the same player is news, and so is the same datagram from another
+      const auto to_game = [&](uint32_t from, const Bytes& d) { r.To(RelayB(tok, from, kMe, Carrier::kChanGame, d)); };
+      for (const Bytes& d : {request, request, accept, request, accept, later_request}) to_game(kMwFrom, d);
+      to_game(kThird, request);
+      CHECK(W([&] {
+        const auto c = r.car.counters();
+        return c.delivered + c.join_dups == 7;
+      }));
+      CHECK(r.car.counters().join_dups == 3 && r.car.counters().DroppedTotal() == 0);
+      Bytes d;
+      uint32_t from = 0;
+      for (const Bytes* want : std::initializer_list<const Bytes*>{&request, &accept, &later_request}) CHECK(r.car.RecvForGame(&d, &from) && d == *want);
+      CHECK(r.car.RecvForGame(&d, &from) && d == request && from == kThird);
+      CHECK(!r.car.RecvForGame(&d, &from));
+      // a copy the full ring refused was not seen: the next one is taken
+      const Bytes third_request = packet(0, 43, 6);
+      for (int i = 0; i < 256; ++i) to_game(kMwFrom, Bytes{1, 2, 3});
+      to_game(kMwFrom, third_request);
+      CHECK(W([&] { return r.car.counters().in_full == 1; }));
+      while (r.car.RecvForGame(&d, &from)) {
+      }
+      to_game(kMwFrom, third_request);
+      CHECK(W([&] { return r.car.RecvForGame(&d, &from); }) && d == third_request);
+      // a newer accept to the same player takes the place of the older one's copies: an old one behind it would put back an
+      // old member list. Another player's copies stay.
+      const Bytes old_accept = [&] { Bytes a = accept; a[10] = 7; return a; }();
+      const Bytes new_accept = [&] { Bytes a = accept; a[10] = 8; return a; }();
+      const Bytes third_accept = [&] { Bytes a = accept; a[10] = 9; return a; }();
+      const uint32_t t0 = r.clock.load();
+      CHECK(SendWire(r, kThird, third_accept) == third_accept);
+      CHECK(SendWire(r, kMwFrom, old_accept) == old_accept);
+      CHECK(next_copy(t0 + 200) == old_accept);
+      r.Set(t0 + 250);
+      CHECK(SendWire(r, kMwFrom, new_accept) == new_accept);
+      for (const uint32_t at : {200u, 500u, 1000u, 2000u}) {
+        r.Set(t0 + 250 + at - 10);
+        Quiet();
+        CHECK(!TakeRelayTo(r, kMwFrom).has_value());
+        CHECK(next_copy(t0 + 250 + at) == new_accept);
+      }
+      size_t to_third = 0;
+      while (TakeRelayTo(r, kThird)) ++to_third;
+      CHECK(to_third == 4);
+      // a player who left the room asks no more, not in the next room either
+      const uint32_t copies = r.car.counters().join_resends;
+      CHECK(SendWire(r, kMwFrom, later_request) == later_request);
+      r.car.ClearRoom();
+      r.car.SetRoom(Room(Tok(0xBB), {kMe, kMwFrom}));
+      r.Set(r.clock.load() + 2500);
+      Quiet();
+      CHECK(!TakeRelayTo(r, kMwFrom).has_value());
+      CHECK(r.car.counters().join_resends == copies);
+      r.car.Stop();
+    }
+  }
   {
     // 0xFFB3 RB_CAP packet intercepted via on_rb_cap and never delivered to DOA4's inbound game ring.
     Rig r;

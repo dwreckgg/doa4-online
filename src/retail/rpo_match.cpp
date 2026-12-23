@@ -891,6 +891,12 @@ bool IsRoomKeepalivePacket(std::span<const uint8_t> d) {
   return d.size() == 21u && d[2] == 5u && ReadBE(d, 0, 2) == 19u && ReadBE(d, 11, 2) == 0u;
 }
 
+bool IsJoinPacket(std::span<const uint8_t> d) {
+  if (d.size() < 21 || ReadBE(d, 0, 2) + 2 != d.size() || ReadBE(d, 11, 2) != 0) return false;
+  if (d[2] == 0) return d.size() == 43;
+  return d[2] == 1 && d.size() > 0xDA && d.size() == 0xDA + size_t(0x3E) * d[0xD5];
+}
+
 bool ShouldRefreshKeepaliveSilence(uint32_t doa4_silence_frames, std::optional<uint32_t> game_silence_ms) {
   return game_silence_ms.has_value() && doa4_silence_frames >= kKeepaliveRefreshFrames &&
          *game_silence_ms < kKeepaliveGameFreshMs;

@@ -846,6 +846,12 @@ inline constexpr uint32_t kKeepaliveRefreshFrames = 600u;  // 10.0s (2.5 keepali
 inline constexpr uint32_t kKeepaliveGameFreshMs = 4000u;   // recent kChanGame packet proves peer's game loop is alive
 
 bool IsRoomKeepalivePacket(std::span<const uint8_t> d);
+
+// The two messages a join hangs on: the joiner's request (type 0, 43 bytes) and the host's accept (type 1: 0xDA bytes and
+// 0x3E per member, the count at +0xD5). The game sends each once and the joiner gives up after 10 s ("Could not join game
+// session"), so one lost datagram failed the join. Both carry the sender's system time in the match id field (sub_8242C418):
+// two datagrams with equal bytes are copies of one, never two joins. The host's refusal (type 2) carries none and is not one.
+bool IsJoinPacket(std::span<const uint8_t> d);
 bool ShouldRefreshKeepaliveSilence(uint32_t doa4_silence_frames, std::optional<uint32_t> game_silence_ms);
 
 // Whether send-before-wait / frame-top wait applies to this match step: fights always, scope=1 everywhere,

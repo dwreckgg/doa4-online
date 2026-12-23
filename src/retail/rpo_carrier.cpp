@@ -197,8 +197,14 @@ struct Carrier::Impl {
     uint32_t due_ms = 0;
     uint32_t to_number = 0;
     Bytes payload;
+    bool join = false;
   };
   std::deque<PendingKeepaliveResend> keepalive_resends;
+  // The join request and accept (rpo_match.h IsJoinPacket) leave again after these times, by the same queue; the receiving
+  // carrier hands the game the first copy only. All within the joiner's 10 s, and before its player would try again.
+  static constexpr std::array<uint32_t, 4> kJoinResendMs = {200u, 500u, 1000u, 2000u};
+  static constexpr size_t kJoinSeenMax = 32u;
+  std::deque<std::pair<uint32_t, Bytes>> join_seen;  // (from, bytes) of the last ones the game got; under mu
   uint32_t bad_logged_at = 0;  // D14: when the last "bundle refused from <n>" line was queued
   bool bad_ever_logged = false;
   uint32_t forged_logged_at = 0;  // the same for "input refused: member <n> named another player"
@@ -346,12 +352,23 @@ struct Carrier::Impl {
     bool primary_in = false, raised = false;
     if (!match::IsBundle(payload)) {
       if (const auto sender = match::InputSender(payload); sender && RefuseSenderLocked(from, *sender, now)) return false;
+      const bool join = match::IsJoinPacket(payload);
+      if (join && std::any_of(join_seen.begin(), join_seen.end(), [&](const auto& seen) {
+            return seen.first == from && std::equal(seen.second.begin(), seen.second.end(), payload.begin(), payload.end());
+          })) {
+        ++c.join_dups;
+        return false;
+      }
       std::lock_guard<std::mutex> l(in_mu);
       if (in.size() >= kRing) {
         ++c.in_full;
         return false;
       }
       in.emplace_back(from, Bytes(payload.begin(), payload.end()));
+      if (join) {
+        if (join_seen.size() >= kJoinSeenMax) join_seen.pop_front();
+        join_seen.emplace_back(in.back());
+      }
       ++c.delivered;
       primary_in = true;
       const auto info = match::ParseInput(payload);
@@ -1096,7 +1113,7 @@ void Carrier::Impl::OnTick() {
         } else {
           ++c.relays_queued;
         }
-        ++c.keepalive_resends;
+        ++(r.join ? c.join_resends : c.keepalive_resends);
       }
     }
     if (room && uint32_t(now - ping_line_at) >= kPingLineEveryMs) {  // F13: both medians per member every 10 s
@@ -1463,6 +1480,14 @@ bool Carrier::SendFromGame(uint32_t to_number, std::span<const uint8_t> datagram
       for (uint32_t delay_ms : delays) {
         if (m.keepalive_resends.size() >= Impl::kMaxKeepaliveResends) m.keepalive_resends.pop_front();
         m.keepalive_resends.push_back({now_ka + delay_ms, to_number, Bytes(datagram.begin(), datagram.end())});
+      }
+    } else if (match::IsJoinPacket(datagram)) {
+      const uint32_t now_join = m.Now();
+      // A newer one takes the older one's place: a copy of an old accept behind it would put back an old member list.
+      std::erase_if(m.keepalive_resends, [&](const auto& r) { return r.join && r.to_number == to_number; });
+      for (const uint32_t delay_ms : Impl::kJoinResendMs) {
+        if (m.keepalive_resends.size() >= Impl::kMaxKeepaliveResends) m.keepalive_resends.pop_front();
+        m.keepalive_resends.push_back({now_join + delay_ms, to_number, Bytes(datagram.begin(), datagram.end()), true});
       }
     }
   }
