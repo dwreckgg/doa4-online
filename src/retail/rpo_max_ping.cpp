@@ -315,6 +315,12 @@ std::vector<uint8_t> FormatPingRefusalUtf16Be(uint16_t measured_rtt_ms, uint16_t
   return EncodeUtf16BeNullTerminated(FormatPingRefusalMessage(measured_rtt_ms, max_ping_ms), max_chars);
 }
 
+std::vector<uint8_t> FormatJoinRefusalUtf16Be(const JoinRefusal& refusal, size_t max_chars) {
+  if (refusal.no_public_slot)
+    return EncodeUtf16BeNullTerminated("No public slots are available in this lobby.", max_chars);
+  return FormatPingRefusalUtf16Be(refusal.measured_rtt_ms, refusal.max_ping_ms, max_chars);
+}
+
 bool ShouldSwapJoinRefusalDialog(bool online, uint32_t lr, uint32_t r3, uint32_t r4, uint32_t current_page) {
   if (!online) return false;
   if (lr != kLrApplyMessageToWidgets) return false;

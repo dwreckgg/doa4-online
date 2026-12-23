@@ -3374,9 +3374,16 @@ static void LookupFailureDoesNotQueueNotify() {
     const char* want_notice;
   };
   const Case cases[] = {
-      {wire::kRoomLookupStatusFull, 0, 2, 2, 2, 2, 4, "That lobby is full."},
-      {wire::kRoomLookupStatusFull, 0, 2, 2, 2, 0, 4, "That lobby has private slots only."},
+      // Not invited: the public slots are taken, whether the private ones are too or not.
+      {wire::kRoomLookupStatusFull, 0, 2, 2, 2, 2, 4, "No public slots are available in that lobby."},
+      {wire::kRoomLookupStatusFull, 0, 2, 2, 2, 0, 4, "No public slots are available in that lobby."},
+      // Not invited, a lobby made without a public slot.
+      {wire::kRoomLookupStatusFull, 0, 0, 4, 0, 1, 4, "That lobby has private slots only."},
+      {wire::kRoomLookupStatusFull, 0, 0, 4, 0, 4, 4, "That lobby is full."},
+      // Invited: every slot is taken.
       {wire::kRoomLookupStatusFull, wire::kLookupFlagHasInvite, 2, 2, 2, 0, 4, "That lobby is full."},
+      {wire::kRoomLookupStatusFull, wire::kLookupFlagHasInvite, 2, 2, 2, 2, 4, "That lobby is full."},
+      {wire::kRoomLookupStatusFull, wire::kLookupFlagHasInvite, 0, 4, 0, 4, 4, "That lobby is full."},
       {wire::kRoomLookupStatusInviteOnly, wire::kLookupFlagInviteOnly, 2, 2, 1, 0, 4, "That lobby is invite-only."},
       {wire::kRoomLookupStatusNoRoom, 0, 0, 0, 0, 0, 0, "That lobby is no longer open."},
   };
@@ -3817,7 +3824,7 @@ static void InOnlineMatchTracksRoomStartAndPresenceCtx() {
 }
 
 // Task 6: ConnType auto-posting on sign-in/reconnect, MEMBERS flag decoding, Max Ping join & probe flows,
-// StatusProbeRequired fallback, TakePingRefusal, Step 6 TypeRoomRejoin, and Friends preflight probe.
+// StatusProbeRequired fallback, TakeJoinRefusal, Step 6 TypeRoomRejoin, and Friends preflight probe.
 struct ProbeResponder {
   SOCKET s = INVALID_SOCKET;
   uint16_t port = 0;
@@ -4229,17 +4236,17 @@ static void CreateMaxPingAndJoinPaths() {
   CHECK(fake.received_of(wire::kTypeRoomJoinPing).size() == 2);
   live::Report(wire::kTypeRoomLeave, kSidStale);
 
-  // 4. StatusPingTooHigh (11) latches one-shot TakePingRefusal().
+  // 4. StatusPingTooHigh (11) latches one-shot TakeJoinRefusal().
   At(7000);
   const uint32_t j_high = live::BeginJoin(kSidHigh);
   CHECK(j_high != 0);
   CHECK(drive_join(j_high, 7000));
   CHECK(live::FinishJoin(j_high) == live::kRefusedResult);
-  const auto refusal = live::TakePingRefusal();
+  const auto refusal = live::TakeJoinRefusal();
   CHECK(refusal.has_value() && refusal->max_ping_ms == 100 && refusal->measured_rtt_ms != 0xFFFF);
-  CHECK(!live::TakePingRefusal().has_value());
+  CHECK(!live::TakeJoinRefusal().has_value());
 
-  // 5. A ping refusal on a stale/superseded join (r.sid != h.sid) must not latch TakePingRefusal().
+  // 5. A ping refusal on a stale/superseded join (r.sid != h.sid) must not latch TakeJoinRefusal().
   At(9000);
   const uint32_t j_sup = live::BeginJoin(kSidHigh);
   CHECK(j_sup != 0);
@@ -4248,8 +4255,133 @@ static void CreateMaxPingAndJoinPaths() {
   CHECK(j_new != 0 && WaitUntil([&] { return live::Ready(j_new); }, 500));
   CHECK(live::FinishJoin(j_new) == 0);
   CHECK(live::FinishJoin(j_sup) == live::kRefusedResult);
-  CHECK(!live::TakePingRefusal().has_value());
+  CHECK(!live::TakeJoinRefusal().has_value());
   live::Report(wire::kTypeRoomLeave, kSidOff);
+
+  host_udp.Stop();
+  live::ResetForTest();
+}
+
+// A join refused because no public slot is free (status 4) keeps that reason for the game's notice, at whichever step of
+// the join the server says it: the plain join, the ping permit, the join with the ping. No other refusal does.
+static void FullLobbyJoinRefusal() {
+  using doa4::rpo::JoinRefusal;
+  using doa4::rpo::fake::Received;
+  using doa4::rpo::fake::Reply;
+  ProbeResponder host_udp;
+  CHECK(host_udp.Start(true, 0));
+  constexpr uint64_t kSid = 0x8000000000000111ull, kSidFree = 0x8000000000000112ull;
+  struct Case {
+    const char* what;
+    uint16_t cap;           // the lobby's ping limit as the search listed it
+    uint8_t join, grant, ping;  // the statuses of ROOM_JOINED, ROOM_PROBE_GRANT and ROOM_JOINED after the ping
+    enum { kNothing, kNoSlot, kPing } want;
+  };
+  const Case cases[] = {
+      {"plain join, full", 0, 4, 0, 0, Case::kNoSlot},
+      {"permit, full", 100, 0, 4, 0, Case::kNoSlot},
+      {"join with the ping, full", 100, 0, 0, 4, Case::kNoSlot},
+      {"stale list, then the permit, full", 0, wire::kStatusProbeRequired, 4, 0, Case::kNoSlot},
+      {"plain join, refused", 0, 2, 0, 0, Case::kNothing},
+      {"plain join, no such room", 0, 3, 0, 0, Case::kNothing},
+      {"plain join, in a room", 0, 5, 0, 0, Case::kNothing},
+      {"permit, no such room", 100, 0, 3, 0, Case::kNothing},
+      {"join with the ping, no such room", 100, 0, 0, 3, Case::kNothing},
+      {"join with the ping, too high", 100, 0, 0, wire::kStatusPingTooHigh, Case::kPing},
+  };
+  std::mutex mu;
+  Case cs = cases[0];
+  FakeServer fake({});
+  fake.set_handler([&](const Received& r) -> std::vector<Reply> {
+    std::lock_guard<std::mutex> l(mu);
+    if (r.type == wire::kTypeRoomSearch) {
+      wire::RoomEntry full = Entry(kSid, kHostNumber, RecordForMaxPing(kHostNumber, cs.cap));
+      full.filled = full.total;
+      return {{wire::kTypeRoomList,
+               wire::Encode(wire::RoomList{
+                   r.seq, {full, Entry(kSidFree, kHostNumber, RecordForMaxPing(kHostNumber, 0))}})}};
+    }
+    if (r.type == wire::kTypeRoomJoin) {
+      const auto j = wire::DecodeRoomJoin(r.body);
+      if (!j || live::SidValue(j->sid) != kSid) return FakeServer::DefaultReply(r);
+      return {{wire::kTypeRoomJoined, wire::Encode(wire::RoomJoined{r.seq, cs.join, {}})}};
+    }
+    if (r.type == wire::kTypeRoomProbeReq) {
+      if (cs.grant != 0) return {{wire::kTypeRoomProbeGrant, wire::Encode(wire::RoomProbeGrant{r.seq, cs.grant})}};
+      return {{wire::kTypeRoomProbeGrant, wire::Encode(wire::RoomProbeGrant{r.seq, 0, 100, kHostNumber, {127, 0, 0, 1},
+                                                                            host_udp.port, Tok77()})}};
+    }
+    if (r.type == wire::kTypeRoomJoinPing)
+      return {{wire::kTypeRoomJoined, wire::Encode(wire::RoomJoined{r.seq, cs.ping, {}})}};
+    return FakeServer::DefaultReply(r);
+  });
+  CHECK(fake.Start());
+  GateFresh();
+  CHECK(StartOnline(fake, {{"DOA4_RPO_ALLOW_PRIVATE", "1"}}));
+
+  uint32_t now = 1000;
+  // Searches and joins kSid under `c`; true when the refused join's answer is in. The frame after Ready takes the answer
+  // on OnFrame's side; without it FinishJoin takes a plain join's answer itself.
+  auto refused_join = [&](const Case& c, bool last_frame) -> uint32_t {
+    {
+      std::lock_guard<std::mutex> l(mu);
+      cs = c;
+    }
+    now += 2000;
+    At(now);
+    const uint32_t s = live::BeginSearch();
+    CHECK(s != 0 && WaitUntil([&] { return live::Ready(s); }, 500));
+    const auto list = live::FinishSearch(s, nullptr);
+    // A lobby with every slot taken stays in the list the game gets.
+    CHECK(list.size() == 2 && list[0].id == kSid && list[0].record.at("open_public") == "0");
+    const uint32_t j = live::BeginJoin(kSid);
+    CHECK(j != 0);
+    if (last_frame || c.cap != 0 || c.join == wire::kStatusProbeRequired) {
+      CHECK(WaitUntil([&] {
+        Frame(now += 15);
+        return live::Ready(j);
+      }, 500));
+      Frame(now);
+    }
+    CHECK(WaitUntil([&] { return live::Ready(j); }, 500));
+    return j;
+  };
+  const JoinRefusal no_slot{0xFFFF, 0, true};
+  for (const Case& c : cases) {
+    for (const bool last_frame : {true, false}) {
+      const uint32_t j = refused_join(c, last_frame);
+      CHECK(!live::TakeJoinRefusal());  // not before the game has the join's result
+      CHECK(live::FinishJoin(j) == live::kRefusedResult);
+      const std::optional<JoinRefusal> got = live::TakeJoinRefusal();
+      const bool ok = c.want == Case::kNothing  ? !got
+                      : c.want == Case::kNoSlot ? got == no_slot
+                                                : got && !got->no_public_slot && got->max_ping_ms == 100;
+      if (!ok) std::printf("full lobby join: %s (last frame %d)\n", c.what, int(last_frame));
+      CHECK(ok);
+      CHECK(!live::TakeJoinRefusal());  // one shot
+    }
+  }
+
+  // One nobody read is gone with the next join, before that one has any answer.
+  CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
+  const uint32_t next = live::BeginJoin(kSidFree);
+  CHECK(next != 0 && !live::TakeJoinRefusal());
+  CHECK(WaitUntil([&] { return live::Ready(next); }, 500));
+  CHECK(live::FinishJoin(next) == 0 && !live::TakeJoinRefusal());
+  live::Report(wire::kTypeRoomLeave, kSidFree);
+
+  // The later refusal's reason replaces an unread one: a ping refusal, then a full lobby.
+  CHECK(live::FinishJoin(refused_join(cases[9], true)) == live::kRefusedResult);
+  CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
+  CHECK(live::TakeJoinRefusal() == no_slot);
+
+  // A join the player has already replaced by another leaves nothing behind.
+  const uint32_t old = refused_join(cases[0], true);
+  const uint32_t newer = live::BeginJoin(kSidFree);
+  CHECK(newer != 0 && WaitUntil([&] { return live::Ready(newer); }, 500));
+  CHECK(live::FinishJoin(newer) == 0);
+  CHECK(live::FinishJoin(old) == live::kRefusedResult && !live::TakeJoinRefusal());
+  live::Report(wire::kTypeRoomLeave, kSidFree);
 
   host_udp.Stop();
   live::ResetForTest();
@@ -4322,6 +4454,35 @@ static void FriendsPreflightProbeAndInviteBypass() {
     const auto snap = live::FriendsSnapshot();
     CHECK(!snap.join_busy && snap.notice_is_error &&
           snap.notice_text == doa4::rpo::FormatPingRefusalMessage(0xFFFF, 50));
+    live::ResetForTest();
+  }
+
+  // The lobby filled up between the lookup and the ping permit: the permit's refusal says so; another one stays general.
+  for (const uint8_t status : {wire::kStatusFull, uint8_t(3)}) {
+    FakeServer fake({});
+    fake.set_handler([&](const Received& r) -> std::vector<Reply> {
+      if (r.type == wire::kTypeRoomLookup)
+        return {{wire::kTypeRoomLookupResult, wire::Encode(make_lookup(r.seq, kRoomSid, 50, 0))}};
+      if (r.type == wire::kTypeRoomProbeReq)
+        return {{wire::kTypeRoomProbeGrant, wire::Encode(wire::RoomProbeGrant{r.seq, status})}};
+      return FakeServer::DefaultReply(r);
+    });
+    CHECK(fake.Start());
+    GateFresh();
+    CHECK(StartOnline(fake));
+    live::SetLiveNotifyReady(true);
+    uint32_t now = 1000;
+    At(now);
+    bool closed = false;
+    live::FriendsBeginJoin(kRoomSid, inviter_xuid, false, [&] { closed = true; });
+    CHECK(WaitUntil([&] {
+      Frame(now += 10);
+      return !live::FriendsSnapshot().join_busy;
+    }, 500));
+    const auto snap = live::FriendsSnapshot();
+    CHECK(!closed && !live::TakeInviteAcceptedNotify() && snap.notice_is_error);
+    CHECK(snap.notice_text == (status == wire::kStatusFull ? "No public slots are available in that lobby."
+                                                           : "Could not join that lobby."));
     live::ResetForTest();
   }
 
@@ -4891,6 +5052,7 @@ int main() {
   ClaimKeepsTheRoomsMaxPing();
   FriendsProbeWithTwoPollers();
   CreateMaxPingAndJoinPaths();
+  FullLobbyJoinRefusal();
   FriendsPreflightProbeAndInviteBypass();
   ReviewFixJoinAndPreflightCases();
 

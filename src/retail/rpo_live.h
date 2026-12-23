@@ -816,13 +816,9 @@ ConnType ConnTypeOfXuid(uint64_t xuid);
 void SetCreateMaxPing(uint16_t ms);
 uint16_t CreateMaxPing();
 
-// One-shot ping refusal latched when FinishJoin sees StatusPingTooHigh (11).
-struct PingRefusal {
-  uint16_t measured_rtt_ms = 0xFFFF;
-  uint16_t max_ping_ms = 0;
-  bool operator==(const PingRefusal&) const = default;
-};
-std::optional<PingRefusal> TakePingRefusal();
+// One-shot reason of the latest refused join, latched by FinishJoin for the statuses 4 (no public slot free) and 11 (ping
+// too high) only; the next BeginJoin drops one nobody took.
+std::optional<JoinRefusal> TakeJoinRefusal();
 
 // TEST SEAM: overrides OS outbound interface detection for later online starts. ResetForTest leaves it as it is.
 void SetConnTypeDetectorForTest(std::function<ConnType(uint32_t ipv4_host_order, uint16_t port)> fn);

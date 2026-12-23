@@ -150,6 +150,104 @@ func TestSearchMaxAndOrder(t *testing.T) {
 	}
 }
 
+// wantOrder requires a Search by asker (build "b", at most max rooms) to list exactly these rooms in this order.
+func (f *fixture) wantOrder(what string, asker uint32, max int, want ...byte) {
+	f.t.Helper()
+	var got []byte
+	for _, l := range f.tab.Search(asker, "b", max) {
+		got = append(got, l.Sid[0])
+	}
+	if !bytes.Equal(got, want) {
+		f.t.Fatalf("%s: Search lists rooms %v, want %v", what, got, want)
+	}
+}
+
+// A room with a public slot stays in the list when the slot is taken, also when the whole room is full; one without a
+// public slot is never listed, whatever room it has left.
+func TestSearchListsFullRoomsButNoneWithoutAPublicSlot(t *testing.T) {
+	f := newFixture(t, Config{Cap: 6})
+	rec := mustEncodeRecord(t, map[string]string{"open_public": "2", "open_private": "0"})
+	if _, st := f.tab.Create(mem(1, "b"), "a1", sidOf(1), 2, 0, nil, rec, nil); st != StatusDone {
+		t.Fatalf("Create: status %d", st)
+	}
+	f.join(mem(2, "b"), sidOf(1), StatusDone)  // 2/2 public: full
+	f.create(mem(10, "b"), sidOf(2), 0, 4)     // private slots only, three of them free
+	f.create(mem(20, "b"), sidOf(3), 0, 1)     // private slots only, full
+	f.create(mem(30, "b"), sidOf(4), 1, 3)     // its one public slot is the host's own
+	f.create(mem(40, "other"), sidOf(5), 2, 0) // another version
+	f.create(mem(50, "b"), sidOf(6), 1, 0)     // full from the start
+	f.wantOrder("a player outside", 9, 25, 1, 4, 6)
+	f.wantOrder("a member of room 1", 2, 25, 4, 6)
+	f.wantOrder("the host of room 4", 30, 25, 1, 6)
+
+	l := f.listed(9, "b")[0]
+	got, err := wire.DecodeRecord(l.Record)
+	if err != nil || l.Filled != 2 || l.Total != 2 || got["open_public"] != "0" || got["filled_public"] != "2" {
+		t.Fatalf("full room's entry: filled %d total %d record %v (%v), want 2 of 2 and no open public slot", l.Filled, l.Total, got, err)
+	}
+	f.join(mem(9, "b"), sidOf(1), StatusFull)
+
+	// Its host gone, a full room is as hidden as any other.
+	if st, _, _ := f.tab.Delete(1, sidOf(1)); st != StatusDone {
+		t.Fatalf("Delete by the host: status %d", st)
+	}
+	f.wantOrder("the host of room 1 gone", 9, 25, 4, 6)
+}
+
+// Rooms the asker can enter now come first, oldest first; the others follow, oldest first. The cut to max comes after,
+// so an old full room never takes the place of a free one.
+func TestSearchListsRoomsWithAFreeSlotFirst(t *testing.T) {
+	f := newFixture(t, Config{Cap: 6})
+	f.create(mem(10, "b"), sidOf(1), 1, 3) // oldest; public slot taken, private ones free
+	f.create(mem(20, "b"), sidOf(2), 3, 0)
+	f.create(mem(30, "b"), sidOf(3), 2, 0)
+	if _, st := f.tab.Invite(30, "p30", 9, sidOf(3)); st != StatusDone { // before it fills
+		t.Fatalf("Invite to room 3: status %d", st)
+	}
+	f.join(mem(31, "b"), sidOf(3), StatusDone) // full
+	f.create(mem(40, "b"), sidOf(4), 2, 0)
+
+	f.wantOrder("max 25", 8, 25, 2, 4, 1, 3)
+	f.wantOrder("max 3", 8, 3, 2, 4, 1)
+	f.wantOrder("max 2", 8, 2, 2, 4)
+	f.wantOrder("max 1", 8, 1, 2)
+	// An invite to a room with no slot left opens nothing.
+	f.wantOrder("invited to the full room 3", 9, 25, 2, 4, 1, 3)
+	// An invite to room 1, which has private slots free, does, for the invited player and while it lasts.
+	if _, st := f.tab.Invite(10, "p10", 9, sidOf(1)); st != StatusDone {
+		t.Fatalf("Invite to room 1: status %d", st)
+	}
+	f.wantOrder("invited to room 1", 9, 25, 1, 2, 4, 3)
+	f.wantOrder("not invited", 8, 25, 2, 4, 1, 3)
+	f.clk.advance(InviteTTL)
+	f.wantOrder("the invite has run out", 9, 25, 2, 4, 1, 3)
+
+	// A player leaves the full room: it is enterable again and takes its place by age.
+	f.tab.DropPlayer(31)
+	f.wantOrder("room 3 has a slot again", 8, 25, 2, 3, 4, 1)
+}
+
+// The slots of the room as it is now decide: a new host's claim can take the last public slot away or bring one back.
+func TestSearchFollowsTheSlotsOfTheNewHost(t *testing.T) {
+	f := newFixture(t, Config{Cap: 6})
+	s := sidOf(1)
+	f.create(mem(1, "b"), s, 4, 0)
+	f.join(mem(2, "b"), s, StatusDone)
+	f.join(mem(3, "b"), s, StatusDone)
+	f.wantOrder("4 public slots", 9, 25, 1)
+	f.tab.Delete(1, s)
+	f.wantOrder("no host", 9, 25)
+	if _, st := f.tab.Claim(mem(2, "b"), "a2", s, 0, 4, nil, nil); st != StatusDone {
+		t.Fatalf("Claim with no public slot: status %d", st)
+	}
+	f.wantOrder("claimed with no public slot", 9, 25)
+	f.tab.Delete(2, s)
+	if _, st := f.tab.Claim(mem(3, "b"), "a3", s, 1, 3, nil, nil); st != StatusDone {
+		t.Fatalf("Claim with one public slot: status %d", st)
+	}
+	f.wantOrder("claimed with one public slot", 9, 25, 1)
+}
+
 func TestJoinNotifiesBothMembersWithTheHostFlagged(t *testing.T) {
 	f := newFixture(t, Config{})
 	s := sidOf(1)
@@ -175,7 +273,7 @@ func TestJoinNotifiesBothMembersWithTheHostFlagged(t *testing.T) {
 }
 
 func TestCapIsTheSetting(t *testing.T) {
-	// Cap 2 (the default): the third player is refused with 4 and the room leaves the list.
+	// Cap 2 (the default): the third player is refused with 4 and the room is listed as full.
 	f := newFixture(t, Config{})
 	s := sidOf(1)
 	f.create(mem(1, "b"), s, 16, 0)
@@ -184,8 +282,8 @@ func TestCapIsTheSetting(t *testing.T) {
 	}
 	f.join(mem(2, "b"), s, 0)
 	f.join(mem(3, "b"), s, 4)
-	if n := len(f.listed(3, "b")); n != 0 {
-		t.Fatalf("Cap 2, 2 members: listed %d rooms for 3, want 0", n)
+	if ls := f.listed(3, "b"); len(ls) != 1 || ls[0].Filled != 2 {
+		t.Fatalf("Cap 2, 2 members: listed %+v for 3, want the room with 2 in it", ls)
 	}
 	if sn := f.rec.last(t); len(sn.Members) != 2 {
 		t.Fatalf("refused join changed the members: %d", len(sn.Members))
@@ -199,8 +297,8 @@ func TestCapIsTheSetting(t *testing.T) {
 		t.Fatalf("Cap 3, 2 members: listed %d rooms for 4, want 1", n)
 	}
 	g.join(mem(3, "b"), s, 0)
-	if n := len(g.listed(4, "b")); n != 0 {
-		t.Fatalf("Cap 3, 3 members: listed %d rooms for 4, want 0", n)
+	if ls := g.listed(4, "b"); len(ls) != 1 || ls[0].Filled != 3 {
+		t.Fatalf("Cap 3, 3 members: listed %+v for 4, want the room with 3 in it", ls)
 	}
 	g.join(mem(4, "b"), s, 4)
 }
@@ -467,8 +565,8 @@ func TestVerdict(t *testing.T) {
 		if v := f.rec.last(t).Verdict; v != c.want {
 			t.Errorf("%s: snapshot verdict %d, want %d", c.name, v, c.want)
 		}
-		if l := f.tab.Search(3, "b", 25); len(l) != 0 {
-			t.Errorf("%s: full room listed", c.name)
+		if l := f.tab.Search(3, "b", 25); len(l) != 1 || l[0].Verdict != c.want {
+			t.Errorf("%s: full room's entry %+v, want one with verdict %d", c.name, l, c.want)
 		}
 	}
 }
@@ -639,7 +737,7 @@ func TestLeaveStartEnd(t *testing.T) {
 	if st := f.tab.Leave(1, s); st != 0 {
 		t.Fatalf("Leave by the host: %d, want 0", st)
 	}
-	if f.rec.count() != before || len(f.listed(3, "b")) != 0 {
+	if ls := f.listed(3, "b"); f.rec.count() != before || len(ls) != 1 || ls[0].Filled != 2 {
 		t.Fatalf("Leave by the host changed the room")
 	}
 	if st := f.tab.Start(1, s); st != 0 {
@@ -1209,9 +1307,9 @@ func TestPrivateSlotsNeverConsumedByUninvited(t *testing.T) {
 		t.Fatalf("PlayerRoom(2) = (%+v, %v), want filled 2 pub / 0 priv", info, ok)
 	}
 
-	// Public Search must hide the room and uninvited Join must return StatusFull.
-	if got := f.listed(3, "b"); len(got) != 0 {
-		t.Fatalf("Search(P3) = %d rooms, want 0 when public slots full", len(got))
+	// Search still lists the room (it has public slots, all taken) and uninvited Join must return StatusFull.
+	if got := f.listed(3, "b"); len(got) != 1 {
+		t.Fatalf("Search(P3) = %d rooms, want 1 when public slots full", len(got))
 	}
 	f.join(mem(3, "b"), s, StatusFull)
 
@@ -1311,8 +1409,8 @@ func TestLeaveFreesMatchingSlotKind(t *testing.T) {
 		t.Fatalf("after P3 leave: %+v, want 2 pub / 0 priv", info)
 	}
 	// Uninvited P4 still cannot join because public slots remain full.
-	if got := f.listed(4, "b"); len(got) != 0 {
-		t.Fatalf("Search(P4) after private leave = %d, want 0", len(got))
+	if got := f.listed(4, "b"); len(got) != 1 {
+		t.Fatalf("Search(P4) after private leave = %d, want 1", len(got))
 	}
 	f.join(mem(4, "b"), s, StatusFull)
 
@@ -1608,11 +1706,11 @@ func TestSlotClampingPreservesPrivateSlots(t *testing.T) {
 		t.Fatalf("full clamped room = %+v, want 4 pub / 2 priv", info)
 	}
 
-	// priv > Cap: pub=2, priv=8 under Cap=6 -> privSlots=6, pubSlots=0, host in SlotPrivate.
+	// priv > Cap: pub=2, priv=8 under Cap=6 -> one public slot stays, privSlots=5, host in SlotPublic.
 	s2 := sidOf(2)
 	f.create(mem(10, "b"), s2, 2, 8)
-	if info, _ := f.tab.PlayerRoom(10); info.PubSlots != 0 || info.PrivSlots != 6 || info.EffectiveCap != 6 || info.FilledPub != 0 || info.FilledPriv != 1 {
-		t.Fatalf("clamped (2,8) cap 6 = %+v, want pub 0/0 priv 1/6 cap 6", info)
+	if info, _ := f.tab.PlayerRoom(10); info.PubSlots != 1 || info.PrivSlots != 5 || info.EffectiveCap != 6 || info.FilledPub != 1 || info.FilledPriv != 0 {
+		t.Fatalf("clamped (2,8) cap 6 = %+v, want pub 1/1 priv 0/5 cap 6", info)
 	}
 
 	// pub=0, priv=0 fallback -> pubSlots=Cap (6), privSlots=0, host in SlotPublic.
@@ -1817,6 +1915,44 @@ func TestProbeTargetInviteBypassAndJoinBypass(t *testing.T) {
 	if _, _, _, pst := f.tab.ProbeTarget(sidOf(99), 3); pst != StatusNoRoom {
 		t.Fatalf("unknown ProbeTarget status = %d, want StatusNoRoom (3)", pst)
 	}
+}
+
+// The game's Create Lobby page offers 2 to 16 players and any part of them as friend slots, the live server's cap is 6.
+// A host who asked for a public slot keeps at least one, so Search lists the room; one who asked for none gets none.
+func TestClampSlotsKeepsAPublicSlot(t *testing.T) {
+	for _, c := range []struct{ pub, priv, cap, wantPub, wantPriv, wantCap int }{
+		{2, 6, 6, 1, 5, 6},  // the private slots alone reach the cap
+		{1, 15, 6, 1, 5, 6}, // and pass it
+		{10, 6, 6, 1, 5, 6},
+		{3, 5, 6, 1, 5, 6}, // one below the cap: one public slot was left anyway
+		{4, 4, 6, 2, 4, 6},
+		{0, 6, 6, 0, 6, 6}, // none asked, none made
+		{0, 16, 6, 0, 6, 6},
+		{16, 0, 6, 6, 0, 6},
+		{1, 5, 6, 1, 5, 6}, // fits: unchanged
+		{1, 1, 1, 1, 0, 1}, // a cap of 1 is the host alone
+	} {
+		pub, priv, ecap := clampSlots(uint8(c.pub), uint8(c.priv), c.cap)
+		if int(pub) != c.wantPub || int(priv) != c.wantPriv || int(ecap) != c.wantCap {
+			t.Errorf("clampSlots(%d, %d, %d) = %d, %d, %d, want %d, %d, %d", c.pub, c.priv, c.cap, pub, priv, ecap, c.wantPub, c.wantPriv, c.wantCap)
+		}
+	}
+
+	// Made and claimed alike: listed, its one public slot the host's own, the private ones for invited players only.
+	f := newFixture(t, Config{Cap: 6})
+	s := sidOf(1)
+	f.create(mem(1, "b"), s, 2, 8)
+	f.wantOrder("made with 2 public and 8 private slots", 9, 25, 1)
+	f.join(mem(9, "b"), s, StatusFull)
+	if _, st := f.tab.Invite(1, "p1", 2, s); st != StatusDone {
+		t.Fatalf("Invite: status %d", st)
+	}
+	f.join(mem(2, "b"), s, StatusDone)
+	f.tab.Delete(1, s)
+	if _, st := f.tab.Claim(mem(2, "b"), "a2", s, 2, 8, nil, nil); st != StatusDone {
+		t.Fatalf("Claim: status %d", st)
+	}
+	f.wantOrder("claimed with 2 public and 8 private slots", 9, 25, 1)
 }
 
 func TestJoinWithToken(t *testing.T) {

@@ -28,6 +28,7 @@ using doa4::rpo::CreateLobbyMaxPingMenuState;
 using doa4::rpo::CreateLobbyMaxPingStepResult;
 using doa4::rpo::EncodeUtf16BeNullTerminated;
 using doa4::rpo::FormatMaxPingLabel;
+using doa4::rpo::FormatJoinRefusalUtf16Be;
 using doa4::rpo::FormatPingRefusalMessage;
 using doa4::rpo::FormatPingRefusalUtf16Be;
 using doa4::rpo::IsAllowedMaxPing;
@@ -478,6 +479,13 @@ void TestUtf16BeEncoderAndRefusalDialog() {
   const std::vector<uint8_t> plain = FormatPingRefusalUtf16Be(0xFFFF, 150);
   CHECK(DecodeUtf16BeAscii(plain) ==
         "Could not measure your ping to the host. This lobby has a ping limit, so please try again.");
+
+  // The notice's text by the refusal's reason.
+  CHECK(DecodeUtf16BeAscii(FormatJoinRefusalUtf16Be({.no_public_slot = true})) ==
+        "No public slots are available in this lobby.");
+  CHECK(FormatJoinRefusalUtf16Be({185, 150}) == detail);
+  CHECK(FormatJoinRefusalUtf16Be({0xFFFF, 150}) == plain);
+  CHECK(DecodeUtf16BeAscii(FormatJoinRefusalUtf16Be({.no_public_slot = true}, 9)) == "No public");
 
   // Dialog interception gate: only online join-failure pages via sub_824A43D8 (r3=1, r4=20).
   CHECK(ShouldSwapJoinRefusalDialog(true, kLrApplyMessageToWidgets, 1u, 20u, kJoinNoticePageAddr));

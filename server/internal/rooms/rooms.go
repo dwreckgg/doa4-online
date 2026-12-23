@@ -401,23 +401,32 @@ func (t *Table) CreateWhy(host Member, addrKey string, sid [8]byte, pub, priv ui
 }
 
 // Search lists up to max rooms of the asker's build that the asker is not in
-// and that have an open public slot (filled < effectiveCap && filledPub < pubSlots),
-// oldest first. Returned Listing.Record carries rewritten live slot counts when
-// the stored record decodes cleanly.
+// and that have a public slot, taken or not (the user's rule, 2026-12-23): those
+// the asker can enter now first, then the others, each group oldest first, so a
+// full room never takes a free one's place in the list. Returned Listing.Record
+// carries rewritten live slot counts when the stored record decodes cleanly.
 func (t *Table) Search(asker uint32, build string, max int) []Listing {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	if max <= 0 {
 		return nil
 	}
+	now := t.now()
 	rs := make([]*room, 0, len(t.bySid))
+	var full []*room
 	for _, r := range t.bySid {
-		if r.hostAbsent || r.build != build || len(r.members) >= int(r.effectiveCap) || r.filledPub() >= int(r.pubSlots) || r.has(asker) {
+		if r.hostAbsent || r.build != build || r.pubSlots == 0 || r.has(asker) {
 			continue
 		}
-		rs = append(rs, r)
+		if len(r.members) < int(r.effectiveCap) && (r.filledPub() < int(r.pubSlots) || r.hasValidInvite(asker, now)) {
+			rs = append(rs, r)
+		} else {
+			full = append(full, r)
+		}
 	}
 	sort.Slice(rs, func(i, j int) bool { return rs[i].seq < rs[j].seq })
+	sort.Slice(full, func(i, j int) bool { return full[i].seq < full[j].seq })
+	rs = append(rs, full...)
 	if len(rs) > max {
 		rs = rs[:max]
 	}
@@ -1151,8 +1160,9 @@ func (r *room) listing() Listing {
 }
 
 // clampSlots applies Ruling PF-3: if pub+priv == 0, fall back to all-public at
-// cap; if pub+priv > cap, preserve private slots first (privSlots = min(priv, cap),
-// pubSlots = cap - privSlots) so pubSlots + privSlots == effectiveCap.
+// cap; if pub+priv > cap, preserve private slots first, but for the one public
+// slot a host who asked for any keeps (else Search would hide the room), so
+// pubSlots + privSlots == effectiveCap.
 func clampSlots(pub, priv uint8, cap int) (pubSlots, privSlots, effectiveCap uint8) {
 	if pub == 0 && priv == 0 {
 		return uint8(cap), 0, uint8(cap)
@@ -1160,9 +1170,9 @@ func clampSlots(pub, priv uint8, cap int) (pubSlots, privSlots, effectiveCap uin
 	if int(pub)+int(priv) <= cap {
 		return pub, priv, pub + priv
 	}
-	p := int(priv)
-	if p > cap {
-		p = cap
+	p := min(int(priv), cap)
+	if pub > 0 {
+		p = min(p, cap-1)
 	}
 	return uint8(cap - p), uint8(p), uint8(cap)
 }
