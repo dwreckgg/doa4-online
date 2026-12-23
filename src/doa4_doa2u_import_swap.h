@@ -20,7 +20,8 @@
 // |                                         | N renamed to C; M removed                                               |
 // | N with M matching, a file damaged       | nothing moved; a text for the player at every start until the next      |
 // |                                         | import, whose leftover rule moves N to costumes_old                     |
-// |  and there is an F                      | first F to costumes_old/doa2u.new-<stamp>[-n], FM removed: N is newer   |
+// |  and there is an F                      | first F to costumes_old/doa2u.new-<stamp>[-n], then FM removed: N is    |
+// |                                         | newer (an F that cannot be moved only loses FM)                         |
 // | no N to put in place (none, unfinished  | F, when FM matches it and its files are whole, is put in place as N     |
 // |  or damaged), F                         | would be                                                                |
 // | M without N; FM without F               | the marker removed                                                      |
@@ -72,8 +73,8 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const std::filesystem::
 // Called by the import flow just before it starts the importer: a finished library that waits for the next start (N with
 // M matching) becomes F and FM, so an import that is then cancelled or fails does not cost it. FM is written before N is
 // renamed and M is removed last, so a crash between any two steps leaves a state the table above puts in place. An F
-// already there is older and goes to costumes_old/doa2u.new-<stamp>[-n]. "" when done or when there is nothing to set
-// aside, else why it could not be (N and M are then as they were).
+// already there is older and goes to costumes_old/doa2u.new-<stamp>[-n], unless F is whole and N is damaged: then N is
+// not set aside. "" when done or when there is nothing to set aside, else why not (N, M, F and FM are then as they were).
 std::string SetFinishedAside(const SwapGame& game, const std::filesystem::path& user_data,
                              std::function<void(const std::string&)> log, const SwapSeams& seams = {});
 

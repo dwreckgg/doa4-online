@@ -90,26 +90,23 @@ int LooksOf(const std::string& line) {
   return (underwear[0] - '0') * int(1 + std::count(rows.begin(), rows.end(), ','));
 }
 
-// F and its marker FM out of the way of a newer library: F to costumes_old/<id>.new-<stamp>[-n] (importer.py's name for
-// a library it moves away) and FM removed. True when F can no longer be put in place: moved, or without FM. False with
-// *why when neither could be done.
+// F out of the way of a newer library: to costumes_old/<id>.new-<stamp>[-n] (importer.py's name for a library it moves
+// away), then its marker FM removed. False with *why when F could not be moved; FM then stays, so F is not lost.
 bool ArchiveAside(const fs::path& F, const fs::path& FM, const fs::path& old, const std::string& id,
                   const std::string& stamp, const RenameFn& rename,
                   const std::function<void(const std::string&)>& say, std::string* why) {
-  bool moved = true;
   if (LExists(F)) {
     std::error_code mk;
     fs::create_directories(old, mk);
     const fs::path dest = FreeName(old, id + ".new-" + stamp);
-    moved = rename(F, dest, why);
+    const bool moved = rename(F, dest, why);
     say(Utf8(F) + (moved ? " moved to " + Utf8(dest) + " (a newer import takes its place)"
                          : " could not be moved to " + Utf8(dest) + " (" + *why + ")"));
+    if (!moved) return false;
   }
-  if (LExists(FM)) {
-    std::error_code rm;
-    fs::remove(FM, rm);
-  }
-  return moved || !LExists(FM);
+  std::error_code rm;
+  fs::remove(FM, rm);
+  return true;
 }
 
 }  // namespace
@@ -164,8 +161,14 @@ std::string SetFinishedAside(const SwapGame& game, const fs::path& user_data,
   if (!fs::is_directory(N, ec) || !MarkerMatches(M, N)) return std::string();
   std::string why;
   if (LExists(F)) {  // an earlier one still; renaming N needs the name free, so F itself must go
-    ArchiveAside(F, FM, user_data / "costumes_old", id, seams.stamp ? seams.stamp() : LocalStamp(), rename, say, &why);
-    if (LExists(F)) return Utf8(F) + " could not be moved away (" + why + ")";
+    if (MarkerMatches(FM, F)) {
+      const std::string problem = LibraryProblem(N);
+      if (!problem.empty() && LibraryProblem(F).empty()) return Utf8(N) + " is damaged (" + problem + ")";
+    }
+    const std::string stamp = seams.stamp ? seams.stamp() : LocalStamp();
+    if (!ArchiveAside(F, FM, user_data / "costumes_old", id, stamp, rename, say, &why)) {
+      return Utf8(F) + " could not be moved away (" + why + ")";
+    }
   }
   if (!fs::copy_file(M, FM, fs::copy_options::overwrite_existing, ec) || ec) {
     return Utf8(FM) + " could not be written (" + ec.message() + ")";
@@ -406,8 +409,13 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
       // N is newer than F, so F must not be what a later start finds: moved away or without its marker, one is enough.
       std::string why;
       if (!ArchiveAside(F, FM, old, id, stamp(), rename, say, &why)) {
-        return Utf8(F) + " could not be moved to " + Utf8(old) + " (" + why + "); the new " + title +
-               " costumes were not put in place. The game tries again at its next start";
+        std::error_code rm;
+        fs::remove(FM, rm);
+        if (LExists(FM)) {
+          return Utf8(F) + " could not be moved to " + Utf8(old) + " (" + why + "); the new " + title +
+                 " costumes were not put in place. The game tries again at its next start";
+        }
+        say(Utf8(FM) + " removed (a newer import takes its place)");
       }
       return place(N, M);
     }

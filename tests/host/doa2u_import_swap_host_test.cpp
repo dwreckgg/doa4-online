@@ -388,6 +388,56 @@ void TestSetAside() {
     CHECK(Has(set(p, nullptr, seams), "held"));
     CHECK(Snap(p.ud) == before);
   }
+  // A program holds a file of `held` open: its folder cannot be renamed, everything else can.
+  const auto holding = [](const fs::path& held) {
+    imp::SwapSeams seams = Fixed();
+    seams.rename = [held](const fs::path& from, const fs::path& to, std::string* why) {
+      if (from != held) return imp::RenameNoReplace(from, to, why);
+      *why = "held";
+      return false;
+    };
+    return seams;
+  };
+  {
+    const Aside p(Row("aside_first_held"));  // F cannot be moved: it keeps its marker, so it is not lost
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    const auto before = Snap(p.work);
+    CHECK(Has(set(p, nullptr, holding(p.F)), "held"));
+    CHECK(Snap(p.work) == before);
+    fs::rename(p.N, p.old / "doa2u.new-x");  // the importer's leftover rule, then a cancel
+    fs::remove(p.M);
+    CHECK(imp::CompleteSwapAtStart(p.ud, nullptr, Fixed()).empty());
+    CHECK(Which(p.C) == "first");
+  }
+  {
+    const Aside p(Row("aside_damaged"));  // N is damaged: it does not push the whole F away
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    WriteAll(p.N / "a.tpr", std::string(6, '\0'));
+    const auto before = Snap(p.ud);
+    CHECK(Has(set(p), "doa2u.new is damaged (a.tpr does not hold what the import wrote)"));
+    CHECK(Snap(p.ud) == before);
+  }
+  {
+    const Aside p(Row("aside_both_damaged"));  // neither is whole: the newer one, as ever
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    WriteAll(p.F / "a.tpr", "fir");
+    WriteAll(p.N / "a.tpr", "sec");
+    CHECK(set(p).empty());
+    CHECK(Which(p.F) == "sec" && Which(p.old / ("doa2u.new-" + kStamp)) == "fir");
+  }
+  {
+    const Aside p(Row("start_first_held"));  // at the start N is about to be in place: F only loses its marker
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    CHECK(imp::CompleteSwapAtStart(p.ud, nullptr, holding(p.F)).empty());
+    CHECK(Which(p.C) == "second");
+    CHECK(Which(p.F) == "first" && !fs::exists(p.FM));
+    CHECK(imp::CompleteSwapAtStart(p.ud, nullptr, Fixed()).empty());
+    CHECK(Which(p.C) == "second");
+  }
 }
 
 void TestFinishedAtStart() {
