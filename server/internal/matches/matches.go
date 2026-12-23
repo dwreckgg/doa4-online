@@ -52,7 +52,6 @@ const (
 var (
 	ErrInvalidMatch    = errors.New("matches: invalid match parameters")
 	ErrMatchNotFound   = errors.New("matches: active match not found")
-	ErrMatchConfirmed  = errors.New("matches: match already confirmed with different sequence")
 	ErrNotConfirmed    = errors.New("matches: match not yet confirmed by both sides")
 	ErrInvalidOutcome  = errors.New("matches: invalid match outcome")
 	ErrOutcomeConflict = errors.New("matches: sender already reported a different outcome")
@@ -67,14 +66,19 @@ type PlayerSnapshot struct {
 }
 
 // PlayerChange describes one participant's settled GP, streak, and outcome.
+// OldGP, NewGP and NewStreak are counted from the snapshot taken at the start;
+// the player may have settled something else since. The store applies the
+// change itself to what he has now: GpDelta, and unless KeepStreak is set, one
+// more win (Won) or a streak of 0.
 type PlayerChange struct {
-	Xuid      uint64
-	OldGP     int64
-	NewGP     int64
-	GpDelta   int64
-	NewStreak uint32
-	Won       bool
-	MatchSeq  uint32
+	Xuid       uint64
+	OldGP      int64
+	NewGP      int64
+	GpDelta    int64
+	NewStreak  uint32
+	KeepStreak bool // the streak is not touched: a no-op, a draw, a room bonus, or whoever stayed in a forfeit
+	Won        bool
+	MatchSeq   uint32
 }
 
 // Settlement describes a completed match or room bonus settlement.
@@ -159,7 +163,10 @@ func computeUpset(lowerGP, higherGP, rounds, div int64) int64 {
 	return upset
 }
 
+// matchKey names a match: the room, the rules and the players, and gen, which
+// tells a rematch with all of these the same from the match before it.
 type matchKey struct {
+	gen    uint64
 	sid    [8]byte
 	lenA   uint8
 	lenB   uint8
@@ -170,6 +177,12 @@ type matchKey struct {
 	track  uint8
 	mode   uint8
 	rounds uint8
+}
+
+// sameFight reports whether k and o differ in gen only.
+func (k matchKey) sameFight(o matchKey) bool {
+	k.gen = o.gen
+	return k == o
 }
 
 func makeMatchKey(sid [8]byte, track, mode, rounds uint8, sortedA, sortedB []uint64) matchKey {
@@ -204,6 +217,8 @@ type activeMatch struct {
 	createdAt  time.Time
 	timeoutAt  time.Time
 	confirmed  bool
+	superseded bool              // its players went on to another match: ends on the next tick (or with a pending grace)
+	oldSeq     map[uint64]uint32 // the participants' numbers in the matches this one superseded
 	snaps      map[uint64]PlayerSnapshot
 	startedA   map[uint64]bool
 	startedB   map[uint64]bool
@@ -342,6 +357,7 @@ func newRoomRun() *roomRun {
 type Table struct {
 	mu       sync.Mutex
 	now      func() time.Time
+	gen      uint64 // matches made so far (matchKey.gen)
 	matches  map[matchKey]*activeMatch
 	bySid    map[[8]byte]map[matchKey]*activeMatch
 	roomRuns map[[8]byte]*roomRun
@@ -388,6 +404,13 @@ func canonicalSortedTeam(team []uint64) ([]uint64, error) {
 // Start registers a peer's MATCH_START attestation. A match becomes confirmed once
 // at least one participant from each side sends a matching Start, snapshotting
 // every participant's GP and streak at confirmation time.
+//
+// A player fights one match at a time, so a confirmed match ends every older
+// confirmed match in the room that has one of its players (a result was lost,
+// or the two sides never agreed): as a no-op on the next Tick. It is not ended
+// by the first side's Start already: each player's requests arrive in order, so
+// until the other side starts as well, that side's last result may still be on
+// its way.
 func (t *Table) Start(
 	sid [8]byte,
 	matchSeq uint32,
@@ -454,8 +477,10 @@ func (t *Table) Start(
 		run.currentMembers = len(roomMembers)
 	}
 
-	m := t.matches[key]
+	m := t.matchForStartLocked(key, sender, matchSeq)
 	if m == nil {
+		t.gen++
+		key.gen = t.gen
 		m = &activeMatch{
 			key:       key,
 			sid:       sid,
@@ -479,11 +504,8 @@ func (t *Table) Start(
 			t.bySid[sid] = make(map[matchKey]*activeMatch)
 		}
 		t.bySid[sid][key] = m
-	} else if m.confirmed {
-		if prevSeq, ok := m.seqByUser[sender]; ok && prevSeq != matchSeq {
-			return false, fmt.Errorf("%w: got %d, want %d", ErrMatchConfirmed, matchSeq, prevSeq)
-		}
 	}
+	t.forgetUnansweredLocked(m, sender)
 
 	m.seqByUser[sender] = matchSeq
 	if senderOnA {
@@ -506,9 +528,76 @@ func (t *Table) Start(
 			ps.Xuid = x
 			m.snaps[x] = ps
 		}
+		t.supersedeLocked(m)
 	}
 
 	return m.confirmed, nil
+}
+
+// matchForStartLocked finds the open match a Start belongs to: the one sender
+// started under this number, else one still waiting for the other side, else a
+// confirmed one his teammate started. nil: a new match.
+func (t *Table) matchForStartLocked(key matchKey, sender uint64, matchSeq uint32) *activeMatch {
+	var waiting, teammates *activeMatch
+	for _, m := range t.bySid[key.sid] {
+		if m.superseded || !m.key.sameFight(key) {
+			continue
+		}
+		seq, started := m.seqByUser[sender]
+		switch {
+		case started && seq == matchSeq:
+			return m
+		case !m.confirmed:
+			waiting = m
+		case !started:
+			teammates = m
+		}
+	}
+	if waiting != nil {
+		return waiting
+	}
+	return teammates
+}
+
+// forgetUnansweredLocked takes back sender's earlier Starts that no opponent
+// answered, now that he starts m.
+func (t *Table) forgetUnansweredLocked(m *activeMatch, sender uint64) {
+	var drop []*activeMatch
+	for _, o := range t.bySid[m.sid] {
+		if o == m || o.confirmed {
+			continue
+		}
+		if _, started := o.seqByUser[sender]; !started {
+			continue
+		}
+		delete(o.seqByUser, sender)
+		delete(o.startedA, sender)
+		delete(o.startedB, sender)
+		if len(o.seqByUser) == 0 {
+			drop = append(drop, o)
+		}
+	}
+	for _, o := range drop {
+		t.removeMatchLocked(o)
+	}
+}
+
+// supersedeLocked marks every other confirmed match in m's room that has one of
+// m's players as over, and remembers its players' numbers so a late report of
+// it is not taken for m's.
+func (t *Table) supersedeLocked(m *activeMatch) {
+	for _, o := range t.bySid[m.sid] {
+		if o == m || !o.confirmed || !(slices.ContainsFunc(m.teamA, o.hasParticipant) || slices.ContainsFunc(m.teamB, o.hasParticipant)) {
+			continue
+		}
+		o.superseded = true
+		if m.oldSeq == nil {
+			m.oldSeq = make(map[uint64]uint32)
+		}
+		for x, seq := range o.seqByUser {
+			m.oldSeq[x] = seq
+		}
+	}
 }
 
 // Report records a participant's MATCH_RESULT. It returns a non-nil *Settlement
@@ -615,25 +704,34 @@ func (t *Table) findMatchForReportLocked(sid [8]byte, matchSeq uint32, sender ui
 		return nil, ErrMatchNotFound
 	}
 
-	var unconfirmedCandidate *activeMatch
-	var fallbackCandidate *activeMatch
+	var unconfirmedCandidate, supersededCandidate, fallbackCandidate *activeMatch
 	for _, m := range sidMatches {
 		if !m.hasParticipant(sender) {
 			continue
 		}
 		if seq, ok := m.seqByUser[sender]; ok {
 			if seq == matchSeq {
-				if m.confirmed {
+				switch {
+				case m.superseded:
+					supersededCandidate = m
+				case m.confirmed:
 					return m, nil
+				default:
+					unconfirmedCandidate = m
 				}
-				unconfirmedCandidate = m
 			}
+			continue
+		}
+		if old, ok := m.oldSeq[sender]; m.superseded || (ok && old == matchSeq) {
 			continue
 		}
 		// Teammate in 2v1/2v2 who did not individually call Start (prefer oldest match deterministically).
 		if m.confirmed && (fallbackCandidate == nil || m.createdAt.Before(fallbackCandidate.createdAt)) {
 			fallbackCandidate = m
 		}
+	}
+	if supersededCandidate != nil {
+		return supersededCandidate, nil
 	}
 	if fallbackCandidate != nil {
 		fallbackCandidate.seqByUser[sender] = matchSeq
@@ -677,6 +775,9 @@ func (t *Table) memberGone(sid [8]byte, xuid uint64, left bool) {
 		}
 		d, gone := m.departed[xuid]
 		if !gone {
+			if m.superseded { // the fight was over before he went
+				continue
+			}
 			d.at = now
 		}
 		d.left = d.left || left
@@ -738,8 +839,8 @@ func (t *Table) OnRoomRemoved(sid [8]byte, memberXuids []uint64) {
 
 // Tick settles elapsed 15s post-disconnect grace windows (charging only players
 // whose own window is over), 2s 2v2 tag collection windows, and aborts matches
-// that can no longer settle: contradicting reports, 30s after the room's removal,
-// or the 10m stale timeout.
+// that can no longer settle: contradicting reports, a newer match of the same
+// players, 30s after the room's removal, or the 10m stale timeout.
 func (t *Table) Tick(now time.Time) []Settlement {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -778,7 +879,7 @@ func (t *Table) Tick(now time.Time) []Settlement {
 		case !m.anyMayPay() && m.contradicted():
 			out = append(out, t.settleNoOpLocked(m, wire.MatchStatusConflict))
 			t.removeMatchLocked(m)
-		case excused && !m.anyMayPay(),
+		case (excused || m.superseded) && !m.anyMayPay(),
 			m.hasRmDead && !now.Before(m.rmDeadline),
 			!now.Before(m.timeoutAt):
 			out = append(out, t.settleNoOpLocked(m, wire.MatchStatusTimeout))
@@ -904,13 +1005,14 @@ func (t *Table) ClaimRoomBonus(
 		Track:    track,
 		Status:   wire.MatchStatusSettled,
 		Changes: []PlayerChange{{
-			Xuid:      claimant,
-			OldGP:     ps.Gp,
-			NewGP:     newGP,
-			GpDelta:   newGP - ps.Gp,
-			NewStreak: ps.Streak,
-			Won:       true,
-			MatchSeq:  0,
+			Xuid:       claimant,
+			OldGP:      ps.Gp,
+			NewGP:      newGP,
+			GpDelta:    newGP - ps.Gp,
+			NewStreak:  ps.Streak,
+			KeepStreak: true,
+			Won:        true,
+			MatchSeq:   0,
 		}},
 	}, nil
 }
@@ -1042,13 +1144,14 @@ func (t *Table) recordRoomWinLocked(m *activeMatch, run *roomRun, teamAWon bool)
 
 func unchangedChange(ps PlayerSnapshot, matchSeq uint32) PlayerChange {
 	return PlayerChange{
-		Xuid:      ps.Xuid,
-		OldGP:     ps.Gp,
-		NewGP:     ps.Gp,
-		GpDelta:   0,
-		NewStreak: ps.Streak,
-		Won:       false,
-		MatchSeq:  matchSeq,
+		Xuid:       ps.Xuid,
+		OldGP:      ps.Gp,
+		NewGP:      ps.Gp,
+		GpDelta:    0,
+		NewStreak:  ps.Streak,
+		KeepStreak: true,
+		Won:        false,
+		MatchSeq:   matchSeq,
 	}
 }
 

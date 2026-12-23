@@ -265,3 +265,34 @@ func TestMatchHostRecreatesRoomInGrace(t *testing.T) {
 		t.Fatalf("match_timeouts = %d, want 0", n)
 	}
 }
+
+// B2 over the wire: the joiner's result is lost with his connection, the two
+// play again, and the rematch counts; the first match ends without touching
+// what they hold.
+func TestRematchAfterLostResultOverTheWire(t *testing.T) {
+	f := newFight(t, nil)
+	f.result(f.a, 1, wire.MatchOutcomeTeamAWin)
+	f.drop(f.b)
+	f.pass(2)
+	b2 := f.se.signIn("HAYATE", 0x21, signOpt{player: f.b.player})
+	f.pass(30)
+
+	f.start(f.a, 2)
+	f.start(b2, 2)
+	f.pass(1)
+	if m := f.settled(f.a); m.MatchSeq != 1 || m.Status != wire.MatchStatusTimeout || m.GpDelta != 0 {
+		t.Fatalf("the first match's MATCH_SETTLED = %+v, want seq 1 aborted", m)
+	}
+	if st := f.result(b2, 1, wire.MatchOutcomeTeamAWin); st != StatusInvalid {
+		t.Fatalf("late result: status %d, want 2", st)
+	}
+	f.pass(30)
+	f.result(f.a, 2, wire.MatchOutcomeTeamAWin)
+	f.result(b2, 2, wire.MatchOutcomeTeamAWin)
+	if m := f.settled(f.a); m.MatchSeq != 2 || m.Status != wire.MatchStatusSettled || m.NewGp != 10_100 {
+		t.Fatalf("the rematch's MATCH_SETTLED = %+v, want seq 2 settled at 10100", m)
+	}
+	if gp, streak := f.gp(f.a); gp != 10_100 || streak != 1 {
+		t.Fatalf("the winner holds %d GP, streak %d, want 10100 and 1", gp, streak)
+	}
+}

@@ -1184,6 +1184,11 @@ func (s *Store) MigrateEconomy(number uint32, m wire.EconomyMigrate) (wire.Econo
 
 // ApplyMatchSettlement atomically applies a match or room-bonus settlement across
 // all participants in one players.json save, returning per-player MATCH_SETTLED pushes.
+// Each change is applied to what the player has now, not to the snapshot the
+// match began with: another match, or an administrator, may have changed it
+// since. GpDelta is added (never below 0); the streak counts settlements in the
+// order they arrive (a win adds one, a loss or forfeit sets 0). A change that
+// moves neither writes nothing.
 func (s *Store) ApplyMatchSettlement(settlement matches.Settlement, zackCashPct uint16) ([]SettledPush, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1220,11 +1225,11 @@ func (s *Store) ApplyMatchSettlement(settlement matches.Settlement, zackCashPct 
 			saved[r] = snap{stats: r.Stats, econ: cloneEcon(r.Economy)}
 		}
 
-		newGP := ch.NewGP
-		if newGP < 0 {
-			newGP = 0
-		}
 		curGP := readIntProp(r.Stats, vid, propGP, DefaultGP)
+		newGP := max(curGP+ch.GpDelta, 0)
+		if ch.GpDelta == 0 {
+			newGP = curGP
+		}
 		if newGP != curGP {
 			ns, err := stats.Apply(r.Stats, []wire.View{{ViewId: vid, Props: []wire.Prop{gpProp(newGP)}}})
 			if err != nil {
@@ -1237,16 +1242,18 @@ func (s *Store) ApplyMatchSettlement(settlement matches.Settlement, zackCashPct 
 
 		var newCash, cashDelta uint64
 		if r.Economy != nil {
+			streak := &r.Economy.WinStreak0f
 			if settlement.Track == 0 {
-				if r.Economy.WinStreak0e != ch.NewStreak {
-					r.Economy.WinStreak0e = ch.NewStreak
-					dirty = true
-				}
-			} else {
-				if r.Economy.WinStreak0f != ch.NewStreak {
-					r.Economy.WinStreak0f = ch.NewStreak
-					dirty = true
-				}
+				streak = &r.Economy.WinStreak0e
+			}
+			switch {
+			case ch.KeepStreak:
+			case ch.Won:
+				*streak++
+				dirty = true
+			case *streak != 0:
+				*streak = 0
+				dirty = true
 			}
 			oldCash := r.Economy.ZackCash
 			if ch.GpDelta > 0 {
@@ -1279,7 +1286,7 @@ func (s *Store) ApplyMatchSettlement(settlement matches.Settlement, zackCashPct 
 				Track:     settlement.Track,
 				Status:    settlement.Status,
 				NewGp:     newGP,
-				GpDelta:   ch.GpDelta,
+				GpDelta:   newGP - curGP,
 				NewCash:   newCash,
 				CashDelta: cashDelta,
 			},
