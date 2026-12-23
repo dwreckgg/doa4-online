@@ -22,17 +22,20 @@
 // |                                         | player, this once (again at the next start when N cannot be moved)      |
 // |  and there is no C and no whole F       | put in place all the same, with a text: the game leaves out only the    |
 // |                                         | outfits whose files are bad (library::Load). An F as well               |
-// |  and there is an F                      | first F to costumes_old/doa2u.new-<stamp>[-n], then FM removed: N is    |
+// | N with M matching, a file that is there | nothing moved, no F put in place; a text for the player; the next start |
+// |  and cannot be read now                 | looks again. A damaged N without a C waits too while F cannot be read   |
+// | N put in place, and there is an F       | first F to costumes_old/doa2u.new-<stamp>[-n], then FM removed: N is    |
 // |                                         | newer (an F that cannot be moved only loses FM)                         |
 // | no N to put in place (none, unfinished  | F, when FM matches it and its files are whole, is put in place as N     |
-// |  or damaged), F                         | would be; a damaged F is handled as a damaged N                         |
+// |  or damaged), F                         | would be; a damaged F, or one that cannot be read now, as such an N     |
 // | M without N; FM without F               | the marker removed                                                      |
 // | N without a matching M                  | left alone (logged): the next import's leftover rule handles it         |
 // | anything else                           | nothing                                                                 |
 // "M matching" is importer.py's rule, byte for byte: M's first 200 bytes, up to the first LF, equal the lowercase hex
 // SHA-1 of N/manifest.txt (no LF at all counts as the whole 200 bytes); a missing manifest.txt never matches.
 // "Files whole" is LibraryProblem: M proves only the manifest, and a power cut soon after an import can leave the other
-// files short or filled with zeros. It reads the whole new library once, at the start after an import: about 1.2 s for
+// files short or filled with zeros. "Damaged" is a file that is missing or has the wrong size or content, never one that
+// cannot be read now. It reads the whole new library once, at the start after an import: about 1.2 s for
 // 671 MB in the file cache on a busy PC (measured 2026-12-23), more from a slow disk.
 // A non-folder N or C, or a folder M, moves nothing and returns a text naming the path. A failed rename keeps the state
 // as it was: when N cannot be renamed to C after C went to the archive, the archive is moved back to C, and when that
@@ -76,29 +79,39 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const std::filesystem::
 // Called by the import flow just before it starts the importer: a finished library that waits for the next start (N with
 // M matching) becomes F and FM, so an import that is then cancelled or fails does not cost it. FM is written before N is
 // renamed and M is removed last, so a crash between any two steps leaves a state the table above puts in place. An F
-// already there is older and goes to costumes_old/doa2u.new-<stamp>[-n], unless F is whole and N is damaged: then N is
-// not set aside. "" when done or when there is nothing to set aside, else why not (N, M, F and FM are then as they were).
+// already there is older and goes to costumes_old/doa2u.new-<stamp>[-n], unless N is not whole and F is not damaged: then
+// N is not set aside. "" when done or when there is nothing to set aside, else why not (N, M, F and FM are then as they
+// were).
 std::string SetFinishedAside(const SwapGame& game, const std::filesystem::path& user_data,
                              std::function<void(const std::string&)> log, const SwapSeams& seams = {});
 
 // What a library offers in the costume menu.
 struct LibrarySize {
-  bool Less(const LibrarySize& other) const { return costumes < other.costumes || looks < other.looks; }
+  bool Less(const LibrarySize& other) const {
+    return other.unread || costumes < other.costumes || looks < other.looks;
+  }
   int costumes = 0;  // the `outfit` lines of its manifest.txt (format 2) or its `costume` lines (format 1)
   int looks = 0;     // an outfit's underwear choices times its hairstyle rows (doa4_library.h), 1 for a `costume` line
+  bool unread = false;  // CountInstalled: its manifest.txt cannot be read now, so nothing is known to be better
 };
 
 // CountCostumes of the library the game has at its next start when no newer import is finished by then: F when FM
-// matches it and its files are whole, else C. nullopt when C has a damaged file (logged): it is no reason to refuse an
-// import that would repair it. Reads the library (LibraryProblem), so this can take a second or two.
+// matches it and it is not damaged, else C. nullopt when C is damaged (logged): it is no reason to refuse an import that
+// would repair it. A file that cannot be read now (kUnread) is not damage. Reads the library (LibraryProblem), so this
+// can take a second or two.
 std::optional<LibrarySize> CountInstalled(const SwapGame& game, const std::filesystem::path& user_data,
                                           std::function<void(const std::string&)> log = nullptr);
 
+enum class LibraryState {
+  kWhole,
+  kDamaged,  // a file is not there, or its size or content is wrong
+  kUnread    // a file is there and cannot be opened or read now (a virus scanner or another program holds it)
+};
 // A library folder against its own manifest.txt: every file a `file <name> <size> <sha1>` line names is there at that
 // size (all sizes first), then has that SHA-1. "" when they do, else the first file that does not and why. Lines it does
 // not understand are not checked, so a manifest without `file` lines (format 1) passes. *checked, when given: the
-// number of files checked.
-std::string LibraryProblem(const std::filesystem::path& folder, int* checked = nullptr);
+// number of files checked. *state, when given: what kind of problem it is.
+std::string LibraryProblem(const std::filesystem::path& folder, int* checked = nullptr, LibraryState* state = nullptr);
 
 // importer.py's M check (leftovers, step 3): see above.
 bool MarkerMatches(const std::filesystem::path& marker, const std::filesystem::path& new_folder);

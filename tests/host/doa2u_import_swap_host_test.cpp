@@ -634,6 +634,184 @@ void TestCountInstalled() {
   CHECK(installed() == -1);
 }
 
+#if defined(_WIN32)
+// A file that is there and cannot be read for a while: another program opened it for itself alone (kOpen), or it opens
+// and its second half is locked, so that a read of it is refused (kRead).
+struct Busy {
+  enum Kind { kOpen, kRead };
+  HANDLE h = INVALID_HANDLE_VALUE;
+  Busy(const fs::path& file, Kind kind = kOpen) {
+    for (int i = 0; i < 100 && h == INVALID_HANDLE_VALUE; ++i) {  // the PC's own scanner may hold a file just written
+      if (i > 0) Sleep(20);
+      h = CreateFileW(file.c_str(), GENERIC_READ, kind == kOpen ? 0 : FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    CHECK(h != INVALID_HANDLE_VALUE);
+    if (kind == kRead) {
+      const DWORD size = GetFileSize(h, nullptr);
+      CHECK(LockFile(h, size / 2, 0, size - size / 2, 0));
+    }
+  }
+  ~Busy() { Free(); }
+  void Free() {
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    h = INVALID_HANDLE_VALUE;
+  }
+  Busy(const Busy&) = delete;
+  Busy& operator=(const Busy&) = delete;
+};
+
+// A start while `file` is busy. The other program lets go at the first rename, so a wrong move would succeed.
+std::string StartWhileBusy(const Paths& p, const fs::path& file, int* renames, Busy::Kind kind = Busy::kOpen,
+                           Log* log = nullptr) {
+  Busy busy(file, kind);
+  *renames = 0;
+  imp::SwapSeams seams = Fixed();
+  seams.rename = [&](const fs::path& from, const fs::path& to, std::string* why) {
+    ++*renames;
+    busy.Free();
+    return imp::RenameNoReplace(from, to, why);
+  };
+  return imp::CompleteSwapAtStart(p.ud, log ? log->Fn() : nullptr, seams);
+}
+
+void TestBusyFile() {
+  Group("a file that is there and cannot be read now is not damage: the library waits for the next start");
+  const auto start = [](const Paths& p) { return imp::CompleteSwapAtStart(p.ud, nullptr, Fixed()); };
+  const std::string marker = doa4::gamefiles::Sha1Hex(GoodManifest().data(), GoodManifest().size()) + "\n";
+  int renames = 0;
+  {
+    const fs::path lib = Row("busy_state");
+    MakeLibrary(lib);
+    const auto state = [&] {
+      imp::LibraryState s = imp::LibraryState::kWhole;
+      const std::string problem = imp::LibraryProblem(lib, nullptr, &s);
+      CHECK(problem.empty() == (s == imp::LibraryState::kWhole));
+      return s;
+    };
+    CHECK(state() == imp::LibraryState::kWhole);
+    for (const char* name : {"a.tpr", "b.cat", "manifest.txt"}) {
+      const Busy busy(lib / name);
+      CHECK(state() == imp::LibraryState::kUnread);
+      CHECK(imp::LibraryProblem(lib) == std::string(name) + " cannot be read right now");
+    }
+    {
+      const Busy busy(lib / "b.cat", Busy::kRead);
+      CHECK(state() == imp::LibraryState::kUnread);
+    }
+    CHECK(state() == imp::LibraryState::kWhole);
+    WriteAll(lib / "a.tpr", "xyz");
+    CHECK(state() == imp::LibraryState::kDamaged);
+    WriteAll(lib / "a.tpr", "ab");
+    CHECK(state() == imp::LibraryState::kDamaged);
+    fs::remove(lib / "a.tpr");
+    CHECK(state() == imp::LibraryState::kDamaged);
+    fs::remove(lib / "manifest.txt");
+    CHECK(state() == imp::LibraryState::kDamaged);
+  }
+  for (const Busy::Kind kind : {Busy::kOpen, Busy::kRead}) {
+    const Paths p(Row(kind == Busy::kOpen ? "busy_open" : "busy_read"));
+    MakeLibrary(p.N);
+    WriteAll(p.M, marker);
+    MakeC(p);
+    const auto before = Snap(p.ud);
+    Log log;
+    CHECK(StartWhileBusy(p, p.N / "b.cat", &renames, kind, &log) ==
+          "The new DOA2U costumes will be put in place at the next start (b.cat cannot be read right now)");
+    CHECK(renames == 0);
+    CHECK(Snap(p.ud) == before);
+    CHECK(log.Any("b.cat cannot be read right now"));
+    CHECK(start(p).empty());
+    CHECK(ReadAll(p.C / "a.tpr") == "abc");
+    CHECK(Snap(p.work).empty());
+  }
+  {
+    const Paths p(Row("busy_first"));  // nothing else installed: it waits too
+    MakeLibrary(p.N);
+    WriteAll(p.M, marker);
+    const auto before = Snap(p.ud);
+    CHECK(Has(StartWhileBusy(p, p.N / "a.tpr", &renames), "will be put in place at the next start"));
+    CHECK(renames == 0);
+    CHECK(Snap(p.ud) == before);
+    CHECK(start(p).empty());
+    CHECK(ReadAll(p.C / "a.tpr") == "abc");
+  }
+  {
+    const Aside p(Row("busy_newer"));  // N cannot be read: F is not put in place for it
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    MakeC(p);
+    const auto before = Snap(p.ud);
+    CHECK(Has(StartWhileBusy(p, p.N / "a.tpr", &renames), "will be put in place at the next start"));
+    CHECK(renames == 0);
+    CHECK(Snap(p.ud) == before);
+    CHECK(start(p).empty());
+    CHECK(Which(p.C) == "second");
+  }
+  {
+    const Aside p(Row("busy_f"));
+    MakeFinished(p.F, p.FM, "first");
+    MakeC(p);
+    const auto before = Snap(p.ud);
+    CHECK(Has(StartWhileBusy(p, p.F / "a.tpr", &renames), "will be put in place at the next start"));
+    CHECK(renames == 0);
+    CHECK(Snap(p.ud) == before);
+    CHECK(start(p).empty());
+    CHECK(Which(p.C) == "first");
+  }
+  {
+    const Aside p(Row("busy_f_n_damaged"));  // N is damaged and F may be whole: the damaged one is not put in place
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    WriteAll(p.N / "a.tpr", "sec");
+    const auto before = Snap(p.ud);
+    CHECK(Has(StartWhileBusy(p, p.F / "a.tpr", &renames), "will be put in place at the next start"));
+    CHECK(renames == 0);
+    CHECK(Snap(p.ud) == before);
+    CHECK(Has(start(p), "are damaged (a.tpr has 3 bytes, not 6)"));
+    CHECK(Which(p.C) == "first");
+    CHECK(Which(p.old / ("doa2u.new-" + kStamp)) == "sec");
+  }
+  {
+    const Aside p(Row("busy_aside"));  // SetFinishedAside: a damaged N does not push away an F that may be whole
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    WriteAll(p.N / "a.tpr", "sec");
+    const auto before = Snap(p.ud);
+    Busy busy(p.F / "a.tpr");
+    imp::SwapSeams seams = Fixed();
+    seams.rename = [&](const fs::path& from, const fs::path& to, std::string* why) {
+      busy.Free();
+      return imp::RenameNoReplace(from, to, why);
+    };
+    CHECK(Has(imp::SetFinishedAside(imp::kSwapGame, p.ud, nullptr, seams), "doa2u.new is damaged"));
+    busy.Free();
+    CHECK(Snap(p.ud) == before);
+  }
+  {
+    const Aside p(Row("busy_installed"));  // what is installed counts, though a file of it cannot be read now
+    MakeFinished(p.C, p.C / "marker", "in use");
+    const auto less = [&](int costumes) {  // would an import of so many costumes and looks be the poorer one?
+      const std::optional<imp::LibrarySize> have = imp::CountInstalled(imp::kSwapGame, p.ud);
+      return have && imp::LibrarySize{costumes, costumes}.Less(*have);
+    };
+    CHECK(less(0) && !less(1));
+    {
+      const Busy busy(p.C / "a.tpr");
+      CHECK(less(0) && !less(1));
+    }
+    {
+      const Busy busy(p.C / "manifest.txt");  // its size is not known: never the poorer one
+      CHECK(less(0) && less(1000));
+    }
+    WriteAll(p.C / "manifest.txt", "doa4-costumes 2\n");  // no costumes
+    MakeFinished(p.F, p.FM, "first");
+    const Busy busy(p.F / "a.tpr");
+    CHECK(less(0) && !less(1));  // F counts, not C
+  }
+}
+#endif
+
 // ---- the swap table ----------------------------------------------------------------------------------------------
 
 void TestNWithMatchingMNoC() {
@@ -1180,6 +1358,7 @@ int main() {
   TestRenameNeverReplaces();
   TestUntouched();
 #if defined(_WIN32)
+  TestBusyFile();
   TestHeldC();
   TestMNotRemovable();
 #else

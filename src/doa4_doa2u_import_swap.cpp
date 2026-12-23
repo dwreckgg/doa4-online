@@ -48,17 +48,30 @@ bool LExists(const fs::path& p) {
   return fs::exists(fs::symlink_status(p, ec));
 }
 
-std::optional<std::string> Sha1HexOfFile(const fs::path& path) {
+// nullopt when the file cannot be opened or read, or ends before `size` bytes: Windows' streams report a refused read as
+// the end of the file.
+std::optional<std::string> Sha1HexOfFile(const fs::path& path, uint64_t size = 0) {
   std::ifstream in(path, std::ios::binary);
   if (!in) return std::nullopt;
   gamefiles::Sha1 hash;
   std::vector<char> buf(1 << 20);
+  uint64_t got = 0;
   while (in) {
     in.read(buf.data(), std::streamsize(buf.size()));
     if (in.gcount() > 0) hash.Update(buf.data(), size_t(in.gcount()));
+    got += uint64_t(in.gcount());
   }
-  if (in.bad()) return std::nullopt;
+  if (in.bad() || got < size) return std::nullopt;
   return hash.HexDigest();
+}
+
+// Whether `path` is there as a file: kDamaged only when the system says that it is not, kUnread when it cannot tell.
+LibraryState FileThere(const fs::path& path) {
+  std::error_code ec;
+  const fs::file_type type = fs::status(path, ec).type();
+  if (type == fs::file_type::regular) return LibraryState::kWhole;
+  if (type == fs::file_type::none || type == fs::file_type::unknown) return LibraryState::kUnread;
+  return LibraryState::kDamaged;
 }
 
 struct FileLine {
@@ -165,8 +178,12 @@ std::string SetFinishedAside(const SwapGame& game, const fs::path& user_data,
   std::string why;
   if (LExists(F)) {  // an earlier one still; renaming N needs the name free, so F itself must go
     if (MarkerMatches(FM, F)) {
-      const std::string problem = LibraryProblem(N);
-      if (!problem.empty() && LibraryProblem(F).empty()) return Utf8(N) + " is damaged (" + problem + ")";
+      LibraryState n_state, f_state = LibraryState::kDamaged;
+      const std::string problem = LibraryProblem(N, nullptr, &n_state);
+      if (n_state != LibraryState::kWhole) LibraryProblem(F, nullptr, &f_state);
+      if (f_state != LibraryState::kDamaged) {  // N is not sure to be any good, and F may well be
+        return Utf8(N) + (n_state == LibraryState::kDamaged ? " is damaged (" : " was not set aside (") + problem + ")";
+      }
     }
     const std::string stamp = seams.stamp ? seams.stamp() : LocalStamp();
     if (!ArchiveAside(F, FM, user_data / "costumes_old", id, stamp, rename, kNewer, say, &why)) {
@@ -189,40 +206,59 @@ std::string SetFinishedAside(const SwapGame& game, const fs::path& user_data,
 std::optional<LibrarySize> CountInstalled(const SwapGame& game, const fs::path& user_data,
                                           std::function<void(const std::string&)> log) {
   const std::string id = game.id;
+  // nullopt when it is damaged
+  const auto size_of = [&log](const fs::path& folder) -> std::optional<LibrarySize> {
+    LibraryState state;
+    const std::string problem = LibraryProblem(folder, nullptr, &state);
+    if (log && !problem.empty()) {
+      log(Utf8(folder) + (state == LibraryState::kDamaged ? " is damaged: " : " counts as whole: ") + problem);
+    }
+    if (state == LibraryState::kDamaged) return std::nullopt;
+    const std::optional<LibrarySize> size = CountCostumes(folder);
+    return size ? *size : LibrarySize{0, 0, /*unread=*/true};
+  };
   const fs::path F = user_data / "costumes_work" / (id + ".finished");
-  if (MarkerMatches(user_data / "costumes_work" / (id + ".finished.ready"), F) && LibraryProblem(F).empty()) {
-    return CountCostumes(F);
+  if (MarkerMatches(user_data / "costumes_work" / (id + ".finished.ready"), F)) {
+    if (const std::optional<LibrarySize> size = size_of(F)) return size;
   }
   const fs::path C = user_data / "costumes" / id;
-  const std::optional<LibrarySize> size = CountCostumes(C);
-  if (!size) return std::nullopt;
-  const std::string problem = LibraryProblem(C);
-  if (problem.empty()) return size;
-  if (log) log(Utf8(C) + " is damaged: " + problem);
-  return std::nullopt;
+  std::error_code ec;
+  if (!fs::is_directory(C, ec)) return std::nullopt;
+  return size_of(C);
 }
 
-std::string LibraryProblem(const fs::path& folder, int* checked) {
+std::string LibraryProblem(const fs::path& folder, int* checked, LibraryState* state) {
   if (checked) *checked = 0;
+  if (state) *state = LibraryState::kDamaged;
+  const auto unread = [state](const std::string& name) {
+    if (state) *state = LibraryState::kUnread;
+    return name + " cannot be read right now";
+  };
   std::ifstream in(folder / "manifest.txt", std::ios::binary);
-  if (!in) return "manifest.txt cannot be read";
+  if (!in) {
+    if (FileThere(folder / "manifest.txt") == LibraryState::kDamaged) return "manifest.txt is missing";
+    return unread("manifest.txt");
+  }
   std::vector<FileLine> files;
   for (std::string line; std::getline(in, line);) {
     if (std::optional<FileLine> file = ReadFileLine(line)) files.push_back(std::move(*file));
   }
-  if (in.bad()) return "manifest.txt cannot be read";
+  if (in.bad()) return unread("manifest.txt");
   for (const FileLine& f : files) {
+    const LibraryState there = FileThere(folder / f.name);
+    if (there == LibraryState::kDamaged) return f.name + " is missing";
+    if (there == LibraryState::kUnread) return unread(f.name);
     std::error_code ec;
-    if (!fs::is_regular_file(folder / f.name, ec)) return f.name + " is missing";
     const uint64_t size = fs::file_size(folder / f.name, ec);
-    if (ec) return f.name + " cannot be read (" + ec.message() + ")";
+    if (ec) return unread(f.name);
     if (size != f.size) return f.name + " has " + std::to_string(size) + " bytes, not " + std::to_string(f.size);
   }
   for (const FileLine& f : files) {
-    const std::optional<std::string> hex = Sha1HexOfFile(folder / f.name);
-    if (!hex) return f.name + " cannot be read";
+    const std::optional<std::string> hex = Sha1HexOfFile(folder / f.name, f.size);
+    if (!hex) return unread(f.name);
     if (*hex != f.sha1) return f.name + " does not hold what the import wrote";
   }
+  if (state) *state = LibraryState::kWhole;
   if (checked) *checked = int(files.size());
   return std::string();
 }
@@ -340,21 +376,30 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
   // F, the library SetFinishedAside kept from the import before the last one.
   const bool f = fs::is_directory(F, ec) && MarkerMatches(FM, F);
 
-  // A finished library's files, before the library in use is touched: "" when they are whole, else what is wrong.
-  const auto check = [&](const fs::path& from) -> std::string {
+  // A finished library's files, before the library in use is touched.
+  struct Check {
+    std::string problem;
+    LibraryState state = LibraryState::kWhole;
+  };
+  const auto check = [&](const fs::path& from) {
     int files = 0;
+    Check made;
     const auto start = std::chrono::steady_clock::now();
-    const std::string problem = LibraryProblem(from, &files);
+    made.problem = LibraryProblem(from, &files, &made.state);
     const auto ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-    if (!problem.empty()) {
-      say(Utf8(from) + " is damaged: " + problem);
+    if (made.state != LibraryState::kWhole) {
+      say(Utf8(from) + (made.state == LibraryState::kDamaged ? " is damaged: " : " left alone: ") + made.problem);
     } else if (files > 0) {
       say(Utf8(from) + ": " + std::to_string(files) + " files are whole (checked in " + std::to_string(ms) + " ms)");
     } else {
       say(Utf8(from) + ": its manifest.txt lists no file to check");
     }
-    return problem;
+    return made;
+  };
+  // A library with a file that is there and cannot be read now is not damaged: it stays as it is for the next start.
+  const auto wait = [&](const std::string& problem) {
+    return "The new " + title + " costumes will be put in place at the next start (" + problem + ")";
   };
   // A damaged library while there is another one: kept in costumes_old, where no later start reads it again. When it
   // cannot be moved, the next start tries again.
@@ -418,15 +463,17 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
            "), so some of them are left out. Import them again";
   };
 
-  std::optional<std::string> f_problem;  // check(F), made when first asked for
-  const auto f_whole = [&] {
-    if (f && !f_problem) f_problem = check(F);
-    return f && f_problem->empty();
+  std::optional<Check> f_check;  // check(F), made when first asked for
+  const auto f_is = [&](LibraryState state) {
+    if (f && !f_check) f_check = check(F);
+    return f && f_check->state == state;
   };
   std::string text;  // about N or M, for the player
   if (n && m && MarkerMatches(M, N)) {
-    const std::string problem = check(N);
-    if (!problem.empty() && (c || f_whole())) {
+    const auto [problem, state] = check(N);
+    if (state == LibraryState::kUnread) return wait(problem);
+    if (state == LibraryState::kDamaged && !c && f_is(LibraryState::kUnread)) return wait(f_check->problem);
+    if (state == LibraryState::kDamaged && (c || f_is(LibraryState::kWhole))) {
       text = refuse(N, M, problem);
     } else {
       // N is newer than F, so F must not be what a later start finds: moved away or without its marker, one is enough.
@@ -456,9 +503,10 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
   }
 
   if (f) {
-    const std::string placed = f_whole() ? place(F, FM)
-                               : c       ? refuse(F, FM, *f_problem)
-                                         : place_damaged(F, FM, *f_problem);
+    const std::string placed = f_is(LibraryState::kWhole)    ? place(F, FM)
+                               : f_is(LibraryState::kUnread) ? wait(f_check->problem)
+                               : c                           ? refuse(F, FM, f_check->problem)
+                                                             : place_damaged(F, FM, f_check->problem);
     return text.empty() ? placed : text;
   }
   if (LExists(F)) {

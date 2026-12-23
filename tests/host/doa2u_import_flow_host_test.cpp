@@ -19,6 +19,9 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#if defined(_WIN32)
+#include <share.h>  // _SH_DENYRW
+#endif
 
 #include "../../src/doa4_doa2u_import_runner.h"
 #include "../../src/doa4_doa2u_import_swap.h"
@@ -2261,6 +2264,26 @@ static void TestFailedCostumes() {
     CHECK(AnyHas(x.flow->ResultLines(), "2 costumes could not be converted."));
     CHECK(AnyHas(x.f.logs, "outfit.tpr does not hold what the import wrote"));
   }
+#if defined(_WIN32)
+  // A file of the installed library cannot be read just now (another program holds it): not damage, so it stays.
+  for (const char* name : {"outfit.tpr", "manifest.txt"}) {
+    g_row = name[0] == 'o' ? "failed_installed_busy" : "failed_installed_busy_manifest";
+    FailedRun x("failed_busy", 4, 5, ReportText(true, false));
+    std::FILE* held = nullptr;
+    for (int i = 0; i < 100 && !held; ++i) {  // the PC's own scanner may hold a file just written
+      if (i > 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      held = _fsopen((x.C / name).string().c_str(), "rb", _SH_DENYRW);
+    }
+    CHECK(held != nullptr);
+    x.Go();
+    if (held) std::fclose(held);
+    CHECK(x.Is(Outcome::kKeptInstalled));
+    CHECK(!fs::exists(x.M));
+    CHECK(AnyHas(x.flow->ResultLines(), name[0] == 'o' ? "fewer costumes (4) than the ones you have (5)."
+                                                       : "fewer costumes or hairstyles than the ones you have."));
+    CHECK(AnyHas(x.f.logs, std::string(name) + " cannot be read right now"));
+  }
+#endif
   g_row = "failed_nothing_installed";
   {
     FailedRun x("failed_first", 4, -1, ReportText(true, false));
