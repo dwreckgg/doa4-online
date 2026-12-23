@@ -13,11 +13,13 @@
 //
 // The worker, in order: (0) a download due (Start's Decide): get_importer, whose non-kOk result ends the run (kCancelled,
 // kDownloadFailed, kUnpackFailed; a throw or an empty get_importer is kFailed); (1) an image source: ExtractFn into <ud>/costumes_work/doa2u-disc (its DOA2 folder is then the
-// importer's --doa2u); (2) StartJobFn inside a try (a throw or a null job is kFailed); (3) every poll_ms: read the
+// importer's --doa2u); (2) a finished library still waiting for the next start is set aside (SetFinishedAside), then
+// StartJobFn inside a try (a throw or a null job is kFailed); (3) every poll_ms: read the
 // job's log_path() (the name the job actually created) with LogTail, parse each whole line with ParseAtLine, and on
 // a cancel kill the job once; once the process has ended, one last read, then JudgeChild. A torn last line (no LF)
 // is never read, so it counts as absent. A ready run's report is then read for failed costumes (ReadFailures): when some
-// failed and the library in <ud>/costumes/doa2u lists more costumes than the new one, the ready marker is removed, so
+// failed and the library of the next start (CountInstalled) lists more costumes than the new one, the ready marker is
+// removed, so
 // the next start leaves the new library alone in costumes_work/doa2u.new (the next import moves it to costumes_old), and
 // the result is kKeptInstalled. A smaller library without failures (another source, picked on purpose) is put in place
 // as always. (4) The disc folder <ud>/costumes_work/doa2u-disc is removed at kReady,

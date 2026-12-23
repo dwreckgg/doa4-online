@@ -8,6 +8,10 @@
 // Names (importer.py's docstring, step 3 and step 10), under <ud> = user_data:
 //   N = <ud>/costumes_work/doa2u.new        the finished library, not yet in place
 //   M = <ud>/costumes_work/doa2u.ready      the marker: SHA-1 hex of N/manifest.txt + LF
+//   F = <ud>/costumes_work/doa2u.finished   an earlier import's finished library, not yet in place, set aside by the
+//                                           game (SetFinishedAside) before it starts another import, whose leftover
+//                                           rule would move N to costumes_old
+//   FM = <ud>/costumes_work/doa2u.finished.ready   F's marker, as M is N's
 //   C = <ud>/costumes/doa2u                 the library the game loads
 //   the archive = <ud>/costumes_old/doa2u-<stamp>[-n], <stamp> local time YYYYMMDD-HHMMSS, -1, -2, ... on a clash
 //
@@ -16,7 +20,10 @@
 // |                                         | N renamed to C; M removed                                               |
 // | N with M matching, a file damaged       | nothing moved; a text for the player at every start until the next      |
 // |                                         | import, whose leftover rule moves N to costumes_old                     |
-// | M without N                             | M removed                                                               |
+// |  and there is an F                      | first F to costumes_old/doa2u.new-<stamp>[-n], FM removed: N is newer   |
+// | no N to put in place (none, unfinished  | F, when FM matches it and its files are whole, is put in place as N     |
+// |  or damaged), F                         | would be                                                                |
+// | M without N; FM without F               | the marker removed                                                      |
 // | N without a matching M                  | left alone (logged): the next import's leftover rule handles it         |
 // | anything else                           | nothing                                                                 |
 // "M matching" is importer.py's rule, byte for byte: M's first 200 bytes, up to the first LF, equal the lowercase hex
@@ -61,6 +68,18 @@ std::string CompleteSwapAtStart(const std::filesystem::path& user_data, std::fun
                                 const SwapSeams& seams);
 std::string CompleteSwapAtStartFor(const SwapGame& game, const std::filesystem::path& user_data,
                                    std::function<void(const std::string&)> log, const SwapSeams& seams);
+
+// Called by the import flow just before it starts the importer: a finished library that waits for the next start (N with
+// M matching) becomes F and FM, so an import that is then cancelled or fails does not cost it. FM is written before N is
+// renamed and M is removed last, so a crash between any two steps leaves a state the table above puts in place. An F
+// already there is older and goes to costumes_old/doa2u.new-<stamp>[-n]. "" when done or when there is nothing to set
+// aside, else why it could not be (N and M are then as they were).
+std::string SetFinishedAside(const SwapGame& game, const std::filesystem::path& user_data,
+                             std::function<void(const std::string&)> log, const SwapSeams& seams = {});
+
+// CountCostumes of the library the game has at its next start when no newer import is finished by then: F when FM
+// matches it and its files are whole (LibraryProblem, so this can take a second or two), else C.
+std::optional<int> CountInstalled(const SwapGame& game, const std::filesystem::path& user_data);
 
 // A library folder against its own manifest.txt: every file a `file <name> <size> <sha1>` line names is there at that
 // size (all sizes first), then has that SHA-1. "" when they do, else the first file that does not and why. Lines it does

@@ -153,6 +153,24 @@ void TestDamagedLibrary() {
   CHECK(ReadAll(p.old / ("doa3-" + kStamp) / "old.txt") == "the old DOA3 library");
 }
 
+// 0.4.46 review B5 (the rest of its rows are in the DOA2U suite): DOA3's names, and DOA2U's folders are not touched.
+void TestSetAside() {
+  Group("a finished library set aside before another import, then put in place");
+  const Paths p(Row("aside"));
+  MakeN(p);
+  MakeGoodM(p);
+  WriteAll(p.work / "doa2u.new" / "manifest.txt", "abc");
+  WriteAll(p.work / "doa2u.ready", kAbcHex + "\n");
+  CHECK(imp2::SetFinishedAside(imp::kSwapGame, p.ud, nullptr, Fixed()).empty());
+  CHECK(!fs::exists(p.N) && !fs::exists(p.M));
+  CHECK(ReadAll(p.work / "doa3.finished" / "new.txt") == "the new DOA3 library");
+  CHECK(ReadAll(p.work / "doa3.finished.ready") == kAbcHex + "\n");
+  CHECK(fs::exists(p.work / "doa2u.new") && fs::exists(p.work / "doa2u.ready"));
+  CHECK(imp::CompleteSwapAtStart(p.ud, nullptr, Fixed()).empty());
+  CHECK(ReadAll(p.C / "new.txt") == "the new DOA3 library");
+  CHECK(!fs::exists(p.costumes / "doa2u"));
+}
+
 void TestNWithMatchingMNoC() {
   Group("row 1: N with M matching, no C (costumes/ and costumes_old/ absent)");
   const Paths p(Row("n_m"));
@@ -593,6 +611,7 @@ int main() {
     return 1;
   }
   TestDamagedLibrary();
+  TestSetAside();
   TestNWithMatchingMNoC();
   TestNWithMatchingMAndC();
   TestMWithoutN();

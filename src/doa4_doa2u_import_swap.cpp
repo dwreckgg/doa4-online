@@ -79,6 +79,28 @@ std::optional<FileLine> ReadFileLine(const std::string& line) {
   return out;
 }
 
+// F and its marker FM out of the way of a newer library: F to costumes_old/<id>.new-<stamp>[-n] (importer.py's name for
+// a library it moves away) and FM removed. True when F can no longer be put in place: moved, or without FM. False with
+// *why when neither could be done.
+bool ArchiveAside(const fs::path& F, const fs::path& FM, const fs::path& old, const std::string& id,
+                  const std::string& stamp, const RenameFn& rename,
+                  const std::function<void(const std::string&)>& say, std::string* why) {
+  bool moved = true;
+  if (LExists(F)) {
+    std::error_code mk;
+    fs::create_directories(old, mk);
+    const fs::path dest = FreeName(old, id + ".new-" + stamp);
+    moved = rename(F, dest, why);
+    say(Utf8(F) + (moved ? " moved to " + Utf8(dest) + " (a newer import takes its place)"
+                         : " could not be moved to " + Utf8(dest) + " (" + *why + ")"));
+  }
+  if (LExists(FM)) {
+    std::error_code rm;
+    fs::remove(FM, rm);
+  }
+  return moved || !LExists(FM);
+}
+
 }  // namespace
 
 bool MarkerMatches(const fs::path& marker, const fs::path& new_folder) {
@@ -113,6 +135,45 @@ std::optional<int> CountCostumes(const fs::path& folder) {
   }
   if (in.bad()) return std::nullopt;
   return count;
+}
+
+std::string SetFinishedAside(const SwapGame& game, const fs::path& user_data,
+                             std::function<void(const std::string&)> log, const SwapSeams& seams) {
+  const std::string id = game.id;
+  const auto say = [&](const std::string& line) {
+    if (log) log(line);
+  };
+  const RenameFn rename = seams.rename ? seams.rename : RenameFn(RenameNoReplace);
+  const fs::path work = user_data / "costumes_work";
+  const fs::path N = work / (id + ".new"), M = work / (id + ".ready");
+  const fs::path F = work / (id + ".finished"), FM = work / (id + ".finished.ready");
+  std::error_code ec;
+  if (!fs::is_directory(N, ec) || !MarkerMatches(M, N)) return std::string();
+  std::string why;
+  if (LExists(F)) {  // an earlier one still; renaming N needs the name free, so F itself must go
+    ArchiveAside(F, FM, user_data / "costumes_old", id, seams.stamp ? seams.stamp() : LocalStamp(), rename, say, &why);
+    if (LExists(F)) return Utf8(F) + " could not be moved away (" + why + ")";
+  }
+  if (!fs::copy_file(M, FM, fs::copy_options::overwrite_existing, ec) || ec) {
+    return Utf8(FM) + " could not be written (" + ec.message() + ")";
+  }
+  if (!rename(N, F, &why)) {
+    fs::remove(FM, ec);
+    return Utf8(N) + " could not be renamed to " + Utf8(F) + " (" + why + ")";
+  }
+  if (!fs::remove(M, ec) || ec) say(Utf8(M) + " could not be removed (" + ec.message() + ")");  // names no library now
+  say(Utf8(N) + " set aside as " + Utf8(F) + " (a finished import that was not put in place yet: the next start puts it "
+      "in place unless a newer import is finished by then)");
+  return std::string();
+}
+
+std::optional<int> CountInstalled(const SwapGame& game, const fs::path& user_data) {
+  const std::string id = game.id;
+  const fs::path F = user_data / "costumes_work" / (id + ".finished");
+  if (MarkerMatches(user_data / "costumes_work" / (id + ".finished.ready"), F) && LibraryProblem(F).empty()) {
+    return CountCostumes(F);
+  }
+  return CountCostumes(user_data / "costumes" / id);
 }
 
 std::string LibraryProblem(const fs::path& folder, int* checked) {
@@ -229,7 +290,10 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
   const fs::path old = user_data / "costumes_old";
   const fs::path N = work / (id + ".new");
   const fs::path M = work / (id + ".ready");
+  const fs::path F = work / (id + ".finished");
+  const fs::path FM = work / (id + ".finished.ready");
   const fs::path C = costumes / id;
+  const auto stamp = [&] { return seams.stamp ? seams.stamp() : LocalStamp(); };
 
   // importer.py, leftovers: a non-folder N or C, or a folder M, refuses by name and moves nothing.
   std::error_code ec;
@@ -247,81 +311,112 @@ std::string CompleteSwapAtStartFor(const SwapGame& game, const fs::path& user_da
   const bool m = LExists(M);
   const bool c = fs::is_directory(C, ec);
 
-  if (!n) {
-    if (!m) return std::string();  // nothing to do
-    std::error_code rm;
-    if (!fs::remove(M, rm) || rm) {
-      return Utf8(M) + " could not be removed (" + (rm ? rm.message() : std::string("it was not removed")) +
-             "); it is left from an earlier " + title + " import and changes nothing";
-    }
-    say(Utf8(M) + " removed (no finished import beside it)");
-    return std::string();
-  }
-  if (!m || !MarkerMatches(M, N)) {
-    say(Utf8(N) + " left alone: " + (m ? "its marker " + Utf8(M) + " does not match it" : "it has no marker") +
-        " (an unfinished import; the next " + title + " import moves it to costumes_old)");
-    return std::string();
-  }
+  // F, the library SetFinishedAside kept from the import before the last one.
+  const bool f = fs::is_directory(F, ec) && MarkerMatches(FM, F);
 
-  // N with M matching: check its files before the library in use is touched.
-  int files = 0;
-  const auto check_start = std::chrono::steady_clock::now();
-  const std::string damage = LibraryProblem(N, &files);
-  const auto check_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
-                                                                              check_start).count();
-  if (!damage.empty()) {
-    say(Utf8(N) + " left alone: " + damage);
-    return "The new " + title + " costumes are damaged (" + damage + ") and were not put in place" +
-           (c ? "; the previous ones stay in use" : "") + ". Import them again";
-  }
-  if (files > 0) {
-    say(Utf8(N) + ": " + std::to_string(files) + " files are whole (checked in " + std::to_string(check_ms) + " ms)");
-  } else {
-    say(Utf8(N) + ": its manifest.txt lists no file to check");
-  }
+  // A finished library's files, before the library in use is touched: "" when they are whole, else the player's text.
+  const auto damage = [&](const fs::path& from, bool previous) -> std::string {
+    int files = 0;
+    const auto start = std::chrono::steady_clock::now();
+    const std::string problem = LibraryProblem(from, &files);
+    const auto ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    if (!problem.empty()) {
+      say(Utf8(from) + " left alone: " + problem);
+      return "The new " + title + " costumes are damaged (" + problem + ") and were not put in place" +
+             (previous ? "; the previous ones stay in use" : "") + ". Import them again";
+    }
+    if (files > 0) {
+      say(Utf8(from) + ": " + std::to_string(files) + " files are whole (checked in " + std::to_string(ms) + " ms)");
+    } else {
+      say(Utf8(from) + ": its manifest.txt lists no file to check");
+    }
+    return std::string();
+  };
 
-  // Put N in place.
-  for (const fs::path& dir : {costumes, old}) {
-    std::error_code mk;
-    fs::create_directories(dir, mk);
-    if (!fs::is_directory(dir, mk)) {
-      return Utf8(dir) + " could not be made; the " + title + " costumes were not put in place";
-    }
-  }
-  fs::path archive;
-  if (c) {
-    archive = FreeName(old, id + "-" + (seams.stamp ? seams.stamp() : LocalStamp()));
-    std::string why;
-    if (!rename(C, archive, &why)) {
-      return Utf8(C) + " could not be moved to " + Utf8(archive) + " (" + why +
-             "); the " + title + " costumes were not put in place and the previous ones stay in use. Close every "
-             "program that shows files in that folder and start the game again";
-    }
-    say(Utf8(C) + " moved to " + Utf8(archive) + " (the previous " + title + " library)");
-  }
-  std::string why;
-  if (!rename(N, C, &why)) {
-    std::string text = Utf8(N) + " could not be renamed to " + Utf8(C) + " (" + why + ")";
-    if (c) {
-      std::string back_why;
-      if (rename(archive, C, &back_why)) {
-        say(Utf8(archive) + " moved back to " + Utf8(C));
-        text += "; the previous " + title + " costumes stay in use";
-      } else {
-        text += "; and the previous " + title + " library could not be moved back (" + back_why + "): it is now in " +
-                Utf8(archive);
+  // Puts a finished library in place: "" or the player's text.
+  const auto place = [&](const fs::path& from, const fs::path& marker) -> std::string {
+    for (const fs::path& dir : {costumes, old}) {
+      std::error_code mk;
+      fs::create_directories(dir, mk);
+      if (!fs::is_directory(dir, mk)) {
+        return Utf8(dir) + " could not be made; the " + title + " costumes were not put in place";
       }
     }
-    return text + ". The game tries again at its next start";
+    fs::path archive;
+    if (c) {
+      archive = FreeName(old, id + "-" + stamp());
+      std::string why;
+      if (!rename(C, archive, &why)) {
+        return Utf8(C) + " could not be moved to " + Utf8(archive) + " (" + why + "); the " + title +
+               " costumes were not put in place and the previous ones stay in use. Close every program that shows "
+               "files in that folder and start the game again";
+      }
+      say(Utf8(C) + " moved to " + Utf8(archive) + " (the previous " + title + " library)");
+    }
+    std::string why;
+    if (!rename(from, C, &why)) {
+      std::string text = Utf8(from) + " could not be renamed to " + Utf8(C) + " (" + why + ")";
+      if (c) {
+        std::string back_why;
+        if (rename(archive, C, &back_why)) {
+          say(Utf8(archive) + " moved back to " + Utf8(C));
+          text += "; the previous " + title + " costumes stay in use";
+        } else {
+          text += "; and the previous " + title + " library could not be moved back (" + back_why +
+                  "): it is now in " + Utf8(archive);
+        }
+      }
+      return text + ". The game tries again at its next start";
+    }
+    say(Utf8(from) + " renamed to " + Utf8(C));
+    std::error_code rm;
+    if (!fs::remove(marker, rm) || rm) {
+      return Utf8(marker) + " could not be removed (" + (rm ? rm.message() : std::string("it was not removed")) +
+             "); the new " + title + " costumes are in place, and the game removes the marker at its next start";
+    }
+    say(Utf8(marker) + " removed");
+    return std::string();
+  };
+
+  std::string text;  // about N or M, for the player
+  if (n && m && MarkerMatches(M, N)) {
+    text = damage(N, c || f);
+    if (text.empty()) {
+      // N is newer than F, so F must not be what a later start finds: moved away or without its marker, one is enough.
+      std::string why;
+      if (!ArchiveAside(F, FM, old, id, stamp(), rename, say, &why)) {
+        return Utf8(F) + " could not be moved to " + Utf8(old) + " (" + why + "); the new " + title +
+               " costumes were not put in place. The game tries again at its next start";
+      }
+      return place(N, M);
+    }
+  } else if (n) {
+    say(Utf8(N) + " left alone: " + (m ? "its marker " + Utf8(M) + " does not match it" : "it has no marker") +
+        " (an unfinished import; the next " + title + " import moves it to costumes_old)");
+  } else if (m) {
+    std::error_code rm;
+    if (!fs::remove(M, rm) || rm) {
+      text = Utf8(M) + " could not be removed (" + (rm ? rm.message() : std::string("it was not removed")) +
+             "); it is left from an earlier " + title + " import and changes nothing";
+    } else {
+      say(Utf8(M) + " removed (no finished import beside it)");
+    }
   }
-  say(Utf8(N) + " renamed to " + Utf8(C));
-  std::error_code rm;
-  if (!fs::remove(M, rm) || rm) {
-    return Utf8(M) + " could not be removed (" + (rm ? rm.message() : std::string("it was not removed")) +
-           "); the new " + title + " costumes are in place, and the game removes the marker at its next start";
+
+  if (f) {
+    std::string placed = damage(F, c);
+    if (placed.empty()) placed = place(F, FM);
+    return text.empty() ? placed : text;
   }
-  say(Utf8(M) + " removed");
-  return std::string();
+  if (LExists(F)) {
+    say(Utf8(F) + " left alone: its marker " + Utf8(FM) + " is missing or does not match it");
+  } else if (LExists(FM)) {
+    std::error_code rm;
+    const bool removed = fs::remove(FM, rm);
+    say(Utf8(FM) + (removed ? " removed" : " could not be removed") + " (no library beside it)");
+  }
+  return text;
 }
 
 }  // namespace doa4::doa2u_import

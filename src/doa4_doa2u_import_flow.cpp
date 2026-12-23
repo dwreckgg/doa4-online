@@ -257,6 +257,11 @@ struct FlowBridge {
     std::shared_ptr<Job> job;
     std::string error;
     const fs::path marker = ReadyMarker(R.user_data);
+    // 0.4.46 review B5: a library an earlier import finished and no start has put in place yet: the importer would move
+    // it to costumes_old first of all, and a cancel or failure of this run would then cost it.
+    const std::string aside =
+        SetFinishedAside(kSwapGame, R.user_data, [&run](const std::string& line) { PostLog(run, line); });
+    if (!aside.empty()) PostLog(run, aside + ": the importer moves that finished import to costumes_old");
     const std::optional<Seen> marker_before = SeeMarker(marker);  // DropMarker's "not this run's" reference
     if (R.start_job) {
       try {  // ChildJob::Start can throw on a path that is not valid UTF-16 (Task 3 review M5)
@@ -378,7 +383,7 @@ struct FlowBridge {
     if (!failures->any()) return;
     PostLog(run, FailedText(*failures) + " (named in " + Utf8(r.report) + ")");
     const std::optional<int> made = CountCostumes(run->user_data / "costumes_work" / "doa2u.new");
-    const std::optional<int> have = CountCostumes(run->user_data / "costumes" / "doa2u");
+    const std::optional<int> have = CountInstalled(kSwapGame, run->user_data);
     if (!made || !have || *made >= *have) return;
     r.new_costumes = *made;
     r.kept_costumes = *have;

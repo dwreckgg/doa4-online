@@ -21,6 +21,8 @@
 #include <thread>
 
 #include "../../src/doa4_doa2u_import_runner.h"
+#include "../../src/doa4_doa2u_import_swap.h"
+#include "../../src/doa4_gamefiles.h"  // Sha1Hex, for a ready marker
 #include "../../src/doa4_utf8.h"
 
 static int g_failures = 0;
@@ -2081,7 +2083,8 @@ static std::string ReportText(bool failed, bool plan_failures) {
 }
 // A format 2 manifest with `outfits` costumes, its other lines holding the word too.
 static std::string ManifestOf(int outfits) {
-  std::string text = "doa4-costumes 2\n# outfit 9 old 1 none\nfile outfit.tpr 16 " + std::string(40, 'a') + "\n";
+  std::string text = "doa4-costumes 2\n# outfit 9 old 1 none\nfile outfit.tpr 3 "  // the file holds "abc"
+                     "a9993e364706816aba3e25717850c26c9cd0d89d\n";
   for (int i = 0; i < outfits; ++i) {
     text += "outfit 1 kas" + std::to_string(i) + " 2 none\nbody outfit.tpr outfit.tpr\nbody default\n";
   }
@@ -2269,6 +2272,82 @@ static void TestFailedCostumes() {
     x.held.close();
   }
 #endif
+}
+
+// 0.4.46 review B5: an import finished in this session waits for the restart; another import is started and does not end
+// ready. The importer moves a finished N to costumes_old before anything else, so the flow sets it aside first.
+static void TestFinishedLibraryKept() {
+  const auto finish = [](const Env& e, int costumes) {  // what a ready import leaves
+    const std::string manifest = ManifestOf(costumes);
+    WriteFile(NewManifestOf(e), manifest);
+    WriteFile(NewManifestOf(e).parent_path() / "outfit.tpr", "abc");
+    WriteFile(MarkerOf(e), doa4::gamefiles::Sha1Hex(manifest.data(), manifest.size()) + "\n");
+  };
+  const auto installed = [](const Env& e) { return ReadAll(e.ud / "costumes" / "doa2u" / "manifest.txt"); };
+  g_row = "finished_then_cancelled";
+  {
+    Env e = MakeEnv("finished_cancelled");
+    const std::string manifest = "doa4-costumes 2\noutfit 1 kas01 1 none\n";
+    WriteFile(NewManifestOf(e), manifest);
+    WriteFile(MarkerOf(e), doa4::gamefiles::Sha1Hex(manifest.data(), manifest.size()) + "\n");
+    Fake f;
+    f.real_thread = true;
+    f.until_kill = true;
+    f.chunks = {"@phase converting\n@progress 9 9\n"};
+    bool there = true;
+    f.writes = [&] {
+      there = fs::exists(MarkerOf(e)) || fs::exists(NewManifestOf(e));
+      fs::remove(MarkerOf(e));  // importer.py's leftover rule: a library it finds there is moved away
+      WriteFile(NewManifestOf(e), "half\n");
+    };
+    Flow flow(f.Make());
+    flow.SetSource(e.src);
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    const auto end = Clock::now() + std::chrono::seconds(3);
+    while (f.job->running_calls.load() < 3 && Clock::now() < end)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    flow.Cancel();
+    CHECK(f.PumpUntilResult(flow));
+    if (f.thread.joinable()) f.thread.join();
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kCancelled);
+    CHECK(!there);
+    CHECK(CompleteSwapAtStart(e.ud, nullptr).empty());  // the restart
+    CHECK(installed(e) == manifest);
+    CHECK(AnyHas(f.logs, "doa2u.finished"));
+  }
+  g_row = "finished_then_smaller";  // the library that waits is the one a smaller import is compared with
+  {
+    Env e = MakeEnv("finished_smaller");
+    WriteFile(e.ud / "costumes" / "doa2u" / "manifest.txt", ManifestOf(2));
+    finish(e, 5);
+    const fs::path report = e.ud / "costumes_work" / "doa2u-import-2.json";
+    Fake f;
+    f.chunks = {"@phase ready\n@result ready " + doa4::Utf8Generic(report) + "\n"};
+    f.writes = [&] {
+      finish(e, 4);
+      WriteFile(report, ReportText(true, false));
+    };
+    Flow flow(f.Make());
+    flow.SetSource(e.src);
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kKeptInstalled);
+    CHECK(flow.result() && flow.result()->new_costumes == 4 && flow.result()->kept_costumes == 5);
+    CHECK(!fs::exists(MarkerOf(e)));
+  }
+  g_row = "finished_never_started";  // the disc cannot be read: no importer ran, so nothing was moved
+  {
+    Env e = MakeEnv("finished_no_start");
+    finish(e, 5);
+    WriteFile(e.root / "d.iso", "x");
+    Fake f;
+    f.disc = {DiscResult::kReadError, "d.iso"};
+    Flow flow(f.Make());
+    flow.SetSource(e.root / "d.iso");
+    CHECK(flow.Start(e.game, e.ud, e.exe));
+    CHECK(flow.result() && flow.result()->outcome == Outcome::kReadError);
+    CHECK(ReadAll(NewManifestOf(e)) == ManifestOf(5));
+    CHECK(fs::exists(MarkerOf(e)));
+  }
 }
 
 // ---- The importer download (importer download plan Task 3) --------------------------------------------------------------
@@ -3064,6 +3143,7 @@ int main() {
   TestReadFailures();
   TestFailedText();
   TestFailedCostumes();
+  TestFinishedLibraryKept();
   TestDownloadAgreement();
   TestReimportNotePin();
   TestReimportNoteConversion();

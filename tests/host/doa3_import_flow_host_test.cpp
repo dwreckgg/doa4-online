@@ -19,6 +19,8 @@
 #include <thread>
 
 #include "../../src/doa4_doa2u_import_runner.h"
+#include "../../src/doa4_doa3_import_swap.h"
+#include "../../src/doa4_gamefiles.h"  // Sha1Hex, for a ready marker
 #include "../../src/doa4_utf8.h"
 
 static int g_failures = 0;
@@ -1555,6 +1557,31 @@ static void TestFailedCostumes() {
   CHECK(OutcomeName(Outcome::kKeptInstalled) == "kKeptInstalled");
 }
 
+// 0.4.46 review B5: as the DOA2U suite's TestFinishedLibraryKept.
+static void TestFinishedLibraryKept() {
+  g_row = "finished_then_failed";
+  Env e = MakeEnv("finished_failed");
+  const std::string manifest = "doa4-costumes 2\noutfit 1 kas01 1 none\n";
+  WriteFile(NewManifestOf(e), manifest);
+  WriteFile(MarkerOf(e), doa4::gamefiles::Sha1Hex(manifest.data(), manifest.size()) + "\n");
+  Fake f;
+  f.chunks = {"@phase converting\n"};
+  f.exit = 1;
+  bool there = true;
+  f.writes = [&] {  // importer.py's leftover rule: a library it finds there is moved away, its marker removed
+    there = fs::exists(MarkerOf(e)) || fs::exists(NewManifestOf(e));
+    fs::remove_all(NewManifestOf(e).parent_path());
+    fs::remove(MarkerOf(e));
+  };
+  Flow flow(f.Make());
+  flow.SetSource(e.src);
+  CHECK(flow.Start(e.game, e.ud, e.exe));
+  CHECK(flow.result() && flow.result()->outcome == Outcome::kFailed);
+  CHECK(!there);
+  CHECK(doa4::doa2u_import::CompleteSwapAtStartFor(kSwapGame, e.ud, nullptr, {}).empty());
+  CHECK(ReadAll(e.ud / "costumes" / "doa3" / "manifest.txt") == manifest);
+}
+
 int main() {
   TestTexts();
   TestDecideStartup();
@@ -1573,6 +1600,7 @@ int main() {
   TestStartChecksAndQueue();
   TestReadyMarkerAndShutdown();
   TestFailedCostumes();
+  TestFinishedLibraryKept();
   TestOldBytes();
   TestSharedDownloadAndExtractCancel();
   TestEdgeBehaviors();

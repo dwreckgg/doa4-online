@@ -301,6 +301,209 @@ void TestDamagedLibrary() {
   }
 }
 
+// ---- a finished library set aside before another import (0.4.46 review B5) ------------------------------------------
+
+struct Aside : Paths {
+  fs::path F, FM;
+  explicit Aside(const fs::path& u) : Paths(u), F(work / "doa2u.finished"), FM(work / "doa2u.finished.ready") {}
+};
+// A finished library at `folder` whose one file says which it is, and its marker.
+void MakeFinished(const fs::path& folder, const fs::path& marker, const std::string& which) {
+  WriteAll(folder / "a.tpr", which);
+  const std::string manifest = "doa4-costumes 2\nfile a.tpr " + std::to_string(which.size()) + " " +
+                               doa4::gamefiles::Sha1Hex(which.data(), which.size()) +
+                               "\noutfit 1 a 1 none\nbody a.tpr a.tpr\n";
+  WriteAll(folder / "manifest.txt", manifest);
+  WriteAll(marker, doa4::gamefiles::Sha1Hex(manifest.data(), manifest.size()) + "\n");
+}
+std::string Which(const fs::path& folder) { return ReadAll(folder / "a.tpr"); }
+
+void TestSetAside() {
+  Group("SetFinishedAside: N with M matching becomes F with FM; everything else stays");
+  const auto set = [](const Aside& p, Log* log = nullptr, const imp::SwapSeams& seams = Fixed()) {
+    return imp::SetFinishedAside(imp::kSwapGame, p.ud, log ? log->Fn() : nullptr, seams);
+  };
+  {
+    const Aside p(Row("aside"));
+    MakeFinished(p.N, p.M, "first");
+    const std::string marker = ReadAll(p.M);
+    MakeC(p);
+    Log log;
+    CHECK(set(p, &log).empty());
+    CHECK(Which(p.F) == "first");
+    CHECK(ReadAll(p.FM) == marker);
+    CHECK(!fs::exists(p.N) && !fs::exists(p.M));
+    CHECK(ReadAll(p.C / "old.txt") == "the old library");
+    CHECK(!fs::exists(p.old));
+    CHECK(log.Any("doa2u.finished"));
+    const auto after = Snap(p.ud);
+    CHECK(set(p).empty());  // nothing more to set aside: F stays
+    CHECK(Snap(p.ud) == after);
+  }
+  {
+    const Aside p(Row("aside_nothing"));
+    CHECK(set(p).empty());
+    CHECK(Snap(p.ud).empty());
+    MakeN(p);  // unfinished: the importer's leftover rule keeps it in costumes_old
+    auto before = Snap(p.ud);
+    CHECK(set(p).empty());
+    CHECK(Snap(p.ud) == before);
+    WriteAll(p.M, "0000000000000000000000000000000000000000\n");
+    before = Snap(p.ud);
+    CHECK(set(p).empty());
+    CHECK(Snap(p.ud) == before);
+  }
+  {
+    const Aside p(Row("aside_twice"));  // three imports in one session: the newest finished one is F
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    CHECK(set(p).empty());
+    CHECK(Which(p.F) == "second");
+    CHECK(imp::MarkerMatches(p.FM, p.F));
+    CHECK(Which(p.old / ("doa2u.new-" + kStamp)) == "first");
+    CHECK(!fs::exists(p.N) && !fs::exists(p.M));
+  }
+  {
+    const Aside p(Row("aside_refused"));  // N cannot be renamed: nothing changed, and why
+    MakeFinished(p.N, p.M, "first");
+    const auto before = Snap(p.ud);
+    imp::SwapSeams seams = Fixed();
+    seams.rename = [](const fs::path&, const fs::path&, std::string* why) {
+      *why = "held";
+      return false;
+    };
+    CHECK(Has(set(p, nullptr, seams), "held"));
+    CHECK(Snap(p.ud) == before);
+  }
+}
+
+void TestFinishedAtStart() {
+  Group("the start: F is put in place when there is no newer finished library");
+  const auto start = [](const Aside& p, Log* log = nullptr) {
+    return imp::CompleteSwapAtStart(p.ud, log ? log->Fn() : nullptr, Fixed());
+  };
+  {
+    const Aside p(Row("f_alone"));
+    MakeFinished(p.F, p.FM, "first");
+    MakeC(p);
+    CHECK(start(p).empty());
+    CHECK(Which(p.C) == "first");
+    CHECK(ReadAll(p.old / ("doa2u-" + kStamp) / "old.txt") == "the old library");
+    CHECK(!fs::exists(p.F) && !fs::exists(p.FM));
+  }
+  {
+    const Aside p(Row("f_cancelled"));  // the import after it was cancelled: its N has no marker and stays
+    MakeFinished(p.F, p.FM, "first");
+    MakeN(p);
+    CHECK(start(p).empty());
+    CHECK(Which(p.C) == "first");
+    CHECK(ReadAll(p.N / "new.txt") == "the new library");
+  }
+  {
+    const Aside p(Row("f_newer"));  // the import after it finished: that one, and F never comes back
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    MakeC(p);
+    CHECK(start(p).empty());
+    CHECK(Which(p.C) == "second");
+    CHECK(Which(p.old / ("doa2u.new-" + kStamp)) == "first");
+    CHECK(ReadAll(p.old / ("doa2u-" + kStamp) / "old.txt") == "the old library");
+    CHECK(Snap(p.work).empty());
+    const auto after = Snap(p.ud);
+    CHECK(start(p).empty());
+    CHECK(Snap(p.ud) == after);
+  }
+  {
+    const Aside p(Row("f_newer_damaged"));  // the newer one is damaged: F, and the text about the newer one
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    WriteAll(p.N / "a.tpr", std::string(6, '\0'));
+    const std::string why = start(p);
+    CHECK(Has(why, "are damaged (a.tpr does not hold what the import wrote)"));
+    CHECK(Has(why, "the previous ones stay in use"));
+    CHECK(Which(p.C) == "first");
+    CHECK(fs::exists(p.N) && fs::exists(p.M));
+  }
+  {
+    const Aside p(Row("f_damaged"));
+    MakeFinished(p.F, p.FM, "first");
+    WriteAll(p.F / "a.tpr", "fir");
+    MakeC(p);
+    const auto before = Snap(p.ud);
+    CHECK(start(p) ==
+          "The new DOA2U costumes are damaged (a.tpr has 3 bytes, not 5) and were not put in place; the previous ones "
+          "stay in use. Import them again");
+    CHECK(Snap(p.ud) == before);
+  }
+  {
+    const Aside p(Row("f_unmarked"));  // no marker, or another library's: never put in place
+    MakeFinished(p.F, p.FM, "first");
+    fs::remove(p.FM);
+    MakeC(p);
+    const auto before = Snap(p.ud);
+    CHECK(start(p).empty());
+    CHECK(Snap(p.ud) == before);
+  }
+  {
+    const Aside p(Row("fm_alone"));
+    WriteAll(p.FM, kAbcHex + "\n");
+    CHECK(start(p).empty());
+    CHECK(!fs::exists(p.FM));
+  }
+  // what a crash inside SetFinishedAside leaves
+  {
+    const Aside p(Row("crash_marker_copied"));  // FM written, N not yet renamed
+    MakeFinished(p.N, p.M, "first");
+    WriteAll(p.FM, ReadAll(p.M));
+    CHECK(start(p).empty());
+    CHECK(Which(p.C) == "first");
+    CHECK(Snap(p.work).empty());
+  }
+  {
+    const Aside p(Row("crash_renamed"));  // N renamed to F, M not yet removed
+    MakeFinished(p.F, p.FM, "first");
+    WriteAll(p.M, ReadAll(p.FM));
+    CHECK(start(p).empty());
+    CHECK(Which(p.C) == "first");
+    CHECK(Snap(p.work).empty());
+  }
+  {
+    // F can neither be moved nor lose its marker: N waits too, or the next start would put the older F over it
+    const Aside p(Row("f_stuck"));
+    MakeFinished(p.F, p.FM, "first");
+    MakeFinished(p.N, p.M, "second");
+    fs::remove(p.FM);
+    WriteAll(p.FM / "in the way.txt", "x");  // a folder with a file in it: fs::remove refuses it
+    MakeC(p);
+    imp::SwapSeams seams = Fixed();
+    seams.rename = [&](const fs::path& from, const fs::path& to, std::string* why) {
+      if (from != p.F) return imp::RenameNoReplace(from, to, why);
+      *why = "held";
+      return false;
+    };
+    const std::string why = imp::CompleteSwapAtStart(p.ud, nullptr, seams);
+    CHECK(Has(why, "held") && Has(why, "tries again at its next start"));
+    CHECK(ReadAll(p.C / "old.txt") == "the old library");
+    CHECK(Which(p.N) == "second" && fs::exists(p.M));
+  }
+}
+
+void TestCountInstalled() {
+  Group("CountInstalled: F when it is finished, else C");
+  const Aside p(Row("count_installed"));
+  CHECK(!imp::CountInstalled(imp::kSwapGame, p.ud));
+  WriteAll(p.C / "manifest.txt", "doa4-costumes 2\noutfit 1 a 1 none\noutfit 1 b 1 none\n");
+  CHECK(imp::CountInstalled(imp::kSwapGame, p.ud) == 2);
+  MakeFinished(p.F, p.FM, "first");
+  CHECK(imp::CountInstalled(imp::kSwapGame, p.ud) == 1);
+  WriteAll(p.F / "a.tpr", std::string(5, '\0'));  // damaged: the next start never puts it in place, so C counts
+  CHECK(imp::CountInstalled(imp::kSwapGame, p.ud) == 2);
+  WriteAll(p.F / "a.tpr", "first");
+  CHECK(imp::CountInstalled(imp::kSwapGame, p.ud) == 1);
+  fs::remove(p.FM);
+  CHECK(imp::CountInstalled(imp::kSwapGame, p.ud) == 2);
+}
+
 // ---- the swap table ----------------------------------------------------------------------------------------------
 
 void TestNWithMatchingMNoC() {
@@ -829,6 +1032,9 @@ int main() {
   TestCountCostumes();
   TestLibraryProblem();
   TestDamagedLibrary();
+  TestSetAside();
+  TestFinishedAtStart();
+  TestCountInstalled();
   TestNWithMatchingMNoC();
   TestNWithMatchingMAndC();
   TestMWithoutN();

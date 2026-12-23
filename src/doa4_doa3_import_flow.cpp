@@ -14,7 +14,7 @@
 #include <thread>
 
 #include "doa4_doa2u_import_runner.h"
-#include "doa4_doa2u_import_swap.h"
+#include "doa4_doa3_import_swap.h"
 #include "doa4_utf8.h"
 
 namespace doa4::doa3_import {
@@ -215,6 +215,10 @@ struct FlowBridge {
     std::shared_ptr<Job> job;
     std::string error;
     const fs::path marker = ReadyMarker(R.user_data);
+    // As the DOA2U flow: a finished import that no start has put in place yet must outlive a cancel of this one.
+    const std::string aside = doa2u_import::SetFinishedAside(
+        kSwapGame, R.user_data, [&run](const std::string& line) { PostLog(run, line); });
+    if (!aside.empty()) PostLog(run, aside + ": the importer moves that finished import to costumes_old");
     const std::optional<Seen> marker_before = SeeMarker(marker);
     if (R.start_job) {
       try {
@@ -331,7 +335,7 @@ struct FlowBridge {
     if (!failures->any()) return;
     PostLog(run, FailedText(*failures) + " (named in " + Utf8(r.report) + ")");
     const std::optional<int> made = doa2u_import::CountCostumes(run->user_data / "costumes_work" / "doa3.new");
-    const std::optional<int> have = doa2u_import::CountCostumes(run->user_data / "costumes" / "doa3");
+    const std::optional<int> have = doa2u_import::CountInstalled(kSwapGame, run->user_data);
     if (!made || !have || *made >= *have) return;
     r.new_costumes = *made;
     r.kept_costumes = *have;
