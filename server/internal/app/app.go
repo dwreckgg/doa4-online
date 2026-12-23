@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"d4ro/internal/admin"
+	"d4ro/internal/economy"
 	"d4ro/internal/limits"
 	"d4ro/internal/logx"
 	"d4ro/internal/promos"
@@ -102,6 +103,7 @@ type Settings struct {
 	MilestoneThresholdsSec   []uint64           `json:"milestone_thresholds_sec"`
 	MatchMinS                int                `json:"match_min_s"`
 	MatchPairWinsPerH        int                `json:"match_pair_wins_per_h"`
+	ShopPriceFile            string             `json:"shop_price_file"`
 }
 
 // Defaults returns the settings every absent key takes (WIRE.md W2, W4).
@@ -174,6 +176,9 @@ func LoadSettings(path string) (Settings, error) {
 	}
 	if !filepath.IsAbs(st.KeyFile) {
 		st.KeyFile = filepath.Join(base, st.KeyFile)
+	}
+	if st.ShopPriceFile != "" && !filepath.IsAbs(st.ShopPriceFile) {
+		st.ShopPriceFile = filepath.Join(base, st.ShopPriceFile)
 	}
 	if err := st.Check(); err != nil {
 		return Settings{}, fmt.Errorf("settings %s: %v", path, err)
@@ -309,6 +314,27 @@ func (st Settings) Check() error {
 	return nil
 }
 
+// readShopPrices reads the price file and says in a few words what is in use.
+// No file is no list; a file that does not parse is an error.
+func readShopPrices(path string) (economy.Prices, string, error) {
+	const own = ", the game's own prices are taken"
+	if path == "" {
+		return nil, "no shop_price_file set" + own, nil
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, filepath.Base(path) + " does not exist" + own, nil
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("shop_price_file: %v", err)
+	}
+	p, err := economy.ParsePrices(b)
+	if err != nil {
+		return nil, "", fmt.Errorf("shop_price_file %s: %v", path, err)
+	}
+	return p, fmt.Sprintf("%d items from %s", len(p), filepath.Base(path)), nil
+}
+
 // ReadKey reads the server's private key: a file of exactly the 32-byte seed.
 func ReadKey(path string) (ed25519.PrivateKey, error) {
 	b, err := os.ReadFile(path)
@@ -396,10 +422,15 @@ func Start(st Settings, logw io.Writer) (*Running, error) {
 	if err != nil {
 		return nil, err
 	}
+	prices, pricesLine, err := readShopPrices(st.ShopPriceFile)
+	if err != nil {
+		return nil, err
+	}
 	sto, err := store.Open(st.DataDir, time.Now)
 	if err != nil {
 		return nil, err
 	}
+	sto.SetShopPrices(prices)
 	sto.SetMaxPlayers(st.MaxPlayers)
 	sto.SetBoardExclusions(st.BoardExcludedPlayers, st.BoardExcludedNames)
 	sto.SetCashBonusExclusions(st.CashBonusExcludedPlayers)
@@ -507,7 +538,9 @@ func Start(st Settings, logw io.Writer) (*Running, error) {
 		sweep: srv.Sweep}
 	// The first line names the server's own bind addresses (ledger R5); it is
 	// the only line that ever holds an address.
-	log.New(logw, "", log.LstdFlags).Printf("listening tcp %s udp %s", shownAddr(st.ListenTcp, tl.Addr()), shownAddr(st.ListenUdp, uc.LocalAddr()))
+	out := log.New(logw, "", log.LstdFlags)
+	out.Printf("listening tcp %s udp %s", shownAddr(st.ListenTcp, tl.Addr()), shownAddr(st.ListenUdp, uc.LocalAddr()))
+	out.Printf("shop prices: %s", pricesLine)
 	r.wg.Add(2)
 	go func() { defer r.wg.Done(); srv.Serve(tl) }()
 	go func() { defer r.wg.Done(); side.Serve() }()
@@ -583,6 +616,12 @@ an empty refuse_text means served):
 		v, _ := json.Marshal(d.Field(i).Interface())
 		fmt.Fprintf(w, "  %-27s %s\n", t.Field(i).Tag.Get("json"), v)
 	}
+	fmt.Fprintf(w, `shop_price_file (relative to the settings file's folder) is a JSON object,
+{"<item id>": <Zack Cash>, ...}, read at start. An item id is the item's bit in
+the owned area: 32 * <big-endian 32-bit word> + <bit, 0 = lowest>; lobby n is
+%d + n. A purchase at another price is refused; an item not listed is sold at
+the game's own price, and so is everything when there is no file.
+`, 32*(economy.LobbyMaskOffset/4))
 	fmt.Fprintf(w, "match_min_s and match_pair_wins_per_h at 0 are off.\n")
 	fmt.Fprintf(w, "debug_delay_ms above 0 needs a data_dir with a path element named np_runs.\n")
 }

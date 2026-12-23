@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"d4ro/internal/economy"
 	"d4ro/internal/matches"
+	"d4ro/internal/stats"
 	"d4ro/internal/wire"
 )
 
@@ -91,5 +93,49 @@ func TestSettlementLossStopsAtZero(t *testing.T) {
 	m := settleOne(t, s, wire.MatchStatusSettled, matches.PlayerChange{Xuid: p.Xuid, OldGP: 10_000, NewGP: 9_900, GpDelta: -100})
 	if m.NewGp != 0 || m.GpDelta != -60 {
 		t.Fatalf("push = %+v, want 0 GP and -60", m)
+	}
+}
+
+// With a price list (made-up items) a purchase at another price is refused and
+// changes nothing; without one the game's price is taken, as before.
+func TestShopPrices(t *testing.T) {
+	dir := t.TempDir()
+	s := mustOpen(t, dir)
+	defer s.Close()
+	p := signIn(t, s, kA, "KASUMI")
+	const id = 32 * 5 // word 5, lowest bit
+	owned := economy.DefaultOwned()
+	owned[5*4+3] |= 1
+	buy := func(cost uint64) (wire.EconomyState, uint8) {
+		t.Helper()
+		st, status, err := s.ApplyBuy(p.Number, wire.EconomyBuy{Cost: cost, OwnedZ: mustCompress(t, owned)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st, status
+	}
+	s.SetShopPrices(economy.Prices{id: 300})
+	for _, cost := range []uint64{1, 299, 301} {
+		if st, status := buy(cost); status != stats.StatusRefused || st.ZackCash != 10_000 {
+			t.Fatalf("bought for %d: status %d, %d cash; want refused", cost, status, st.ZackCash)
+		}
+	}
+	if st, status := buy(300); status != stats.StatusDone || st.ZackCash != 9_700 {
+		t.Fatalf("bought for the price: status %d, %d cash", status, st.ZackCash)
+	}
+	// The free starter lobby has no price to compare.
+	lobby, err := economy.GrantLobbyBit(owned, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetShopPrices(economy.Prices{32*(economy.LobbyMaskOffset/4) + 2: 300})
+	if _, status, err := s.ApplyBuy(p.Number, wire.EconomyBuy{IsFreeStarter: 1, OwnedZ: mustCompress(t, lobby)}); err != nil || status != stats.StatusDone {
+		t.Fatalf("free starter lobby = (%d, %v)", status, err)
+	}
+	s.SetShopPrices(nil)
+	owned = lobby
+	owned[6*4+3] |= 1
+	if st, status := buy(1); status != stats.StatusDone || st.ZackCash != 9_699 {
+		t.Fatalf("no list: status %d, %d cash", status, st.ZackCash)
 	}
 }

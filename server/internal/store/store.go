@@ -239,6 +239,7 @@ type Store struct {
 	maxPlayers        int
 	boardHidePlayers  map[uint32]bool
 	boardHideNames    map[string]bool
+	shopPrices        economy.Prices
 	cashBonusExcluded map[uint32]bool
 	closed            bool
 
@@ -437,6 +438,21 @@ func (s *Store) SetBoardExclusions(players []uint32, hiddenNames []string) {
 	} else {
 		s.boardHideNames = nil
 	}
+}
+
+// SetShopPrices sets the price list ApplyBuy checks purchases against; nil (as
+// a new store has) takes the game's own price.
+func (s *Store) SetShopPrices(p economy.Prices) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shopPrices = p
+}
+
+// ShopPrices returns the price list in use (tests).
+func (s *Store) ShopPrices() economy.Prices {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.shopPrices
 }
 
 // SetCashBonusExclusions sets the player numbers excluded from online Zack Cash
@@ -1346,6 +1362,7 @@ func (s *Store) applyOwnedChange(number uint32, newOwnedZ []byte, validate func(
 }
 
 // ApplyBuy validates and persists a Zack Shop purchase (or free starter lobby pick).
+// A purchase at another price than SetShopPrices' list has is refused.
 func (s *Store) ApplyBuy(number uint32, m wire.EconomyBuy) (wire.EconomyState, uint8, error) {
 	return s.applyOwnedChange(number, m.OwnedZ, func(econ *EconomyRecord, oldOwned, newOwned []byte) error {
 		if m.IsFreeStarter > 1 {
@@ -1354,6 +1371,11 @@ func (s *Store) ApplyBuy(number uint32, m wire.EconomyBuy) (wire.EconomyState, u
 		newBal, err := economy.ValidateBuy(oldOwned, newOwned, econ.ZackCash, m.Cost, m.IsFreeStarter == 1)
 		if err != nil {
 			return err
+		}
+		if m.IsFreeStarter == 0 {
+			if err := s.shopPrices.Check(oldOwned, newOwned, m.Cost); err != nil {
+				return err
+			}
 		}
 		econ.ZackCash = newBal
 		return nil
