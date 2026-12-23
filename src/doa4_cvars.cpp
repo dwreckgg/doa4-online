@@ -64,8 +64,8 @@ REXCVAR_DEFINE_STRING(doa4_freecam_key_binds, "", "DOA4",
 // at start-up; not in the menu (a fallback and the A/B switch). Host-only: not carried to the other player (it changes no
 // guest state, only the host time between the guest's own checks).
 REXCVAR_DEFINE_BOOL(doa4_idle_waits, true, "DOA4", "Let the game's loader and GPU waits sleep instead of spinning (lower CPU use)");
-REXCVAR_DEFINE_BOOL(doa4_low_latency_sync, false, "DOA4",
-                    "Wait directly on the current frame GPU fence in D3DDevice_Swap (-1 frame input lag at 60 fps; auto-disabled above 60 fps)");
+REXCVAR_DEFINE_BOOL(doa4_low_latency_sync, true, "DOA4",
+                    "Wait directly on the current frame GPU fence in D3DDevice_Swap (-1 frame input lag at 60/120 fps; auto-stands down under heavy GPU/CPU load and above 120 fps)");
 REXCVAR_DEFINE_BOOL(doa4_disable_native_msaa, false, "DOA4",
                     "Disable 2x native MSAA to use single-tile 1x rendering (~50% fewer 3D scene draws/resolves; recommended with resolution scale >= 2)");
 

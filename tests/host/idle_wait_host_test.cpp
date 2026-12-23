@@ -84,11 +84,100 @@ static void TestLoaderWake() {
   CHECK(l.missed() == 1);
 }
 
+// Low-latency sync guard: rate gating (60 and 120 only; 0/unlocked, 180, 240 off) and rollback GPU discard gating.
+static void TestLowLatencyRatesAndDiscard() {
+  LowLatencySyncGuard g;
+  CHECK(g.Allowed(60, false));
+  CHECK(g.Allowed(120, false));
+  CHECK(!g.Allowed(0, false));    // 0 = unlocked/unlimited (240 Hz slots)
+  CHECK(!g.Allowed(180, false));
+  CHECK(!g.Allowed(240, false));
+  CHECK(!g.Allowed(60, true));    // rollback resim GPU discard active
+  CHECK(!g.Allowed(120, true));
+}
+
+// GPU load stand-down and hysteresis re-arm (60 fps and 120 fps), with snapshot deduplication.
+static void TestLowLatencyGpuStanddown() {
+  LowLatencySyncGuard g;
+  // Duplicate snapshot swap count does not count twice.
+  CHECK(g.RecordGpuStats(60, true, 60, 60, 13.0, 2.0) == LowLatencySyncGuard::Transition::kNone);
+  CHECK(g.RecordGpuStats(60, true, 60, 60, 13.0, 2.0) == LowLatencySyncGuard::Transition::kNone);
+  CHECK(g.Allowed(60, false));
+  // Second distinct hot window trips GPU stand-down.
+  CHECK(g.RecordGpuStats(60, true, 120, 60, 12.0, 2.0) == LowLatencySyncGuard::Transition::kStoodDownGpu);
+  CHECK(!g.Allowed(60, false));
+  CHECK(g.reason() == LowLatencySyncGuard::StanddownReason::kGpuLoad);
+  // Hysteresis band (9.0 < gpu_ms < 11.5) stays stood down (no flapping).
+  CHECK(g.RecordGpuStats(60, true, 180, 60, 10.0, 2.0) == LowLatencySyncGuard::Transition::kNone);
+  CHECK(g.RecordGpuStats(60, true, 240, 60, 10.0, 2.0) == LowLatencySyncGuard::Transition::kNone);
+  CHECK(!g.Allowed(60, false));
+  // Two distinct cool windows (<= 9.0 ms) re-arm.
+  CHECK(g.RecordGpuStats(60, true, 300, 60, 8.5, 2.0) == LowLatencySyncGuard::Transition::kNone);
+  CHECK(g.RecordGpuStats(60, true, 360, 60, 8.0, 2.0) == LowLatencySyncGuard::Transition::kRearmed);
+  CHECK(g.Allowed(60, false));
+
+  // 120 fps ignores normal ~6-7 ms gpu_thread_cpu_ms (MakePredicted + SlotTarget wait after real present),
+  // but stands down on hardware gpu_frame_ms >= 5.5 ms (rearm <= 4.0 ms) or gpu_thread_cpu_ms >= 11.5 ms.
+  CHECK(g.RecordGpuStats(120, true, 400, 60, 1.5, 6.8) == LowLatencySyncGuard::Transition::kNone);
+  CHECK(g.RecordGpuStats(120, true, 410, 60, 1.5, 7.2) == LowLatencySyncGuard::Transition::kNone);
+  CHECK(g.Allowed(120, false));
+  CHECK(g.RecordGpuStats(120, true, 420, 60, 5.8, 6.5) == LowLatencySyncGuard::Transition::kNone);
+  CHECK(g.RecordGpuStats(120, true, 480, 60, 5.6, 6.5) == LowLatencySyncGuard::Transition::kStoodDownGpu);
+  CHECK(!g.Allowed(120, false));
+  CHECK(g.RecordGpuStats(120, true, 540, 60, 4.5, 6.0) == LowLatencySyncGuard::Transition::kNone);  // still > 4.0
+  CHECK(g.RecordGpuStats(120, true, 600, 60, 3.5, 6.0) == LowLatencySyncGuard::Transition::kNone);
+  CHECK(g.RecordGpuStats(120, true, 660, 60, 3.5, 6.0) == LowLatencySyncGuard::Transition::kRearmed);
+  CHECK(g.Allowed(120, false));
+}
+
+// Frame-time overrun stand-down: ignores KO slow-mo (50 ms), loading stalls, and pure CPU/network waits (< 4 ms fence
+// wait); trips on sustained 18.5..42 ms GPU-bound overruns and latches off after 2 trips.
+static void TestLowLatencyOverrunStanddown() {
+  LowLatencySyncGuard g;
+  // 20 frames of 50 ms KO slow-motion must NEVER trip stand-down.
+  for (int i = 0; i < 20; ++i) {
+    CHECK(g.RecordSwap(60, true, 50000, 47000) == LowLatencySyncGuard::Transition::kNone);
+  }
+  // 20 frames of network stall (25 ms dt, but only 1.5 ms GPU fence wait) must NEVER trip stand-down.
+  for (int i = 0; i < 20; ++i) {
+    CHECK(g.RecordSwap(60, true, 25000, 1500) == LowLatencySyncGuard::Transition::kNone);
+  }
+  CHECK(g.Allowed(60, false));
+  // 11 overruns is still below the 12-of-60 threshold.
+  for (uint32_t i = 0; i + 1 < kLlsOverrunLimit; ++i) {
+    CHECK(g.RecordSwap(60, true, 21000, 15000) == LowLatencySyncGuard::Transition::kNone);
+  }
+  CHECK(g.Allowed(60, false));
+  // 12th overrun trips stand-down (trip 1).
+  CHECK(g.RecordSwap(60, true, 21000, 15000) == LowLatencySyncGuard::Transition::kStoodDownOverrun);
+  CHECK(!g.Allowed(60, false));
+  CHECK(g.overrun_trips() == 1);
+  // Cooldown re-arms once after kLlsOverrunCooldownSwaps.
+  for (uint32_t i = 0; i + 1 < kLlsOverrunCooldownSwaps; ++i) {
+    CHECK(g.RecordSwap(60, false, 16667, 14000) == LowLatencySyncGuard::Transition::kNone);
+  }
+  CHECK(g.RecordSwap(60, false, 16667, 14000) == LowLatencySyncGuard::Transition::kRearmed);
+  CHECK(g.Allowed(60, false));
+  // Second trip latches off permanently for the session (never oscillates).
+  for (uint32_t i = 0; i + 1 < kLlsOverrunLimit; ++i) {
+    CHECK(g.RecordSwap(60, true, 21000, 15000) == LowLatencySyncGuard::Transition::kNone);
+  }
+  CHECK(g.RecordSwap(60, true, 21000, 15000) == LowLatencySyncGuard::Transition::kStoodDownOverrun);
+  CHECK(g.overrun_trips() == kLlsMaxOverrunTrips);
+  for (uint32_t i = 0; i < kLlsOverrunCooldownSwaps * 2; ++i) {
+    CHECK(g.RecordSwap(60, false, 16667, 14000) == LowLatencySyncGuard::Transition::kNone);
+  }
+  CHECK(!g.Allowed(60, false));
+}
+
 int main() {
   TestSpinBudget();
   TestSleepsAndTimeouts();
   TestTotals();
   TestLoaderWake();
+  TestLowLatencyRatesAndDiscard();
+  TestLowLatencyGpuStanddown();
+  TestLowLatencyOverrunStanddown();
   if (g_failures) {
     std::printf("FAILED: %d checks, %d failures\n", g_checks, g_failures);
     return 1;

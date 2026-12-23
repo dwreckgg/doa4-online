@@ -31,6 +31,7 @@
 
 #include "doa4_idle_wait.h"
 #include "doa4_sdk.h"
+#include "retail/rpo_rollback_runtime.h"
 #include "rollback/rb_wait.h"
 
 REX_EXTERN(__imp__sub_8275A0B8);
@@ -51,6 +52,9 @@ std::atomic<rex::gpu::IXenosTitleControl*> g_cp{nullptr};
 // ---- fence wait ----
 thread_local iw::FenceWait* t_fence = nullptr;
 thread_local uint32_t t_seen = 0;
+thread_local iw::LowLatencySyncGuard t_lls_guard;
+thread_local std::chrono::steady_clock::time_point t_lls_prev_return{};
+thread_local uint32_t t_lls_swaps = 0;
 std::mutex g_fence_totals_mu;
 uint32_t g_fence_lines = 0;
 std::atomic<uint64_t> g_limit_sleep_us_sum{0}, g_limit_sleep_us_max{0};  // limit sleeps since the last counters line
@@ -82,19 +86,59 @@ extern "C" bool doa4_idle_waits_on() { return g_on.load(std::memory_order_relaxe
 REX_HOOK_RAW(sub_8275A0B8) {
   const uint32_t lr = uint32_t(ctx.lr);
   const uint32_t dev = ctx.r3.u32;
-  // Opt-in 1-slot low-latency GPU sync in D3DDevice_Swap (60 fps only): wait on Frame K's fence directly instead of
-  // Frame K-1's without mutating the 2-slot ring 0x8357A960..6B (preserving exact guest memory for lockstep digests).
-  if (lr == 0x82765E6Cu && ctx.r4.u32 != 0 && REXCVAR_GET(doa4_low_latency_sync) &&
-      rex::gpu::unlocked::ActiveRate() == 60) {
+  const bool is_swap_sync = (lr == 0x82765E6Cu && ctx.r4.u32 != 0);
+  const bool lls_cvar = is_swap_sync && REXCVAR_GET(doa4_low_latency_sync);
+  const int32_t active_rate = lls_cvar ? rex::gpu::unlocked::ActiveRate() : 60;
+  bool used_lls = false;
+  // 1-slot low-latency GPU sync in D3DDevice_Swap (60/120 fps, skipped during rollback GPU discard and auto-stood down
+  // under heavy GPU/CPU load): wait on Frame K's fence directly instead of Frame K-1's without mutating the 2-slot ring
+  // 0x8357A960..6B (preserving exact guest memory for lockstep/rollback digests).
+  if (lls_cvar && t_lls_guard.Allowed(active_rate, doa4::rpo::rollback::GpuDiscardActive())) {
     const uint32_t idx = rex::memory::load_and_swap<uint32_t>(base + 0x8357A968u) & 1u;
     const uint32_t fk = rex::memory::load_and_swap<uint32_t>(base + 0x8357A960u + ((idx ^ 1u) * 4u));
     if (fk != 0) {
       rex::memory::store_and_swap<uint32_t>(base + ctx.r4.u32, fk);
+      used_lls = true;
     }
   }
+  const auto lls_enter = lls_cvar ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
   rex::gpu::IXenosTitleControl* cp = g_on.load(std::memory_order_relaxed) ? g_cp.load(std::memory_order_relaxed) : nullptr;
+  auto record_lls_after_wait = [&]() {
+    if (!lls_cvar || !iw::LowLatencySyncGuard::RateSupported(active_rate)) return;
+    const auto now = std::chrono::steady_clock::now();
+    const int64_t wait_us = std::chrono::duration_cast<std::chrono::microseconds>(now - lls_enter).count();
+    const int64_t dt_us = t_lls_prev_return.time_since_epoch().count() != 0
+                              ? std::chrono::duration_cast<std::chrono::microseconds>(now - t_lls_prev_return).count()
+                              : 0;
+    t_lls_prev_return = now;
+    const auto tr = t_lls_guard.RecordSwap(active_rate, used_lls, dt_us, wait_us);
+    if (tr == iw::LowLatencySyncGuard::Transition::kStoodDownOverrun) {
+      REXLOG_INFO("[doa4][SYNC] low-latency sync stood down to 2-slot (sustained frame overruns at {} fps; trip {}/{})",
+                  active_rate, t_lls_guard.overrun_trips(), iw::kLlsMaxOverrunTrips);
+    } else if (tr == iw::LowLatencySyncGuard::Transition::kRearmed) {
+      REXLOG_INFO("[doa4][SYNC] low-latency sync re-armed after cooldown ({} fps)", active_rate);
+    }
+    if (++t_lls_swaps >= iw::kLlsStatsPollSwaps) {
+      t_lls_swaps = 0;
+      rex::gpu::IXenosTitleControl* const stats_cp = g_cp.load(std::memory_order_relaxed);
+      rex::pace_stats::GpuTimingStats stats{};
+      if (stats_cp && stats_cp->GetGpuTimingStats(&stats)) {
+        const auto gtr = t_lls_guard.RecordGpuStats(active_rate, stats.gpu_timestamps_valid, stats.guest_swap_count,
+                                                    stats.window_frames, stats.gpu_frame_ms, stats.gpu_thread_cpu_ms);
+        if (gtr == iw::LowLatencySyncGuard::Transition::kStoodDownGpu) {
+          REXLOG_INFO(
+              "[doa4][SYNC] low-latency sync stood down to 2-slot (gpu={:.2f} ms, gpu_thread={:.2f} ms at {} fps)",
+              stats.gpu_frame_ms, stats.gpu_thread_cpu_ms, active_rate);
+        } else if (gtr == iw::LowLatencySyncGuard::Transition::kRearmed) {
+          REXLOG_INFO("[doa4][SYNC] low-latency sync re-armed (gpu={:.2f} ms, gpu_thread={:.2f} ms at {} fps)",
+                      stats.gpu_frame_ms, stats.gpu_thread_cpu_ms, active_rate);
+        }
+      }
+    }
+  };
   if (!cp) {
     __imp__sub_8275A0B8(ctx, base);
+    record_lls_after_wait();
     return;
   }
   iw::FenceWait wait;
@@ -104,6 +148,7 @@ REX_HOOK_RAW(sub_8275A0B8) {
   __imp__sub_8275A0B8(ctx, base);
   t_fence = outer;
   t_seen = outer_seen;
+  record_lls_after_wait();
   // sub_8275A3D8 follows sub_8275A0B8 with a bare spin `while (dev[0xa3f] != 0) {}`; sleep on GPU progress here so
   // that spin exits immediately on iteration 0 instead of burning 100% CPU.
   if (lr == 0x8275A43Cu && dev != 0) {

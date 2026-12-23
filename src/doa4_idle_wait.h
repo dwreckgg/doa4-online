@@ -19,6 +19,26 @@ inline constexpr std::chrono::microseconds kFenceSleepLimit{1000};  // a missed 
 inline constexpr std::chrono::milliseconds kLoaderSleepLimit{5};    // likewise for the loader
 inline constexpr uint32_t kFenceLogEvery = 600;                     // fence waits per counters line
 
+// Low-latency 1-slot GPU sync auto-standdown policy (doa4_low_latency_sync).
+// Serializing CPU + GPU inside one 16.67 ms budget saves ~15 ms on fast/mid PCs, but a slow GPU or high resolution
+// scale can push CPU + GPU past 16.67 ms (or push 120 FPS's +8.33 ms predicted slot past the next vblank). This guard
+// stands down to 2-slot sync automatically under sustained GPU load or missed 60 Hz frames.
+inline constexpr double kLlsGpuStanddown60Ms = 11.5;   // >= 11.5 ms GPU busy/thread time at 60 fps -> stand down
+inline constexpr double kLlsGpuRearm60Ms = 9.0;        // <= 9.0 ms -> safe to re-arm
+inline constexpr double kLlsGpuStanddown120Ms = 5.5;   // >= 5.5 ms at 120 fps threatens +8.33 ms predicted slot
+inline constexpr double kLlsGpuRearm120Ms = 4.0;       // <= 4.0 ms -> safe to re-arm at 120 fps
+inline constexpr uint32_t kLlsGpuMinFrames = 10;       // ignore tiny/boot timing windows
+inline constexpr uint32_t kLlsGpuHotWindows = 2;       // consecutive hot stats windows before GPU stand-down
+inline constexpr uint32_t kLlsGpuRearmWindows = 2;     // consecutive cool stats windows before GPU re-arm
+inline constexpr uint32_t kLlsStatsPollSwaps = 30;     // poll GetGpuTimingStats every ~0.5 s at 60 fps
+inline constexpr int64_t kLlsOverrunMinUs = 18500;     // > 18.5 ms misses 60 Hz 16.67 ms cadence
+inline constexpr int64_t kLlsOverrunMaxUs = 42000;     // <= 42 ms excludes 50 ms KO slow-mo and loading/alt-tab stalls
+inline constexpr int64_t kLlsOverrunMinWaitUs = 4000;  // >= 4 ms fence wait excludes pure CPU/network stalls
+inline constexpr uint32_t kLlsOverrunWindow = 60;      // 1 s sliding swap window
+inline constexpr uint32_t kLlsOverrunLimit = 12;       // >= 12 overruns in 60 swaps -> stand down
+inline constexpr uint32_t kLlsOverrunCooldownSwaps = 3600;  // 60 s before one retry after overrun stand-down
+inline constexpr uint32_t kLlsMaxOverrunTrips = 2;     // latch off for session after 2 overrun trips (no oscillation)
+
 // One fence wait (one call of sub_8275A0B8) on one thread.
 class FenceWait {
  public:
@@ -77,6 +97,133 @@ class LoaderWake {
  private:
   bool last_timed_out_ = false;
   uint32_t missed_ = 0;
+};
+
+// Auto-standdown guard for 1-slot low-latency GPU sync (D3DDevice_Swap).
+// Owned by the guest main thread inside sub_8275A0B8 (lr == 0x82765E6C). Pure policy, unit-tested standalone.
+class LowLatencySyncGuard {
+ public:
+  enum class StanddownReason : uint8_t { kNone = 0, kGpuLoad = 1, kFrameOverrun = 2 };
+  enum class Transition : uint8_t { kNone = 0, kStoodDownGpu = 1, kStoodDownOverrun = 2, kRearmed = 3 };
+
+  static constexpr bool RateSupported(int32_t active_rate) { return active_rate == 60 || active_rate == 120; }
+
+  bool Allowed(int32_t active_rate, bool gpu_discard) const {
+    return !gpu_discard && RateSupported(active_rate) && !stood_down_;
+  }
+
+  bool stood_down() const { return stood_down_; }
+  StanddownReason reason() const { return reason_; }
+  uint32_t overruns() const { return overruns_; }
+  uint32_t overrun_trips() const { return overrun_trips_; }
+
+  // Called once after each D3DDevice_Swap fence wait (lr == 0x82765E6C) returns.
+  // dt_return_us: wall time since the previous D3DDevice_Swap fence wait returned (<= 0 on the first frame).
+  // wait_us: wall time spent inside this sub_8275A0B8 call.
+  Transition RecordSwap(int32_t active_rate, bool used_low_latency, int64_t dt_return_us, int64_t wait_us) {
+    if (!RateSupported(active_rate)) return Transition::kNone;
+    if (stood_down_) {
+      if (reason_ == StanddownReason::kFrameOverrun && overrun_trips_ < kLlsMaxOverrunTrips) {
+        if (++cooldown_swaps_ >= kLlsOverrunCooldownSwaps) {
+          stood_down_ = false;
+          reason_ = StanddownReason::kNone;
+          cooldown_swaps_ = 0;
+          ResetOverrunWindow();
+          return Transition::kRearmed;
+        }
+      }
+      return Transition::kNone;
+    }
+    if (!used_low_latency || dt_return_us <= 0) return Transition::kNone;
+
+    const uint8_t is_overrun = (dt_return_us > kLlsOverrunMinUs && dt_return_us <= kLlsOverrunMaxUs &&
+                                wait_us >= kLlsOverrunMinWaitUs)
+                                   ? 1u
+                                   : 0u;
+    overruns_ -= win_[win_pos_];
+    win_[win_pos_] = is_overrun;
+    overruns_ += is_overrun;
+    win_pos_ = (win_pos_ + 1u) % kLlsOverrunWindow;
+
+    if (overruns_ >= kLlsOverrunLimit) {
+      stood_down_ = true;
+      reason_ = StanddownReason::kFrameOverrun;
+      ++overrun_trips_;
+      cooldown_swaps_ = 0;
+      ResetOverrunWindow();
+      return Transition::kStoodDownOverrun;
+    }
+    return Transition::kNone;
+  }
+
+  // Called periodically with the latest IXenosTitleControl::GetGpuTimingStats snapshot.
+  // snapshot_swap_count deduplicates repeated reads of the same harvested GPU timing window.
+  Transition RecordGpuStats(int32_t active_rate, bool timestamps_valid, uint64_t snapshot_swap_count,
+                            uint64_t window_frames, double gpu_frame_ms, double gpu_thread_cpu_ms) {
+    if (!timestamps_valid || window_frames < kLlsGpuMinFrames || !RateSupported(active_rate)) {
+      return Transition::kNone;
+    }
+    if (snapshot_swap_count == last_stats_swap_) return Transition::kNone;
+    last_stats_swap_ = snapshot_swap_count;
+
+    // At 120 fps, gpu_thread_cpu_ms includes post-present MakePredicted and high-res SlotTarget waits (~5-7 ms on fast
+    // PCs) that run after the real frame is already on screen; gate 120 fps tightly on hardware gpu_frame_ms (5.5/4.0 ms)
+    // and keep the 60 Hz ceiling (11.5/9.0 ms) for gpu_thread_cpu_ms.
+    const double gpu_standdown_ms = active_rate == 120 ? kLlsGpuStanddown120Ms : kLlsGpuStanddown60Ms;
+    const double gpu_rearm_ms = active_rate == 120 ? kLlsGpuRearm120Ms : kLlsGpuRearm60Ms;
+    const bool is_hot = (gpu_frame_ms >= gpu_standdown_ms) || (gpu_thread_cpu_ms >= kLlsGpuStanddown60Ms);
+    const bool is_cool = (gpu_frame_ms <= gpu_rearm_ms) && (gpu_thread_cpu_ms <= kLlsGpuRearm60Ms);
+
+    if (!stood_down_) {
+      if (is_hot) {
+        if (++hot_windows_ >= kLlsGpuHotWindows) {
+          stood_down_ = true;
+          reason_ = StanddownReason::kGpuLoad;
+          hot_windows_ = 0;
+          cool_windows_ = 0;
+          ResetOverrunWindow();
+          return Transition::kStoodDownGpu;
+        }
+      } else {
+        hot_windows_ = 0;
+      }
+      return Transition::kNone;
+    }
+
+    if (reason_ == StanddownReason::kGpuLoad) {
+      if (is_cool) {
+        if (++cool_windows_ >= kLlsGpuRearmWindows) {
+          stood_down_ = false;
+          reason_ = StanddownReason::kNone;
+          cool_windows_ = 0;
+          hot_windows_ = 0;
+          ResetOverrunWindow();
+          return Transition::kRearmed;
+        }
+      } else {
+        cool_windows_ = 0;
+      }
+    }
+    return Transition::kNone;
+  }
+
+ private:
+  void ResetOverrunWindow() {
+    for (uint8_t& slot : win_) slot = 0;
+    win_pos_ = 0;
+    overruns_ = 0;
+  }
+
+  bool stood_down_ = false;
+  StanddownReason reason_ = StanddownReason::kNone;
+  uint8_t win_[kLlsOverrunWindow] = {};
+  uint32_t win_pos_ = 0;
+  uint32_t overruns_ = 0;
+  uint32_t overrun_trips_ = 0;
+  uint32_t cooldown_swaps_ = 0;
+  uint32_t hot_windows_ = 0;
+  uint32_t cool_windows_ = 0;
+  uint64_t last_stats_swap_ = 0;
 };
 
 }  // namespace doa4::idle_wait
