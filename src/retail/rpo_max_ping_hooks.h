@@ -16,7 +16,7 @@ bool OnCreateLobbyConfirmBegin(uint8_t* base);
 void OnCreateLobbyConfirmEnd(bool accepted);
 
 // Called from rp_board_ui_hooks.cpp's sub_823B2578 hook. When a DOA ONLINE join-failure dialog
-// is opening and rpo::live::TakePingRefusal() holds a latched refusal, writes the UTF-16BE
+// is opening and rpo::live::TakeJoinRefusal() holds a latched refusal, writes the UTF-16BE
 // message into a persistent guest SystemHeapAlloc buffer and returns its guest address (else 0).
 uint32_t MaybeSwapJoinRefusalDialog(PPCContext& ctx, uint8_t* base);
 

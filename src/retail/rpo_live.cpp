@@ -960,8 +960,7 @@ struct Held {
   uint16_t last_rtt_ms = PreJoinProbePlanner::kInvalidRttMs;
   uint8_t probe_retries = 0;
   bool join_done = false;
-  bool ping_refused = false;
-  PingRefusal refusal{};
+  std::optional<JoinRefusal> refusal;
   uint32_t join_result = kRefusedResult;
   wire::Token join_token{};
   // abandoned: past kExpireMs from sub_call_ms (a reply then is expired)
@@ -1062,8 +1061,8 @@ struct Rooms {
   bool in_match = false;
   // Feature 1: xuid -> ConnType decoded from the current room's MEMBERS flags bits 1..2.
   std::map<uint64_t, ConnType> member_conn_types;
-  // Feature 3: one-shot ping refusal latched on StatusPingTooHigh (11).
-  std::optional<PingRefusal> pending_ping_refusal;
+  // One-shot reason of a refused join (TakeJoinRefusal).
+  std::optional<JoinRefusal> pending_join_refusal;
 };
 
 Rooms& RM() {
@@ -1300,7 +1299,7 @@ void ResetRoomsForTest() {
   r.rejoin_last = r.rejoin_ticket = 0;
   r.members.reset();
   r.member_conn_types.clear();
-  r.pending_ping_refusal.reset();
+  r.pending_join_refusal.reset();
   r.members_gen = 0;
   r.signins_known = false;
   r.signins_seen = 0;
@@ -1513,7 +1512,7 @@ uint32_t BeginJoin(uint64_t sid) {
       h.max_ping_ms = cached_max_ping;
     }
     r.held[t] = std::move(h);
-    r.pending_ping_refusal.reset();
+    r.pending_join_refusal.reset();
     if (stage != Held::JoinStage::kPlainJoin) SetClaimReady(t, false);
     if (r.sid != sid) {
       r.members.reset();
@@ -1754,6 +1753,13 @@ std::vector<rp::meet::Entry> FinishSearch(uint32_t ticket, uint32_t* result) {
   return out;
 }
 
+// The reason a refused join's player is told: only for a lobby with no public slot free (4) and for a ping too high (11).
+static std::optional<JoinRefusal> RefusalOf(uint8_t status, const Held& h) {
+  if (status == wire::kStatusFull) return JoinRefusal{.no_public_slot = true};
+  if (status == wire::kStatusPingTooHigh) return JoinRefusal{h.last_rtt_ms, h.max_ping_ms};
+  return std::nullopt;
+}
+
 uint32_t FinishJoin(uint32_t ticket) {
   Client* c = TheClient();
   Rooms& r = RM();
@@ -1788,14 +1794,10 @@ uint32_t FinishJoin(uint32_t ticket) {
           h.join_done = true;
           h.join_result = 0;
           h.join_token = m->token;
-        } else if (m && m->status == wire::kStatusPingTooHigh) {
-          h.join_done = true;
-          h.join_result = kRefusedResult;
-          h.ping_refused = true;
-          h.refusal = PingRefusal{h.last_rtt_ms, h.max_ping_ms};
         } else {
           h.join_done = true;
           h.join_result = kRefusedResult;
+          if (m) h.refusal = RefusalOf(m->status, h);
         }
       }
     }
@@ -1826,7 +1828,7 @@ uint32_t FinishJoin(uint32_t ticket) {
     } else {
       // joined a room the game has since left (a leave or delete reported while it was held): left again
       if (h.join_result == 0) c->Post(wire::kTypeRoomLeave, wire::Encode(wire::RoomLeave{SidBytes(h.sid)}));
-      if (h.ping_refused && r.sid == h.sid) r.pending_ping_refusal = h.refusal;
+      if (h.refusal && r.sid == h.sid) r.pending_join_refusal = h.refusal;
       EndRoomLocked(r, h.sid);
     }
   }
@@ -2252,9 +2254,10 @@ void OnFrame(uint32_t now) {
     // 4.6. advance held ROOM_JOIN pre-join probe state machines and StatusProbeRequired (12) fallback
     for (auto& [outer_ticket, h] : r.held) {
       if (h.type != wire::kTypeRoomJoin || h.join_done) continue;
-      auto fail_join = [&] {
+      auto fail_join = [&](uint8_t status = 0) {  // status: the server's refusal, when it gave one
         h.join_done = true;
         h.join_result = kRefusedResult;
+        h.refusal = RefusalOf(status, h);
         SetClaimReady(outer_ticket, true);
       };
       auto start_probe_req = [&]() -> bool {
@@ -2288,14 +2291,8 @@ void OnFrame(uint32_t now) {
           h.join_result = 0;
           h.join_token = m->token;
           SetClaimReady(outer_ticket, true);
-        } else if (m && m->status == wire::kStatusPingTooHigh) {
-          h.join_done = true;
-          h.join_result = kRefusedResult;
-          h.ping_refused = true;
-          h.refusal = PingRefusal{PreJoinProbePlanner::kInvalidRttMs, h.max_ping_ms};
-          SetClaimReady(outer_ticket, true);
         } else {
-          fail_join();
+          fail_join(m ? m->status : 0);
         }
       } else if (h.join_stage == Held::JoinStage::kProbeReq) {
         if (h.sub_ticket == 0) {
@@ -2311,7 +2308,7 @@ void OnFrame(uint32_t now) {
             p == Client::Poll::kReply && type == wire::kTypeRoomProbeGrant ? wire::DecodeRoomProbeGrant(body)
                                                                            : std::nullopt;
         if (!g || g->status != 0) {
-          fail_join();
+          fail_join(g ? g->status : 0);
         } else if (g->max_ping_ms == 0) {
           // Bypass (invite, hostAbsent, or cap removed): proceed directly with ROOM_JOIN.
           const std::vector<uint8_t> jbody = wire::Encode(wire::RoomJoin{SidBytes(h.sid)});
@@ -2370,17 +2367,11 @@ void OnFrame(uint32_t now) {
           h.join_result = 0;
           h.join_token = m->token;
           SetClaimReady(outer_ticket, true);
-        } else if (m && m->status == wire::kStatusPingTooHigh) {
-          h.join_done = true;
-          h.join_result = kRefusedResult;
-          h.ping_refused = true;
-          h.refusal = PingRefusal{h.last_rtt_ms, h.max_ping_ms};
-          SetClaimReady(outer_ticket, true);
         } else if (m && m->status == wire::kStatusProbeRequired && h.probe_retries < 1) {
           ++h.probe_retries;
           start_probe_req();
         } else {
-          fail_join();
+          fail_join(m ? m->status : 0);
         }
       }
     }
@@ -4443,11 +4434,11 @@ void SetCreateMaxPing(uint16_t ms) {
 
 uint16_t CreateMaxPing() { return g_create_max_ping.load(std::memory_order_relaxed); }
 
-std::optional<PingRefusal> TakePingRefusal() {
+std::optional<JoinRefusal> TakeJoinRefusal() {
   Rooms& r = RM();
   std::lock_guard<std::mutex> l(r.mu);
-  std::optional<PingRefusal> out = r.pending_ping_refusal;
-  r.pending_ping_refusal.reset();
+  std::optional<JoinRefusal> out = r.pending_join_refusal;
+  r.pending_join_refusal.reset();
   return out;
 }
 

@@ -510,11 +510,10 @@ uint32_t MaybeSwapJoinRefusalDialog(PPCContext& ctx, uint8_t* base) {
   if (!ShouldSwapJoinRefusalDialog(live::Online(), static_cast<uint32_t>(ctx.lr), ctx.r3.u32, ctx.r4.u32, cur_page)) {
     return 0u;
   }
-  const std::optional<live::PingRefusal> refusal = live::TakePingRefusal();
+  const std::optional<JoinRefusal> refusal = live::TakeJoinRefusal();
   if (!refusal) return 0u;
 
-  const std::vector<uint8_t> utf16 =
-      FormatPingRefusalUtf16Be(refusal->measured_rtt_ms, refusal->max_ping_ms, kMaxDialogChars);
+  const std::vector<uint8_t> utf16 = FormatJoinRefusalUtf16Be(*refusal, kMaxDialogChars);
   if (utf16.empty() || utf16.size() > kRefusalBufBytes) return 0u;
 
   rex::kernel::GuestAddressSpace* mem = doa4::sdk::GuestSpace();

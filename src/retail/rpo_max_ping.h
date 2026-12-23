@@ -142,7 +142,16 @@ class CreateLobbyMaxPingMenuState {
 std::vector<uint8_t> EncodeUtf16BeNullTerminated(std::string_view text, size_t max_chars = 255);
 std::vector<uint8_t> FormatPingRefusalUtf16Be(uint16_t measured_rtt_ms, uint16_t max_ping_ms, size_t max_chars = 255);
 
-// Returns true iff a sub_823B2578 call is a DOA ONLINE join-failure dialog that may consume TakePingRefusal().
+// A refused join the player is told the reason of: no public slot was free, or the ping over the lobby's limit.
+struct JoinRefusal {
+  uint16_t measured_rtt_ms = 0xFFFF;
+  uint16_t max_ping_ms = 0;
+  bool no_public_slot = false;
+  bool operator==(const JoinRefusal&) const = default;
+};
+std::vector<uint8_t> FormatJoinRefusalUtf16Be(const JoinRefusal& refusal, size_t max_chars = 255);
+
+// Returns true iff a sub_823B2578 call is a DOA ONLINE join-failure dialog that may consume TakeJoinRefusal().
 bool ShouldSwapJoinRefusalDialog(bool online, uint32_t lr, uint32_t r3, uint32_t r4, uint32_t current_page);
 
 }  // namespace doa4::rpo

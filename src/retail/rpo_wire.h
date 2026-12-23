@@ -99,7 +99,7 @@ inline constexpr uint8_t kTypeHello = 1, kTypeChallenge = 2, kTypeRefuse = 3, kT
 inline constexpr uint8_t kMemberFlagHost = 1u << 0, kMemberFlagConnMask = 0x06u,
                          kMemberFlagConnShift = 1u;
 inline constexpr uint8_t kConnUnknown = 0, kConnWired = 1, kConnWifi = 2;
-inline constexpr uint8_t kStatusPingTooHigh = 11, kStatusProbeRequired = 12;
+inline constexpr uint8_t kStatusFull = 4, kStatusPingTooHigh = 11, kStatusProbeRequired = 12;
 // Promo flags and claim stages.
 inline constexpr uint8_t kPromoFlagPopupPending = 1u << 0, kPromoFlagLobbyPending = 1u << 1,
                          kPromoFlagLobbyFallbackPick = 1u << 2;
