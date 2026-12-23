@@ -50,21 +50,68 @@ func TestLeavingAfterTheResultIsFree(t *testing.T) {
 	wantPenalty(t, "left the fight", one(t, "30 s", d.tick(30*time.Second)), duelA, duelB)
 }
 
+// wantWinAndLoss checks a normal win and a normal loss, without the penalty.
+func wantWinAndLoss(t *testing.T, what string, s *Settlement, winner, loser uint64) {
+	t.Helper()
+	if s == nil || s.Status != wire.MatchStatusSettled {
+		t.Fatalf("%s: settlement %+v, want a rated match", what, s)
+	}
+	if ch := findChange(t, s, winner); !ch.Won || ch.GpDelta != 140 || ch.NewStreak != 5 {
+		t.Fatalf("%s: winner %+v, want +140 GP and streak 5", what, ch)
+	}
+	if ch := findChange(t, s, loser); ch.Won || ch.GpDelta != -100 || ch.NewStreak != 0 {
+		t.Fatalf("%s: loser %+v, want -100 GP and streak 0", what, ch)
+	}
+}
+
+// 2v1: 1 vanished at the KO, his teammate 3 is still in the room. 3 has 20 s
+// from the last result to report himself before the match settles without him.
+func TestPresentTeammateIsWaitedFor(t *testing.T) {
+	for how, goes := range map[string]func(*Table, [8]byte, uint64){"leaves": (*Table).OnMemberLeft, "lost": (*Table).OnMemberLost} {
+		t.Run(how, func(t *testing.T) {
+			ko := func() *duel {
+				d := &duel{t: t, clk: newClock(), sid: [8]byte{0xE3}}
+				d.tbl = New(d.clk.now)
+				for _, x := range []uint64{1, 2, 3} {
+					d.startAs(x, 1, ModeTag, 2, []uint64{1, 3}, []uint64{2})
+				}
+				d.clk.advance(40 * time.Second)
+				goes(d.tbl, d.sid, 1)
+				d.quiet("19 s", 19*time.Second)
+				d.report(2, 1, wire.MatchOutcomeTeamBWin)
+				d.quiet("1's time is over, 3 may still speak", 19_999*time.Millisecond)
+				return d
+			}
+			d := ko()
+			s := one(t, "20 s after the result", d.tick(time.Millisecond))
+			wantWinAndLoss(t, "3 kept silent", s, 2, 1)
+			wantWinAndLoss(t, "3 kept silent", s, 2, 3)
+
+			d = ko()
+			wantUntouched(t, "3 disagrees", d.report(3, 1, wire.MatchOutcomeTeamAWin), 1, 2, 3)
+
+			d = ko()
+			d.report(3, 1, wire.MatchOutcomeTeamBWin)
+			wantWinAndLoss(t, "3 agrees", one(t, "2 s later", d.tick(2*time.Second)), 2, 3)
+		})
+	}
+
+	// The result comes when 1 has been away for longer than his 20 s.
+	d := &duel{t: t, clk: newClock(), sid: [8]byte{0xE4}}
+	d.tbl = New(d.clk.now)
+	for _, x := range []uint64{1, 2, 3} {
+		d.startAs(x, 1, ModeTag, 2, []uint64{1, 3}, []uint64{2})
+	}
+	d.tbl.OnMemberLost(d.sid, 1)
+	d.quiet("25 s", 25*time.Second)
+	d.report(2, 1, wire.MatchOutcomeTeamBWin)
+	d.quiet("0.1 s", 100*time.Millisecond)
+	wantUntouched(t, "3 disagrees", d.report(3, 1, wire.MatchOutcomeTeamAWin), 1, 2, 3)
+}
+
 // He is gone for good and never reported a result, and the other side reported
 // a finished one: that counts, as a normal match without the penalty.
 func TestGoneWithoutAReport(t *testing.T) {
-	wantRated := func(t *testing.T, what string, s *Settlement, winner, loser uint64) {
-		t.Helper()
-		if s == nil || s.Status != wire.MatchStatusSettled {
-			t.Fatalf("%s: settlement %+v, want a rated match", what, s)
-		}
-		if ch := findChange(t, s, winner); !ch.Won || ch.GpDelta != 140 || ch.NewStreak != 5 {
-			t.Fatalf("%s: winner %+v, want +140 GP and streak 5", what, ch)
-		}
-		if ch := findChange(t, s, loser); ch.Won || ch.GpDelta != -100 || ch.NewStreak != 0 {
-			t.Fatalf("%s: loser %+v, want -100 GP and streak 0", what, ch)
-		}
-	}
 	for how, goes := range map[string]func(*Table, [8]byte, uint64){"leaves": (*Table).OnMemberLeft, "lost": (*Table).OnMemberLost} {
 		t.Run(how, func(t *testing.T) {
 			// He goes at the KO; the winner's report comes 3 s later.
@@ -74,7 +121,7 @@ func TestGoneWithoutAReport(t *testing.T) {
 			d.quiet("3 s", 3*time.Second)
 			d.report(duelB, 1, wire.MatchOutcomeTeamBWin)
 			d.quiet("19.999 s", 16_999*time.Millisecond)
-			wantRated(t, "gone at the KO", one(t, "20 s", d.tick(time.Millisecond)), duelB, duelA)
+			wantWinAndLoss(t, "gone at the KO", one(t, "20 s", d.tick(time.Millisecond)), duelB, duelA)
 			d.quiet("nothing left", time.Hour)
 
 			// The loser's word for the other one's win counts as well.
@@ -83,7 +130,7 @@ func TestGoneWithoutAReport(t *testing.T) {
 			d.report(duelB, 1, wire.MatchOutcomeTeamAWin)
 			d.quiet("in the lobby", 100*time.Second)
 			goes(d.tbl, d.sid, duelA)
-			wantRated(t, "the winner's report is missing", one(t, "20 s", d.tick(20*time.Second)), duelA, duelB)
+			wantWinAndLoss(t, "the winner's report is missing", one(t, "20 s", d.tick(20*time.Second)), duelA, duelB)
 
 			// The winner goes on to another match, or leaves, before the 20 s are over.
 			d = newDuel(t)
@@ -94,7 +141,7 @@ func TestGoneWithoutAReport(t *testing.T) {
 			d.startAs(duelB, 2, ModeSingle, 2, []uint64{duelB}, []uint64{3})
 			d.startAs(3, 1, ModeSingle, 2, []uint64{duelB}, []uint64{3})
 			d.quiet("the next match", 14*time.Second)
-			wantRated(t, "the winner moved on", one(t, "20 s", d.tick(time.Second)), duelB, duelA)
+			wantWinAndLoss(t, "the winner moved on", one(t, "20 s", d.tick(time.Second)), duelB, duelA)
 			d = newDuel(t)
 			d.clk.advance(40 * time.Second)
 			goes(d.tbl, d.sid, duelA)
@@ -102,7 +149,7 @@ func TestGoneWithoutAReport(t *testing.T) {
 			d.quiet("5 s", 5*time.Second)
 			d.tbl.OnMemberLeft(d.sid, duelB)
 			d.quiet("24.999 s", 19_999*time.Millisecond)
-			wantRated(t, "the winner left, too", one(t, "25 s", d.tick(time.Millisecond)), duelB, duelA)
+			wantWinAndLoss(t, "the winner left, too", one(t, "25 s", d.tick(time.Millisecond)), duelB, duelA)
 
 			// Back in time: his own report is waited for.
 			d = newDuel(t)
@@ -164,12 +211,12 @@ func TestGoneWithoutAReport(t *testing.T) {
 	}
 	d = tag(map[uint64]uint8{2: wire.MatchOutcomeTeamBWin, 4: wire.MatchOutcomeTeamBWin})
 	s := one(t, "both opponents", d.tick(20*time.Second))
-	wantRated(t, "tag", s, 2, 1)
-	wantRated(t, "tag", s, 4, 3)
+	wantWinAndLoss(t, "tag", s, 2, 1)
+	wantWinAndLoss(t, "tag", s, 4, 3)
 	d = tag(map[uint64]uint8{2: wire.MatchOutcomeTeamBWin})
 	d.quiet("4 has not spoken", time.Minute)
 	d.tbl.OnMemberLeft(d.sid, 4)
-	wantRated(t, "4 is gone, too", one(t, "20 s later", d.tick(20*time.Second)), 2, 1)
+	wantWinAndLoss(t, "4 is gone, too", one(t, "20 s later", d.tick(20*time.Second)), 2, 1)
 	d = tag(map[uint64]uint8{2: wire.MatchOutcomeTeamBWin, 3: wire.MatchOutcomeTeamAWin})
 	d.quiet("the teammate disagreed: ended as a conflict", time.Hour)
 }

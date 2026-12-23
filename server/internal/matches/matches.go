@@ -327,29 +327,45 @@ func (m *activeMatch) judge(now time.Time) (payers map[uint64]bool, pending, fre
 // agreedWithout looks for a player who is gone and never reported, but whose
 // opponents did: once nobody's grace runs, the match settles by their finished
 // result. Every report held must say the same, and every opponent who is still
-// there must have reported.
-func (m *activeMatch) agreedWithout() (outcome uint8, ok bool) {
+// there must have reported. wait tells that somebody who is still there has not:
+// he has 20 seconds from the last result to say something else.
+func (m *activeMatch) agreedWithout(now time.Time) (outcome uint8, ok, wait bool) {
 	for _, o := range m.reports {
 		if o > wire.MatchOutcomeDraw || (outcome != 0 && o != outcome) {
-			return 0, false
+			return 0, false, false
 		}
 		outcome = o
 	}
+	all := slices.Concat(m.teamA, m.teamB)
 	for x := range m.departed {
 		if _, reported := m.reports[x]; reported {
 			continue
 		}
 		opponents := m.opponents(x)
-		waitedFor := func(y uint64) bool {
-			_, reported := m.reports[y]
-			_, gone := m.departed[y]
-			return !reported && !gone
-		}
-		if m.anyReported(opponents) && !slices.ContainsFunc(opponents, waitedFor) {
-			return outcome, true
+		if m.anyReported(opponents) && !slices.ContainsFunc(opponents, m.silentHere) {
+			wait = slices.ContainsFunc(all, m.silentHere) && now.Before(m.lastResult(all).Add(postDisconnectGrace))
+			return outcome, !wait, wait
 		}
 	}
-	return 0, false
+	return 0, false, false
+}
+
+// silentHere reports whether x is in the room and has not reported.
+func (m *activeMatch) silentHere(x uint64) bool {
+	_, reported := m.reports[x]
+	_, gone := m.departed[x]
+	return !reported && !gone
+}
+
+// lastResult is the time of the last finished result of a player in team, zero
+// for none.
+func (m *activeMatch) lastResult(team []uint64) (last time.Time) {
+	for _, x := range team {
+		if at := m.resultAt[x]; at.After(last) {
+			last = at
+		}
+	}
+	return last
 }
 
 // contradicted reports whether the reports held can never agree: both sides
@@ -1007,7 +1023,8 @@ func (t *Table) Tick(now time.Time) []Settlement {
 		}
 
 		payers, pending, free := m.judge(now)
-		outcome, agreed := m.agreedWithout()
+		outcome, agreed, wait := m.agreedWithout(now)
+		pending = pending || wait
 		switch {
 		case len(payers) > 0:
 			out = append(out, t.settleForfeitLocked(m, payers))
