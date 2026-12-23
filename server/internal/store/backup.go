@@ -48,9 +48,10 @@ func checkMissing(dir string) error {
 	if len(names) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w from %s, but %s holds %d backups, the newest %s: copy the one to go on with to %s, "+
-		"or set allow_missing_players to true to start with no players", ErrMissing, dir, filepath.Join(dir, backupDir),
-		len(names), names[len(names)-1], fileName)
+	folder, newest := filepath.Join(dir, backupDir), names[len(names)-1]
+	return fmt.Errorf("%w from %s, but %s holds %d backups, the newest %s: put back the one to go on with and keep its "+
+		"owner, or the server cannot read it (cp -p %s %s), or set allow_missing_players to true to start with no players",
+		ErrMissing, dir, folder, len(names), newest, filepath.Join(folder, newest), filepath.Join(dir, fileName))
 }
 
 // BackupDaily keeps a dated copy of players.json as it is now: at its first

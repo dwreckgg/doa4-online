@@ -210,7 +210,10 @@ func TestMissingPlayersFile(t *testing.T) {
 	if !errors.Is(err, ErrMissing) {
 		t.Fatalf("Open = %v, want ErrMissing", err)
 	}
-	for _, needle := range []string{b23, backupDir, "allow_missing_players"} {
+	// The command keeps the file's owner: a copy made by root would be root's,
+	// and the service could not read it.
+	restore := "cp -p " + filepath.Join(r.dir, backupDir, b23) + " " + filepath.Join(r.dir, fileName)
+	for _, needle := range []string{b23, backupDir, "allow_missing_players", restore, "owner"} {
 		if !strings.Contains(err.Error(), needle) {
 			t.Errorf("the message %q does not name %s", err, needle)
 		}

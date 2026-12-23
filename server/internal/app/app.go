@@ -650,7 +650,8 @@ the game's own price, and so is everything when there is no file.
 	fmt.Fprintf(w, `At start and once a day players.json is kept as backups/players-<UTC time>.json
 in data_dir. backup_keep above 0 removes the oldest beyond that many; 0 keeps
 all. If players.json is missing while backups exist the server does not start:
-copy a backup to players.json, or set allow_missing_players to true once.
+copy a backup to players.json and keep its owner (cp -p), or set
+allow_missing_players to true once.
 `)
 	fmt.Fprintf(w, "match_min_s and match_pair_wins_per_h at 0 are off.\n")
 	fmt.Fprintf(w, "debug_delay_ms above 0 needs a data_dir with a path element named np_runs.\n")
