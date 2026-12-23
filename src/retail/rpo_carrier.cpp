@@ -349,6 +349,11 @@ struct Carrier::Impl {
       if (cfg.on_rb_cap) cfg.on_rb_cap(from, payload);
       return false;
     }
+    // The in-match desync check's digest (0xFFB4, rpo_desync.h): never enters DOA4's inbound ring.
+    if (payload.size() >= 2 && payload[0] == 0xFFu && payload[1] == 0xB4u) {
+      if (cfg.on_desync) cfg.on_desync(from, payload);
+      return false;
+    }
     bool primary_in = false, raised = false;
     if (!match::IsBundle(payload)) {
       if (const auto sender = match::InputSender(payload); sender && RefuseSenderLocked(from, *sender, now)) return false;

@@ -47,6 +47,9 @@
 //   DOA4_RPO_SIM_REFUSE_LOADS   "every,tries" (a test switch): this copy's every-th rollback has its first `tries` load
 //                         attempts refused (rpo_rollback.h LoadRefuser); tries 0 loses its savestate instead. every 1 to
 //                         999, tries 0 to 999; never read in the release build either.
+//   DOA4_RPO_SIM_DESYNC   a fight tick, 1 to 999999999 (a test switch): this copy changes one bit of side 0's life at that
+//                         tick of every match, so it no longer plays the same fight as the others (rpo_desync.h finds it);
+//                         never read in the release build either.
 // `off` is kOff in every build. In a build with the DOA4_RPO_TEST_BUILD or the DOA4_RPO_RELEASE define an unset
 // DOA4_RP is `online` (plan D22; release plan Task 1); in the default build (neither) an unset DOA4_RP is kOff.
 //
@@ -113,6 +116,7 @@ struct Switch {
   bool rpo_sim_drop_end_acks = false;    // DOA4_RPO_SIM_DROP_END_ACKS=1 (match-wait Task 8b; read as the two above)
   uint32_t rpo_sim_refuse_every = 0;     // DOA4_RPO_SIM_REFUSE_LOADS=every,tries (read as the three above); 0: none
   uint32_t rpo_sim_refuse_tries = 0;
+  uint32_t rpo_sim_desync = 0;           // DOA4_RPO_SIM_DESYNC=tick (read as the four above); 0: none
   std::vector<std::string> ignored;      // the proof's variables set beside `online` (not read), in a fixed order
   std::string problem;                   // empty when valid
 };
@@ -122,8 +126,8 @@ struct Switch {
 Switch Parse(const std::function<std::string(const char*)>& env);
 
 // Parse's kOnline part (declared for the host test): the DOA4_RPO_* variables into `s`, a problem line each into
-// `problems`. With allow_sim false, `env` is never called for DOA4_RPO_SIM, DOA4_RPO_SIM_SEED, DOA4_RPO_SIM_DROP_END_ACKS
-// or DOA4_RPO_SIM_REFUSE_LOADS; Parse passes false in the release build (DOA4_RPO_RELEASE) and true otherwise.
+// `problems`. With allow_sim false, `env` is never called for DOA4_RPO_SIM, DOA4_RPO_SIM_SEED, DOA4_RPO_SIM_DROP_END_ACKS,
+// DOA4_RPO_SIM_REFUSE_LOADS or DOA4_RPO_SIM_DESYNC; Parse passes false in the release build (DOA4_RPO_RELEASE) and true otherwise.
 void ParseOnline(const std::function<std::string(const char*)>& env, Switch& s, std::vector<std::string>& problems, bool allow_sim);
 
 // A value as a problem text shows it: printable ASCII as it is, every other byte as \xHH (so a log line is ASCII).

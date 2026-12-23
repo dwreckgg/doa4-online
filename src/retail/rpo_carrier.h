@@ -178,6 +178,9 @@ struct CarrierConfig {
   // Lobby rollback capability peer signal (0xFFB3, rpo_rollback.h): called on the carrier I/O thread when a chan 0
   // datagram starts with 0xFFB3 (never enters DOA4's inbound ring). Must not call back into Carrier.
   std::function<void(uint32_t from, std::span<const uint8_t> payload)> on_rb_cap;
+  // The in-match desync check's digest (0xFFB4, rpo_desync.h): called on the carrier I/O thread when a chan 0 datagram
+  // starts with 0xFFB4 (never enters DOA4's inbound ring), under the carrier's lock: must not call back into Carrier.
+  std::function<void(uint32_t from, std::span<const uint8_t> payload)> on_desync;
   // Whether member `from` may send type-9 datagrams (a fighter's inputs, resend requests, control codes) that name
   // `sender`: false drops the datagram whole and counts input_forged. The server and the direct path vouch for `from`; the
   // id inside is only the sender's word, and without this any member of the room, a spectator included, could play a

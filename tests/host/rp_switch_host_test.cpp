@@ -542,6 +542,35 @@ static void ParseRefuseLoadsByBuild() {
 #endif
 }
 
+// ---- DOA4_RPO_SIM_DESYNC=tick, read as the four above ----
+static void SimDesync() {
+  for (const char* v : {"300", "x"}) {
+    std::vector<std::string> problems, asked;
+    const Switch s = RunOnline({{"DOA4_RPO_SIM_DESYNC", v}}, false, &problems, &asked);
+    CHECK(s.rpo_sim_desync == 0 && problems.empty() && !Asked(asked, "DOA4_RPO_SIM_DESYNC"));
+  }
+  for (const auto& [v, want] : {std::pair<const char*, uint32_t>{"300", 300}, {"1", 1}, {"999999999", 999999999}, {"", 0}}) {
+    std::vector<std::string> problems, asked;
+    const Switch s = RunOnline({{"DOA4_RPO_SIM_DESYNC", v}}, true, &problems, &asked);
+    CHECK(s.rpo_sim_desync == want && problems.empty() && Asked(asked, "DOA4_RPO_SIM_DESYNC"));
+  }
+  for (const char* v : {"0", "x", "-1", "1000000000", "03"}) {
+    std::vector<std::string> problems, asked;
+    const Switch s = RunOnline({{"DOA4_RPO_SIM_DESYNC", v}}, true, &problems, &asked);
+    CHECK(s.rpo_sim_desync == 0);
+    CHECK(problems.size() == 1 &&
+          problems[0] == "DOA4_RPO_SIM_DESYNC=" + std::string(v) + " is not a tick (1-999999999)");
+  }
+  std::vector<std::string> asked;
+  const Switch s = RunAsked(Online({{"DOA4_RPO_SIM_DESYNC", "300"}}), &asked);
+  CHECK(s.mode == Mode::kOnline && s.problem.empty());
+#ifdef DOA4_RPO_RELEASE
+  CHECK(s.rpo_sim_desync == 0 && !Asked(asked, "DOA4_RPO_SIM_DESYNC"));
+#else
+  CHECK(s.rpo_sim_desync == 300);
+#endif
+}
+
 // Through Parse: the production call passes allow_sim false in the release build only.
 static void ParsePassesAllowSimByBuild() {
   std::vector<std::string> asked;
@@ -561,6 +590,7 @@ int main(int argc, char** argv) {
   SimIgnoredWhenNotAllowed();
   SimParsedWhenAllowed();
   ParsePassesAllowSimByBuild();
+  SimDesync();
   DropEndAcksIgnoredWhenNotAllowed();
   DropEndAcksParsedWhenAllowed();
   ParseDropEndAcksByBuild();

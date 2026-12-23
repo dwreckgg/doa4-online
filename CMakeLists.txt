@@ -254,6 +254,7 @@ src/doa4_texture_guard_hooks.cpp
     src/retail/rpo_chat_hooks.cpp
     src/retail/rpo_net.cpp
     src/retail/rpo_carrier.cpp
+    src/retail/rpo_desync.cpp
     src/retail/rpo_ping.cpp
     src/retail/rpo_paths.cpp
     src/retail/rpo_unsent.cpp

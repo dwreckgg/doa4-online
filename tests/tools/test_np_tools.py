@@ -7494,7 +7494,9 @@ def test_rp_pair_sim_args_reach_env(root):
             ("smdrop", ("--drop-end-acks",), kept, drop, drop), ("smdcall", (), kept, kept, kept),
             ("smref", ("--refuse-loads-2", "4,3"), refs, refs, {"DOA4_RPO_SIM_REFUSE_LOADS": "4,3"}),
             ("smref2", ("--refuse-loads-1", "5,0", "--refuse-loads-2", "4,3"), {}, {"DOA4_RPO_SIM_REFUSE_LOADS": "5,0"},
-             {"DOA4_RPO_SIM_REFUSE_LOADS": "4,3"})):
+             {"DOA4_RPO_SIM_REFUSE_LOADS": "4,3"}),
+            ("smdes", ("--sim-desync-2", "300"), {"DOA4_RPO_SIM_DESYNC": "9"}, {"DOA4_RPO_SIM_DESYNC": "9"},
+             {"DOA4_RPO_SIM_DESYNC": "300"})):
         code, out, runs = rp_run(root, name, "both quit\n", "--rp", "online", *args, **env)
         v = rp_verdict(runs, name)
         check(code == 0 and rp_first(v) == "verdict ok", f"rp_pair sim {name}: the run is ok: exit {code}\n{v}\n{out}")
@@ -7509,6 +7511,7 @@ def test_rp_pair_sim_args_reach_env(root):
             ("smseed", ("--sim-seed", "999999999"), (None, None)),
             ("smdsrv", ("--drop-end-acks", "--copies", "3"), (None, None, None)),
             ("smrsrv", ("--refuse-loads-2", "4,3", "--copies", "3"), (None, None, None)),
+            ("smdesrv", ("--sim-desync-1", "300", "--copies", "3"), (None, None, None)),
             ("smnone", (), (None, None))):
         (code, out, runs), d = rp_srv_run(root, name, "all quit\n", "--rp", "online", "--server-counts-wait", "10", *args,
                                           server_dir=os.path.join(root, "np_runs", name), **caller, **kept, **refs)
@@ -7525,6 +7528,8 @@ def test_rp_pair_sim_args_reach_env(root):
                 want.update(drop)
             if "--refuse-loads-2" in args and n == 2:
                 want["DOA4_RPO_SIM_REFUSE_LOADS"] = "4,3"
+            if "--sim-desync-1" in args and n == 1:
+                want["DOA4_RPO_SIM_DESYNC"] = "300"
             got = rp_rpo_env(runs, name, n)
             check(got == want, f"rp_pair sim {name}, local server: copy {n}'s DOA4_RP* values: {got}, want {want}")
 
@@ -7686,7 +7691,10 @@ def test_rp_pair_sim_and_match_refusals(root):
             ("mr19", ("--refuse-loads-1", "4,3"), "--refuse-loads-1 works only with --rp online"),
             ("mr20", (*online, "--solo", "--refuse-loads-2", "4,3"), "--refuse-loads-2: copy 2 does not run under --solo"),
             ("mr21", (*online, "--refuse-loads-2", "0,3"), "--refuse-loads-2 '0,3' is not every,tries (1-999,0-999)"),
-            ("mr22", (*online, "--refuse-loads-1", "4,1000"), "--refuse-loads-1 '4,1000' is not every,tries (1-999,0-999)")):
+            ("mr22", (*online, "--refuse-loads-1", "4,1000"), "--refuse-loads-1 '4,1000' is not every,tries (1-999,0-999)"),
+            ("mr23", ("--sim-desync-1", "300"), "--sim-desync-1 works only with --rp online"),
+            ("mr24", (*online, "--solo", "--sim-desync-2", "300"), "--sim-desync-2: copy 2 does not run under --solo"),
+            ("mr25", (*online, "--sim-desync-1", "0"), "--sim-desync-1 '0' is not a tick (1-999999999)")):
         code, out, made = rp_refused(root, name, "1 quit\n", *args)
         lines = out.splitlines()
         check(code == 2 and f"verdict refused: {want}" in lines and "nothing was created or started" in lines

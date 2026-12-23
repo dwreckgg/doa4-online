@@ -82,6 +82,7 @@ Config ConfigFrom(const Switch& s, bool retail_allowed) {
   c.session = s.hash_session;
   c.diag = s.diag;
   if (!c.session) c.poke_frame = s.poke_frame;  // the equality control never pokes
+  if (c.retail && !c.session) c.desync_frame = s.rpo_sim_desync;
   return c;
 }
 
@@ -140,12 +141,12 @@ void ReadRegions(Memory& m, R* r, bool mask_model = false) {
   uint8_t s0[kSideLength], s1[kSideLength];
   std::memcpy(s0, r->side0, kSideLength);
   std::memcpy(s1, r->side1, kSideLength);
-  if (mask_model) {
-    s0[kModelOffset] = 0;
-    s1[kModelOffset] = 0;
-  }
-  r->hash[0] = RegionHash(s0, kSideLength);
-  r->hash[1] = RegionHash(s1, kSideLength);
+  s0[kModelOffset] = 0;
+  s1[kModelOffset] = 0;
+  r->bare[0] = RegionHash(s0, kSideLength);
+  r->bare[1] = RegionHash(s1, kSideLength);
+  r->hash[0] = mask_model ? r->bare[0] : RegionHash(r->side0, kSideLength);
+  r->hash[1] = mask_model ? r->bare[1] : RegionHash(r->side1, kSideLength);
   r->hash[2] = RegionHash(gen.data(), gen.size());
   r->total = TotalHash(r->hash);
 }
@@ -172,6 +173,7 @@ void Writer::OnReseed(uint32_t state, uint32_t seed, uint32_t return_address, Me
     return;
   }
   std::vector<std::string> logs;
+  std::vector<Row> rows;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     ++fight_steps_;  // the between record's steps= (every fight-site seeding, written or not)
@@ -179,9 +181,12 @@ void Writer::OnReseed(uint32_t state, uint32_t seed, uint32_t return_address, Me
     Regions r;
     ReadRegions(memory, &r, mask_model);
     const uint32_t frame = U32(memory, kNetmatchFrame);
+    const uint64_t match_id =  // for the rows only: no read without a sink
+        row_sink_ ? uint64_t(U32(memory, kNetmatchId)) << 32 | U32(memory, kNetmatchId + 4) : 0;
     if (rollback_buffering_) {
       PendingH p;
       p.r = r;
+      p.match_id = match_id;
       p.gate_keys = GateKeys(memory);
       p.mode = U8(memory, kModeByte);
       p.seed = seed;
@@ -193,6 +198,7 @@ void Writer::OnReseed(uint32_t state, uint32_t seed, uint32_t return_address, Me
       if (first) keys += " mode=" + Dec(U8(memory, kModeByte)) + " seed=" + Hex8(seed);
       const uint16_t life_now = uint16_t(r.side0[kLifeOffset] << 8 | r.side0[kLifeOffset + 1]);
       if (WriteH(frame, r, keys, &logs)) {
+        rows.push_back({match_id, frame, r.bare[0], r.bare[1], r.hash[2]});
         if (first) logs.push_back("[doa4][RP] delay " + Dec(U32(memory, kNetmatchDelay)));
         if (report_next_) {
           report_next_ = false;
@@ -211,11 +217,19 @@ void Writer::OnReseed(uint32_t state, uint32_t seed, uint32_t return_address, Me
         }
       }
     }
+    if (config_.desync_frame != 0 && frame == config_.desync_frame) {  // part of the frame: a rollback plays it again
+      const uint8_t low = U8(memory, kSide0 + kLifeOffset + 1) ^ 1u;
+      memory.Write(kSide0 + kLifeOffset + 1, &low, 1);
+      logs.push_back("[doa4][RP] test: side 0's life changed at frame " + Dec(frame));
+    }
   }
   for (const std::string& l : logs) sink_->GameLog(l);
+  if (row_sink_) {
+    for (const Row& row : rows) row_sink_(row);
+  }
 }
 
-void Writer::FlushLocked(uint32_t max_frame, bool flush_all, std::vector<std::string>* logs) {
+void Writer::FlushLocked(uint32_t max_frame, bool flush_all, std::vector<std::string>* logs, std::vector<Row>* rows) {
   auto it = pending_h_.begin();
   while (it != pending_h_.end() && (flush_all || it->first <= max_frame)) {
     const uint32_t frame = it->first;
@@ -224,6 +238,7 @@ void Writer::FlushLocked(uint32_t max_frame, bool flush_all, std::vector<std::st
     std::string keys = p.gate_keys;
     if (first) keys += " mode=" + Dec(p.mode) + " seed=" + Hex8(p.seed);
     if (WriteH(frame, p.r, keys, logs)) {
+      if (rows && frame <= max_frame) rows->push_back({p.match_id, frame, p.r.bare[0], p.r.bare[1], p.r.hash[2]});
       if (first) logs->push_back("[doa4][RP] delay " + Dec(p.delay));
     }
     it = pending_h_.erase(it);
@@ -245,7 +260,7 @@ void Writer::SetRollbackBuffering(bool enabled) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!enabled && rollback_buffering_) {
-      FlushLocked(0, /*flush_all=*/true, &logs);
+      FlushLocked(0, /*flush_all=*/true, &logs, nullptr);
     }
     rollback_buffering_ = enabled;
   }
@@ -264,11 +279,15 @@ void Writer::DiscardAfter(uint32_t cut_tick) {
 
 void Writer::FlushConfirmed(uint32_t confirmed_tick) {
   std::vector<std::string> logs;
+  std::vector<Row> rows;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    FlushLocked(confirmed_tick, /*flush_all=*/false, &logs);
+    FlushLocked(confirmed_tick, /*flush_all=*/false, &logs, &rows);
   }
   for (const std::string& l : logs) sink_->GameLog(l);
+  if (row_sink_) {
+    for (const Row& row : rows) row_sink_(row);
+  }
 }
 
 void Writer::OnSessionFrame(uint32_t session_frame, Memory& memory) {
@@ -348,7 +367,7 @@ void Writer::OnFrame(Memory& memory, uint32_t session_frame) {
     } else if (seen_netmatch_) {
       seen_netmatch_ = false;
       if (rollback_buffering_) {
-        FlushLocked(0, /*flush_all=*/true, &logs);
+        FlushLocked(0, /*flush_all=*/true, &logs, nullptr);
       }
       if (h_in_match_ > 0) {
         const uint8_t won0 = U8(memory, kSide0 + kWonOffset), won1 = U8(memory, kSide1 + kWonOffset);
@@ -597,6 +616,11 @@ void DiscardAfter(uint32_t cut_tick) {
 void FlushConfirmed(uint32_t confirmed_tick) {
   Writer* w = g_writer.load(std::memory_order_acquire);
   if (w) w->FlushConfirmed(confirmed_tick);
+}
+
+void SetRowSink(std::function<void(const Row&)> sink) {
+  Writer* w = g_writer.load(std::memory_order_acquire);
+  if (w) w->SetRowSink(std::move(sink));
 }
 
 void StopForTest() {

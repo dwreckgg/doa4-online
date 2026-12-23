@@ -22,6 +22,7 @@
 #include "rpo_addr.h"
 #include "rpo_carrier.h"
 #include "rpo_config.h"
+#include "rpo_desync.h"        // the in-match desync check
 #include "rpo_costume_gate.h"  // Task 21: the capture's check at the start, the rooms feed the gate
 #include "rpo_match.h"   // match-wait Task 7: LivePort::Recv's guard and LivePort::Send's end notice
 #include "rpo_ping.h"    // Task 14: RttReportDue
@@ -241,6 +242,20 @@ std::function<void(uint32_t, std::span<const uint8_t>)> g_ready_sink;
 std::atomic<uint8_t> g_local_rb_window{0};
 std::mutex g_peer_rb_mu;
 std::unordered_map<uint32_t, uint8_t> g_peer_rb_windows;
+// The in-match desync check (rpo_live.h OnFightRow). g_desync_mu is a leaf: the carrier's thread only leaves a digest in
+// g_desync_in (it holds the carrier's lock, so it may take neither the rooms' nor the friends' one), and the guest thread
+// does everything else at its next row. The bound: 16 members, two digests a second each, for the 8 seconds Watch keeps.
+std::mutex g_desync_mu;
+std::deque<std::pair<uint32_t, desync::Check>> g_desync_in;
+constexpr size_t kDesyncInMax = 256;
+desync::Watch g_desync_watch;
+
+void ClearDesync() {
+  std::lock_guard<std::mutex> l(g_desync_mu);
+  g_desync_in.clear();
+  g_desync_watch.Reset();
+}
+
 
 // Match-wait Task 7 (rpo_live.h): the netmatch block SetMatchBlock gave, the refused total, and whether Recv has judged
 // a datagram against the block yet
@@ -636,6 +651,13 @@ StartReport AtPostSetup(const rp::Switch& sw, const std::filesystem::path& user_
           g_peer_rb_windows[from] = payload[4];
         }
       };
+      c.on_desync = [](uint32_t from, std::span<const uint8_t> payload) {
+        const std::optional<desync::Check> check = desync::Parse(payload);
+        if (!check) return;
+        std::lock_guard<std::mutex> l(g_desync_mu);
+        g_desync_in.emplace_back(from, *check);
+        if (g_desync_in.size() > kDesyncInMax) g_desync_in.pop_front();
+      };
       c.owns_sender = XuidIsOf;  // a member speaks for itself only
       p.carrier_loopback = ip[0] == 127;
       if (!p.carrier) p.carrier = new Carrier;
@@ -807,6 +829,7 @@ void ResetForTest() {
     g_peer_rb_windows.clear();
   }
   g_local_rb_window.store(0, std::memory_order_relaxed);
+  ClearDesync();
   {
     std::lock_guard<std::mutex> l(g_end_ack_mu);
     g_end_ack_dropper = {};
@@ -1097,6 +1120,7 @@ void EndRoomLocked(Rooms& r, uint64_t sid) {
     std::lock_guard<std::mutex> l(g_peer_rb_mu);
     g_peer_rb_windows.clear();
   }
+  ClearDesync();
 }
 
 // Task 21 (rpo_costume_gate.h): the gate's events, each under mu (fix round 2, review F3: so a leave or delete of the
@@ -2930,6 +2954,57 @@ void BroadcastRbCap(std::span<const uint8_t> bytes) {
     if (mb.number != 0 && mb.number != self) {
       k->SendFromGame(mb.number, bytes);
     }
+  }
+}
+
+void OnFightRow(uint64_t match_id, uint32_t tick, uint64_t side0, uint64_t side1, uint64_t random) {
+  Carrier* k = TheCarrier();
+  const uint8_t* block = g_match_block.load(std::memory_order_relaxed);
+  if (k == nullptr || block == nullptr) return;
+  // The other fighters: the match table's ids. A row of a match that is over by now, or a copy that only watches: out.
+  const match::NetmatchView v = match::ReadNetmatch(block);
+  if (v.match_id != match_id) return;
+  const uint32_t self = Number();
+  std::vector<uint32_t> others;
+  bool fighter = false;
+  for (uint32_t i = 0; i < std::min(v.members, match::kNmMaxIds); ++i) {
+    const std::optional<uint32_t> n = NumberOfXuid(v.ids[i]);
+    if (!n) continue;
+    if (*n == self) {
+      fighter = true;
+    } else {
+      others.push_back(*n);
+    }
+  }
+  if (!fighter || others.empty()) return;
+
+  std::vector<desync::Watch::Found> found;
+  const bool due = desync::Due(tick);
+  const desync::Check ours{desync::MatchKey(match_id), tick, desync::PackState(side0, side1, random)};
+  std::string clean;
+  {
+    std::lock_guard<std::mutex> l(g_desync_mu);
+    if (due) found = g_desync_watch.NoteOurs(ours, others);
+    for (; !g_desync_in.empty(); g_desync_in.pop_front()) {
+      const auto& [from, theirs] = g_desync_in.front();
+      if (const auto f = g_desync_watch.NoteTheirs(from, theirs)) found.push_back(*f);
+    }
+    if (const uint32_t n = g_desync_watch.TakeClean()) clean = desync::CleanLine(ours.match, n);
+  }
+  if (due) {
+    const auto packet = desync::Pack(ours);
+    for (const uint32_t n : others) k->SendFromGame(n, packet);
+  }
+  if (!clean.empty()) Say({"desync: " + clean});
+  for (const auto& f : found) {
+    std::string name;
+    if (const std::optional<wire::Members> m = CurrentMembers()) {
+      for (const auto& mb : m->members) {
+        if (mb.number == f.from) name = mb.name;
+      }
+    }
+    Say({"desync: " + desync::FoundLine(f, name)});
+    ShowToast(desync::FoundNotice(name));
   }
 }
 

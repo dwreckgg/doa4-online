@@ -23,6 +23,7 @@
 #include "../../src/retail/rpo_carrier.h"  // match-wait Task 8a: the carrier's counters
 #include "../../src/retail/rpo_conn_type.h"
 #include "../../src/retail/rpo_costume_gate.h"  // Task 21: the gate the rooms feed (and R256's made-up table)
+#include "../../src/retail/rpo_desync.h"
 #include "../../src/retail/rpo_live.h"
 #include "../../src/retail/rpo_max_ping.h"
 #include "../../src/retail/rpo_net.h"
@@ -1821,6 +1822,117 @@ static void InputsOnlyRecv() {
     CHECK(sent.size() == 2 && sent[1].size() > 4 && sent[1][0] == 0xFF && sent[1][1] == 0xB1 && sent[1][3] == 2);
     live::ResetForTest();
   }
+}
+
+// ---- the in-match desync check: OnFightRow, the packets of the other fighter, the line and the notice ----
+// The rule itself is rpo_desync_host_test.cpp's; here: who sends to whom, what reaches the rule, and what a finding does.
+static constexpr uint64_t kMwOwn = 0x0009000000010203ull;  // the id of our own number, 0x010203
+static Bytes MwDigest(uint64_t match, uint32_t tick, uint64_t s0, uint64_t s1, uint64_t rn) {
+  namespace ds = doa4::rpo::desync;
+  const auto d = ds::Pack({ds::MatchKey(match), tick, ds::PackState(s0, s1, rn)});
+  return Bytes(d.begin(), d.end());
+}
+// A digest from `from`, then a plain game datagram behind it on the same socket: once the game has that one, the digest
+// was handled too, and it did not reach the game.
+static bool MwDigestIn(FakeServer& fake, const Bytes& digest, uint32_t from = kHostNumber) {
+  static uint32_t frame = 1000;
+  wire::Relay r;
+  r.token = Tok77();
+  r.from = from;
+  r.to = 0x010203;
+  r.chan = 0;
+  r.payload = digest;
+  const Bytes after = MwInput(kMwMatchA, kMwOther, ++frame);
+  return fake.SendUdp(wire::Encode(r)) && MwFeed(fake, after) && MwRecvIs(after) && MwRecvNone();
+}
+static bool MwSentIs(FakeServer& fake, const std::vector<Bytes>& want);  // below
+static size_t MwCountTo(FakeServer& fake, uint32_t to) {
+  size_t n = 0;
+  for (const auto& d : fake.udp_received()) {
+    const auto m = wire::DecodeRelay(d);
+    n += m && m->chan == 0 && m->to == to;
+  }
+  return n;
+}
+static void MwFight(uint64_t match, std::initializer_list<uint64_t> ids) {
+  std::memset(g_mw_block, 0, 64);
+  MwPut(g_mw_block + 0, 3, 4);
+  MwPut(g_mw_block + 4, ids.size(), 4);
+  MwPut(g_mw_block + 8, match, 8);
+  int i = 0;
+  for (const uint64_t id : ids) MwPut(g_mw_block + 24 + 8 * i++, id, 8);
+  live::SetMatchBlock(g_mw_block);
+}
+
+static void FightDesync() {
+  const uint64_t h = 1ull << 60;  // the digest carries the high bits
+  const std::string notice =
+      "This match is out of sync: your game and HOST's no longer agree. If the results differ, it won't count.";
+  auto said = [&](const std::string& part) {  // how many lines of the log hold `part`
+    std::lock_guard<std::mutex> lock(g_log.mu);
+    int lines_with = 0;
+    for (const auto& l : g_log.lines) lines_with += l.find(part) != std::string::npos;
+    return lines_with;
+  };
+  {
+    FakeServer fake({});
+    CHECK(MwJoin(fake, {}, true));
+    live::SetMatchRepeats(0);
+    MwFight(kMwMatchA, {kMwOwn, kMwOther});
+    for (uint32_t t = 1; t <= 60; ++t) live::OnFightRow(kMwMatchA, t, t * h, 0, 0);
+    // one digest every 30 ticks, to the other fighter only
+    CHECK(MwSentIs(fake, {MwDigest(kMwMatchA, 30, 30 * h, 0, 0), MwDigest(kMwMatchA, 60, 60 * h, 0, 0)}));
+    CHECK(MwCountTo(fake, kMwStrangerNumber) == 0);
+    // the same digest back: in sync; a third member's digests are not looked at
+    CHECK(MwDigestIn(fake, MwDigest(kMwMatchA, 60, 60 * h, 0, 0)));
+    CHECK(MwDigestIn(fake, MwDigest(kMwMatchA, 60, 1 * h, 0, 0), kMwStrangerNumber));
+    CHECK(MwDigestIn(fake, MwDigest(kMwMatchA, 90, 1 * h, 0, 0), kMwStrangerNumber));
+    CHECK(MwDigestIn(fake, Bytes{0xFF, 0xB4, 1}));  // a bad one is kept from the game too
+    live::OnFightRow(kMwMatchA, 90, 2 * h, 0, 0);
+    CHECK(MwDigestIn(fake, MwDigest(kMwMatchA, 90, 2 * h, 1 * h, 0)));  // the first tick that differs
+    live::OnFightRow(kMwMatchA, 91, 0, 0, 0);
+    CHECK(said("desync: match ") == 1 && said(": checked 1 times, no difference") == 1);
+    CHECK(said("out of sync") == 0 && live::CurrentFriendToast().empty());
+    CHECK(MwDigestIn(fake, MwDigest(kMwMatchA, 120, 2 * h, 1 * h, 0)));
+    live::OnFightRow(kMwMatchA, 120, 2 * h, 0, 0);  // the second one
+    CHECK(said("desync: out of sync with HOST (number 658188): match ") == 1);
+    CHECK(said(" tick 120, side 1 differs (ours ") == 1);
+    CHECK(live::CurrentFriendToast() == notice);
+    CHECK(MwDigestIn(fake, MwDigest(kMwMatchA, 150, 2 * h, 1 * h, 0)));
+    live::OnFightRow(kMwMatchA, 150, 2 * h, 0, 0);
+    CHECK(said("out of sync") == 1);  // told once
+    // the next match, and this time their digest is there first: its line is said too
+    CHECK(MwDigestIn(fake, MwDigest(kMwMatchB, 30, 5 * h, 0, 0)));
+    MwFight(kMwMatchB, {kMwOwn, kMwOther});
+    live::OnFightRow(kMwMatchB, 30, 5 * h, 0, 0);
+    CHECK(said(": checked 1 times, no difference") == 2);
+    live::ResetForTest();
+  }
+  {  // a copy that only watches: nothing sent, nothing found; the same with a match table of another match, or none
+    FakeServer fake({});
+    CHECK(MwJoin(fake, {}, true));
+    live::SetMatchRepeats(0);
+    auto differ = [&](uint32_t from_tick) {
+      for (uint32_t t = from_tick; t < from_tick + 120; t += 30) {
+        live::OnFightRow(kMwMatchA, t, h, 0, 0);
+        CHECK(MwDigestIn(fake, MwDigest(kMwMatchA, t, 2 * h, 0, 0)));
+      }
+      live::OnFightRow(kMwMatchA, from_tick + 121, h, 0, 0);
+    };
+    live::OnFightRow(kMwMatchA, 30, h, 0, 0);  // no table yet
+    MwFight(kMwMatchA, {kMwOther, kMwStranger});
+    differ(60);
+    MwFight(kMwMatchB, {kMwOwn, kMwOther});
+    differ(210);
+    CHECK(MwCountTo(fake, kHostNumber) == 0 && MwCountTo(fake, kMwStrangerNumber) == 0);
+    CHECK(said("out of sync") == 0 && live::CurrentFriendToast().empty());
+    MwFight(kMwMatchA, {kMwOwn, kMwOther});  // and as a fighter it is all looked at
+    differ(360);
+    CHECK(said("out of sync") == 1);
+    live::ResetForTest();
+  }
+  live::SetMatchBlock(nullptr);
+  live::OnFightRow(kMwMatchA, 30, h, 0, 0);  // offline: nothing to do, no crash
 }
 
 // ---- match-wait Task 8b, Part 1: the test switch DOA4_RPO_SIM_DROP_END_ACKS, from the start to GamePort().Send ----
@@ -4706,6 +4818,7 @@ int main() {
   OwnXuid();
   RoomStartedHookOnce();  // release plan Task 3
   InputsOnlyRecv();       // match-wait Task 8a
+  FightDesync();
   DropEndAcks();          // match-wait Task 8b
   EndNoticeKeptAndResent();        // match-wait Task 8b Part 2
   EndNoticeKeptOnlyWhenCurrent();

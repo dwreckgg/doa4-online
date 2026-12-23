@@ -46,6 +46,10 @@
 // tid = the calling thread's number as rp_live.cpp's "diag thread" lines print it. With DOA4_RP_DIAG unset: no file, no
 // line, no extra read of guest memory; rp_fight_hash.txt is unchanged in every mode.
 //
+// The rows (SetRowSink): every h line that is written of a confirmed frame is also handed to the row sink, for the in-match
+// desync check (rpo_desync.h). A frame rollback may still replay is never handed over: neither while it is buffered nor
+// when the buffer is emptied unconfirmed (buffering switched off, the match's end).
+//
 // Writer decides everything that is written, from bytes a Memory hands it, into a Sink: the host test
 // (tests/host/rp_hash_host_test.cpp) drives it with fakes. The game-facing functions at the end of this file hand it guest
 // memory, the file and the game's log. Nothing here needs the SDK.
@@ -80,6 +84,7 @@ inline constexpr uint32_t kSetupSite = 0x82521608;
 inline constexpr uint32_t kStartSite = 0x82A38764;
 
 inline constexpr uint32_t kNetmatch = 0x830C1CB0;  // +0 state word (u32), +64 frame (u32), +14612 delay (u32)
+inline constexpr uint32_t kNetmatchId = kNetmatch + 8;  // u64
 inline constexpr uint32_t kNetmatchFrame = kNetmatch + 64;
 inline constexpr uint32_t kNetmatchDelay = kNetmatch + 14612;
 inline constexpr uint32_t kGate1Word = 0x830C1B70;  // u32; the fight handler tests its bit 0 (lwz, clrlwi 31)
@@ -118,11 +123,20 @@ class Sink {
   virtual void BetweenFlush() = 0;
 };
 
+// A confirmed fight frame, for the desync check. The local model index is left out of the side hashes always (not only
+// under custom_sync, as on the h line): it may differ between two copies that play the same fight.
+struct Row {
+  uint64_t match_id = 0;  // netmatch +8
+  uint32_t frame = 0;     // netmatch +64
+  uint64_t side0 = 0, side1 = 0, gen = 0;
+};
+
 struct Config {
   bool retail = false;    // DOA4_RP=on (or online, Task 12): h lines from OnReseed
   bool session = false;   // DOA4_RP_HASH_SESSION=1: h lines from OnSessionFrame instead, none from OnReseed
   bool diag = false;      // DOA4_RP_DIAG=1: a raw line after each h line
   std::optional<uint32_t> poke_frame;  // retail only
+  uint32_t desync_frame = 0;  // DOA4_RPO_SIM_DESYNC: side 0's life changes at this frame of every match, 0 = never
 };
 
 // From the process's switch: retail = DOA4_RP=on (a refused switch is off) and, from the look-around fix round (A1),
@@ -159,6 +173,9 @@ class Writer {
   void SetRollbackBuffering(bool enabled);
   void DiscardAfter(uint32_t cut_tick);
   void FlushConfirmed(uint32_t confirmed_tick);
+  // Called for each Row, on the thread that wrote its h line, after the Writer's lock is let go. Set once, before the
+  // first frame; empty = none.
+  void SetRowSink(std::function<void(const Row&)> sink) { row_sink_ = std::move(sink); }
 
  private:
   struct Regions {
@@ -166,9 +183,11 @@ class Writer {
     uint8_t side1[kSideLength];
     uint64_t hash[3];
     uint64_t total;
+    uint64_t bare[2];  // the sides' hashes without the local model index (Row)
   };
   struct PendingH {
     Regions r;
+    uint64_t match_id = 0;
     std::string gate_keys;
     uint8_t mode = 0;
     uint32_t seed = 0;
@@ -184,13 +203,15 @@ class Writer {
   };
   // Under the lock: writes an h line (and its raw line) for (match_, frame); false if it was not written.
   bool WriteH(uint32_t frame, const Regions& r, const std::string& keys, std::vector<std::string>* logs);
-  void FlushLocked(uint32_t max_frame, bool flush_all, std::vector<std::string>* logs);
+  // `rows` gets the confirmed ones (frame <= max_frame), never one that only flush_all writes.
+  void FlushLocked(uint32_t max_frame, bool flush_all, std::vector<std::string>* logs, std::vector<Row>* rows);
   void Put(const std::string& line);
   // Under the lock: one between line (the header first, once); flushed when `flush_now` or kBetweenFlushLines are held.
   void PutBetween(const std::string& line, bool flush_now);
 
   const Config config_;
   Sink* const sink_;
+  std::function<void(const Row&)> row_sink_;
   std::mutex mutex_;
   uint32_t match_ = 1;
   uint32_t round_ = 0;           // end lines written in this match
@@ -281,6 +302,8 @@ void OnSessionFrame(uint32_t session_frame, uint8_t* base);
 void SetRollbackBuffering(bool enabled);
 void DiscardAfter(uint32_t cut_tick);
 void FlushConfirmed(uint32_t confirmed_tick);
+// Writer::SetRowSink of the process's Writer, once, before the first fight frame (no-op if no Writer is active).
+void SetRowSink(std::function<void(const Row&)> sink);
 // Host tests only: undoes Start (no Writer, OnReseed unarmed) and deletes what Start made (the only place it is deleted;
 // the sink's destructor writes the held between lines). No other thread may be in the hash's functions then.
 void StopForTest();

@@ -733,6 +733,12 @@ uint8_t LocalRollbackWindow();
 uint8_t PeerRollbackWindow(uint32_t number);
 void BroadcastRbCap(std::span<const uint8_t> bytes);
 
+// The in-match desync check (0xFFB4 on chan 0; rpo_desync.h). OnFightRow: a confirmed tick of the running fight, on the
+// guest thread (rp_hash.h's row sink, rpo_match_hooks.cpp). Every kEveryTicks-th one goes to the other fighters and is
+// compared with theirs. Copies that differ: one line "desync: out of sync with ..." and one notice on the screen a match;
+// nothing else happens to the match. A copy that only watches neither sends nor compares.
+void OnFightRow(uint64_t match_id, uint32_t tick, uint64_t side0, uint64_t side1, uint64_t random);
+
 // Server promos: thread-safe accessors over PromoState populated via ClientConfig::on_promos and reset on
 // ResetForTest() / AtPostSetup(). CompletePromoPopup and CompletePromoLobby mark the stage claimed locally and
 // dispatch ClaimPromo through the live client (outside the promos mutex).

@@ -280,6 +280,8 @@ void AtStart(const std::filesystem::path& user_data, bool session_process) {
     std::string shown;
     FILE* f = OpenRpoLog(user_data, shown);
     start_hash(f != nullptr);
+    // the in-match desync check (rpo_live.h OnFightRow) gets every confirmed tick the fight hash writes
+    hash::SetRowSink([](const hash::Row& r) { rpo::live::OnFightRow(r.match_id, r.frame, r.side0, r.side1, r.gen); });
     if (!f) return;
     {
       CallLog& log = Calls();

@@ -143,6 +143,7 @@ rpo_catalog | tests/host/rpo_catalog_host_test.cpp src/retail/rpo_catalog.cpp | 
 rpo_conn_type | tests/host/rpo_conn_type_host_test.cpp src/retail/rpo_conn_type.cpp | -D_GLIBCXX_ASSERTIONS
 rpo_costume_gate | tests/host/rpo_costume_gate_host_test.cpp src/retail/rpo_costume_gate.cpp src/retail/rpo_catalog.cpp src/doa4_random_costume_slot.cpp | -D_GLIBCXX_ASSERTIONS
 rpo_delay | tests/host/rpo_delay_host_test.cpp src/retail/rpo_delay.cpp | -D_GLIBCXX_ASSERTIONS
+rpo_desync | tests/host/rpo_desync_host_test.cpp src/retail/rpo_desync.cpp | -D_GLIBCXX_ASSERTIONS -fsanitize=undefined -fsanitize-trap=undefined
 rpo_fight_conn_hud | tests/host/rpo_fight_conn_hud_host_test.cpp src/retail/rpo_fight_conn_hud.cpp | -D_GLIBCXX_ASSERTIONS
 rpo_friends | tests/host/rpo_friends_host_test.cpp src/retail/rpo_friends.cpp src/retail/rp_session.cpp src/retail/rp_rules.cpp src/retail/rpo_addr.cpp | -D_GLIBCXX_ASSERTIONS
 rpo_lobby_rules | tests/host/rpo_lobby_rules_host_test.cpp src/retail/rpo_lobby_rules.cpp | -D_GLIBCXX_ASSERTIONS

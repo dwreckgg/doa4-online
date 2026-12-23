@@ -212,6 +212,13 @@ void ParseOnline(const std::function<std::string(const char*)>& env, Switch& s, 
         problems.push_back("DOA4_RPO_SIM_REFUSE_LOADS=" + Printable(v) + " is not every,tries (1-999,0-999)");
       }
     }
+    if (const std::string v = env("DOA4_RPO_SIM_DESYNC"); !v.empty()) {
+      if (const std::optional<uint32_t> n = Number(v); n && *n >= 1) {
+        s.rpo_sim_desync = *n;
+      } else {
+        problems.push_back("DOA4_RPO_SIM_DESYNC=" + Printable(v) + " is not a tick (1-999999999)");
+      }
+    }
   }
   for (const char* name : kProofVariables) {
     if (!env(name).empty()) s.ignored.push_back(name);

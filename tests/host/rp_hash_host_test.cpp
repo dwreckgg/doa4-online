@@ -1684,6 +1684,132 @@ void TestRollbackBuffering() {
   CHECK(!s.file.empty() && s.file.back().rfind("match-end ", 0) == 0);
 }
 
+// ---- the rows of the desync check (SetRowSink) ----
+void SetMatchId(FakeMemory& m, uint32_t hi, uint32_t lo) { m.U32(kNm + 8, hi), m.U32(kNm + 12, lo); }
+// The row this memory gives, from the test's own ranges and hash: the sides without byte 2.
+bool IsRowOf(const h::Row& r, const FakeMemory& m, uint64_t id, uint32_t frame) {
+  auto s0 = m.Range(kS0, 0x78), s1 = m.Range(kS1, 0x78);
+  const auto g = m.Range(kGen, 2504);
+  s0[2] = s1[2] = 0;
+  return r.match_id == id && r.frame == frame && r.side0 == XXH3_64bits(s0.data(), s0.size()) &&
+         r.side1 == XXH3_64bits(s1.data(), s1.size()) && r.gen == XXH3_64bits(g.data(), g.size());
+}
+
+void TestRowsWithoutRollback() {
+  FakeMemory m;
+  SetFight(m, 10);
+  SetMatchId(m, 0x01020304, 0xA0B0C0D0);
+  FakeSink s;
+  h::Writer w(Retail(), &s);
+  std::vector<h::Row> rows;
+  bool line_first = true;
+  w.SetRowSink([&](const h::Row& r) {
+    line_first = line_first && Kind(s, "h").size() == rows.size() + 1;
+    w.FlushConfirmed(0);  // the lock is let go: a sink may call the Writer
+    rows.push_back(r);
+  });
+  Frame(w, m, 10);
+  CHECK(rows.size() == 1 && IsRowOf(rows[0], m, 0x01020304A0B0C0D0ull, 10));
+  m.U16(kS1 + h::kLifeOffset, 77);
+  Frame(w, m, 11);
+  CHECK(rows.size() == 2 && IsRowOf(rows[1], m, 0x01020304A0B0C0D0ull, 11));
+  Frame(w, m, 11);  // no h line: no row
+  CHECK(rows.size() == 2 && line_first);
+  // the model index alone: the h line (unmasked here) sees it, the row does not; any other byte is seen
+  if (rows.size() == 2) {
+    m.U8(kS0 + h::kModelOffset, 99);
+    m.U8(kS1 + h::kModelOffset, 98);
+    Frame(w, m, 12);
+    CHECK(rows.size() == 3 && rows[2].side0 == rows[1].side0 && rows[2].side1 == rows[1].side1);
+    const Lines hl = Kind(s, "h");
+    CHECK(hl.size() == 3 && Tok(hl[2], 4) != Tok(hl[1], 4) && Tok(hl[2], 5) != Tok(hl[1], 5));
+    m.U8(kS0 + 1, 99);
+    Frame(w, m, 13);
+    CHECK(rows.size() == 4 && rows[3].side0 != rows[2].side0 && rows[3].side1 == rows[2].side1);
+  }
+}
+
+// Under rollback a row comes only once its frame is confirmed, with the corrected state; what the buffer still holds when
+// it is emptied (the match's end, buffering off) gets its h line but is no row.
+void TestRowsUnderRollback() {
+  FakeMemory m;
+  SetFight(m, 10);
+  SetMatchId(m, 0, 7);
+  FakeSink s;
+  h::Writer w(Retail(), &s);
+  std::vector<h::Row> rows;
+  w.SetRowSink([&](const h::Row& r) { rows.push_back(r); });
+  w.SetRollbackBuffering(true);
+  Frame(w, m, 10);
+  Frame(w, m, 11);
+  Frame(w, m, 12);
+  CHECK(rows.empty());
+  w.DiscardAfter(10);
+  m.U16(kS0 + h::kLifeOffset, 220);
+  Frame(w, m, 11);
+  const FakeMemory at11 = m;
+  m.U16(kS0 + h::kLifeOffset, 180);
+  Frame(w, m, 12);
+  SetMatchId(m, 0, 8);  // the id belongs to the frame, not to the moment it is written
+  w.FlushConfirmed(11);
+  CHECK(rows.size() == 2 && rows[0].frame == 10 && rows[0].match_id == 7 && IsRowOf(rows[1], at11, 7, 11));
+  w.FlushConfirmed(11);
+  CHECK(rows.size() == 2);
+  SetMatchId(m, 0, 7);
+  EndMatch(w, m);  // frame 12 was never confirmed
+  CHECK(Kind(s, "h").size() == 3 && rows.size() == 2);
+
+  m.U32(kNm, 1);
+  Frame(w, m, 5);
+  w.SetRollbackBuffering(false);
+  CHECK(Kind(s, "h").size() == 4 && rows.size() == 2);
+  Frame(w, m, 6);  // and without rollback every frame is confirmed again
+  CHECK(rows.size() == 3 && rows[2].frame == 6);
+}
+
+// DOA4_RPO_SIM_DESYNC: after the hash of that frame, each time it is played (a rollback plays it again), in every match.
+void TestSimDesync() {
+  Switch sw;
+  sw.mode = doa4::rp::Mode::kOnline;
+  CHECK(h::ConfigFrom(sw, true).desync_frame == 0);
+  sw.rpo_sim_desync = 11;
+  CHECK(h::ConfigFrom(sw, true).desync_frame == 11 && h::ConfigFrom(sw, false).desync_frame == 0);
+  for (const bool rollback : {false, true}) {
+    FakeMemory m;
+    SetFight(m, 10);
+    FakeSink s;
+    h::Writer w(h::ConfigFrom(sw, true), &s);
+    std::vector<h::Row> rows;
+    w.SetRowSink([&](const h::Row& r) { rows.push_back(r); });
+    w.SetRollbackBuffering(rollback);
+    const FakeMemory before = m;
+    Frame(w, m, 10);
+    CHECK(m.writes == 0);
+    Frame(w, m, 11);
+    CHECK(m.writes == 1 && m.Range(kS0 + h::kLifeOffset, 2) == std::vector<uint8_t>({501 >> 8, (501 & 0xFF) ^ 1}));
+    CHECK(m.Range(kS0, h::kLifeOffset) == before.Range(kS0, h::kLifeOffset) && m.Range(kS1, 0x78) == before.Range(kS1, 0x78));
+    Frame(w, m, 12);
+    CHECK(m.writes == 1);
+    if (rollback) {  // back to the state before frame 11: played again, changed again
+      w.DiscardAfter(10);
+      m.U16(kS0 + h::kLifeOffset, 501);
+      Frame(w, m, 11);
+      CHECK(m.writes == 2);
+      Frame(w, m, 12);
+      w.FlushConfirmed(12);
+    }
+    CHECK(rows.size() == 3 && rows[1].side0 == rows[0].side0 && rows[2].side0 != rows[1].side0);
+    CHECK(rows.size() == 3 && rows[2].side1 == rows[1].side1 && rows[2].gen == rows[1].gen);
+    const std::string changed = "[doa4][RP] test: side 0's life changed at frame 11";
+    CHECK(std::count(s.logs.begin(), s.logs.end(), changed) == (rollback ? 2 : 1));
+    EndMatch(w, m);
+    m.U32(kNm, 1);
+    const int writes = m.writes;
+    Frame(w, m, 11);
+    CHECK(m.writes == writes + 1);
+  }
+}
+
 int main(int argc, char** argv) {
   g_tmp = std::filesystem::temp_directory_path() / ("doa4_rp_hash_test_" + std::to_string(_getpid()));
   std::filesystem::remove_all(g_tmp);
@@ -1719,6 +1845,9 @@ int main(int argc, char** argv) {
   TestOnline();
   TestMaskModel();
   TestRollbackBuffering();
+  TestRowsWithoutRollback();
+  TestRowsUnderRollback();
+  TestSimDesync();
   std::error_code ec;
   std::filesystem::remove_all(g_tmp, ec);
   if (g_failures == 0) {
