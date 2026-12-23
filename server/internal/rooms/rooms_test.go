@@ -227,6 +227,46 @@ func TestSearchListsRoomsWithAFreeSlotFirst(t *testing.T) {
 	f.wantOrder("room 3 has a slot again", 8, 25, 2, 3, 4, 1)
 }
 
+// A released client up to 0.4.45 offers a full lobby in Quick Match before a free one, so it keeps the list it was made
+// for: free public slots only, an invite changes nothing. Its build id is the release's three numbers; any other id,
+// a developer's or an unreadable one, is a newer client.
+func TestSearchListsNoFullRoomsForClientsUpTo0445(t *testing.T) {
+	full, free := byte(1), byte(3)
+	for _, c := range []struct {
+		build string
+		want  []byte
+	}{
+		{"0.3.9", []byte{free}},
+		{"0.4.9", []byte{free}}, // 9 is below 45: numbers, not text
+		{"0.4.45", []byte{free}},
+		{"0.4.46", []byte{2, free, full}},
+		{"0.5.0", []byte{2, free, full}},
+		{"0.10.0", []byte{2, free, full}},
+		{"1.0.0", []byte{2, free, full}},
+		{"m1-dev5", []byte{2, free, full}},
+		{"", []byte{2, free, full}},
+		{"0.4", []byte{2, free, full}},
+		{"0.4.x", []byte{2, free, full}},
+		{"0.4.45.1", []byte{2, free, full}},
+		{"0.4.45-test", []byte{2, free, full}},
+	} {
+		f := newFixture(t, Config{Cap: 6})
+		f.create(mem(10, c.build), sidOf(full), 1, 0)
+		f.create(mem(20, c.build), sidOf(2), 1, 3) // its private slots are free, and player 9 is invited
+		f.create(mem(30, c.build), sidOf(free), 2, 0)
+		if _, st := f.tab.Invite(20, "p20", 9, sidOf(2)); st != StatusDone {
+			t.Fatalf("Invite: status %d", st)
+		}
+		var got []byte
+		for _, l := range f.tab.Search(9, c.build, 25) {
+			got = append(got, l.Sid[0])
+		}
+		if !bytes.Equal(got, c.want) {
+			t.Errorf("build %q: Search lists rooms %v, want %v", c.build, got, c.want)
+		}
+	}
+}
+
 // The slots of the room as it is now decide: a new host's claim can take the last public slot away or bring one back.
 func TestSearchFollowsTheSlotsOfTheNewHost(t *testing.T) {
 	f := newFixture(t, Config{Cap: 6})
