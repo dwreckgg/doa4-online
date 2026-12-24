@@ -188,11 +188,15 @@ static void StatusFormattingAndJoinEnablement() {
   CHECK_EQ(FormatActivity(f_clamped), "DOA Online Lobby (3/4, 1 open)");
 
   const auto f_priv_only = MakeRoomFriend(5, "E_PrivOnly", 0x8005ull, 2, 2, 2, 1, 4);
-  CHECK_EQ(FormatActivity(f_priv_only), "DOA Online Lobby (3/4, Private slots only)");
+  CHECK_EQ(FormatActivity(f_priv_only), "DOA Online Lobby (3/4, No public slots free)");
 
   const auto f_priv_invited = MakeRoomFriend(6, "F_PrivInv", 0x8006ull, 2, 2, 2, 1, 4,
                                              uint8_t(wire::kFriendFlagSameBuild | wire::kFriendFlagHasInvite));
-  CHECK_EQ(FormatActivity(f_priv_invited), "DOA Online Lobby (3/4, Private slots only)");
+  CHECK_EQ(FormatActivity(f_priv_invited), "DOA Online Lobby (3/4, No public slots free)");
+
+  // A lobby made without public slots: there is nothing to wait for.
+  const auto f_no_public = MakeRoomFriend(5, "E_NoPublic", 0x8005ull, 0, 4, 0, 3, 4);
+  CHECK_EQ(FormatActivity(f_no_public), "DOA Online Lobby (3/4, Private slots only)");
 
   const auto f_invite_only = MakeRoomFriend(7, "G_InvOnly", 0x8007ull, 4, 0, 1, 0, 4,
                                             uint8_t(wire::kFriendFlagSameBuild | wire::kFriendFlagInviteOnly));
@@ -222,14 +226,19 @@ static void StatusFormattingAndJoinEnablement() {
 
   const View v = Describe(in);
   CHECK(v.online.size() == 9);
+  auto in_no_public = in;
+  in_no_public.snap.friends = {f_no_public};
+  const auto v_no_public = Describe(in_no_public);
+  CHECK(v_no_public.online.size() == 1 && v_no_public.online[0].show_join && !v_no_public.online[0].join_enabled);
+  CHECK_EQ(v_no_public.online[0].join_disabled_reason, "Private slots only");
 
   // Ordered alphabetically by A_..L_
   // 0: A_Open
   CHECK(v.online[0].show_join && v.online[0].join_enabled && v.online[0].join_disabled_reason.empty());
   CHECK(v.online[0].room_sid == 0x8001ull);
-  // 1: E_PrivOnly (no invite) -> disabled "Private slots only"
+  // 1: E_PrivOnly (no invite, its public slots are taken) -> disabled "No public slots free"
   CHECK(v.online[1].show_join && !v.online[1].join_enabled);
-  CHECK_EQ(v.online[1].join_disabled_reason, "Private slots only");
+  CHECK_EQ(v.online[1].join_disabled_reason, "No public slots free");
   // 2: F_PrivInv (private slots only + has_invite) -> enabled!
   CHECK(v.online[2].show_join && v.online[2].join_enabled && v.online[2].join_disabled_reason.empty());
   // 3: G_InvOnly (invite-only without invite) -> disabled "Invite-only"
