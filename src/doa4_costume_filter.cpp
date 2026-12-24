@@ -67,6 +67,17 @@ Category CategoryForEntry(const library::Entry& entry) {
   return Category::kCustom;
 }
 
+bool TakesAccessoriesForEntry(const library::Entry& entry) {
+  const std::string& source = entry.costume.source;
+  return !source.empty() && !library::IsDoa2uSource(source) && !library::IsDoa3Source(source);
+}
+
+bool Catalog::TakesAccessories(int character, uint32_t costume) const {
+  if (character < 0 || character >= kCharCount) return false;
+  const auto& vec = accessories[size_t(character)];
+  return costume < vec.size() && vec[costume];
+}
+
 Category Catalog::OwnerOf(int character, uint32_t costume) const {
   if (character < 0 || character >= kCharCount) return Category::kDoa4;
   const auto& vec = owners[size_t(character)];
@@ -308,6 +319,7 @@ Catalog BuildCatalogFromApply(const std::array<uint32_t, costumes::kCharCount>& 
   Catalog out;
   for (int c = 0; c < kCharCount; ++c) {
     out.owners[size_t(c)].assign(max_before[size_t(c)], Category::kDoa4);
+    out.accessories[size_t(c)].assign(max_before[size_t(c)], false);
   }
   const size_t n = std::min(applied.size(), applied_rows.size());
   for (size_t j = 0; j < n; ++j) {
@@ -315,10 +327,13 @@ Catalog BuildCatalogFromApply(const std::array<uint32_t, costumes::kCharCount>& 
     const size_t k = applied_rows[j];
     if (a.character >= costumes::kCharCount || k >= list.size()) continue;
     auto& vec = out.owners[size_t(a.character)];
+    auto& accessories = out.accessories[size_t(a.character)];
     if (a.costume >= vec.size()) {
       vec.resize(size_t(a.costume) + 1u, Category::kDoa4);
+      accessories.resize(size_t(a.costume) + 1u, false);
     }
     vec[size_t(a.costume)] = CategoryForEntry(list[k]);
+    accessories[size_t(a.costume)] = TakesAccessoriesForEntry(list[k]);
   }
   out.any_multi_category = false;
   for (int c = 0; c < kCharCount; ++c) {

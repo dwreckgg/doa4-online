@@ -54,15 +54,25 @@ const char* CategoryLabel(Category category);
 // slots (empty source: costumes we made, none of them the game's own) and a player's own pack folder.
 Category CategoryForEntry(const library::Entry& entry);
 
+// Whether the accessory picker may open on this entry: yes for the imported swimsuits and for a costume from a player's
+// own pack folder; no for the colour slots (empty source), DOA2U and DOA3. The set cannot say it: an own pack and a
+// colour slot are both CUSTOM.
+bool TakesAccessoriesForEntry(const library::Entry& entry);
+
 // Per-character ownership table mapping each real costume index to its source Category.
 // Costumes below retail_max (or out of range) default to Category::kDoa4, except the one a colour slot takes over
 // (costumes::Applied::replaced, Alpha-152's red in COS. 2): that list entry is the slot's, so it is CUSTOM.
 struct Catalog {
   std::array<std::vector<Category>, kCharCount> owners{};
+  // Beside `owners`, index for index: TakesAccessoriesForEntry of the costume's entry, false for the game's own.
+  std::array<std::vector<bool>, kCharCount> accessories{};
   bool any_multi_category = false;
 
   // Returns the category owning real costume index `costume` for `character`.
   Category OwnerOf(int character, uint32_t costume) const;
+
+  // True when real costume index `costume` of `character` takes accessories; false for one out of range.
+  bool TakesAccessories(int character, uint32_t costume) const;
 
   // True when `character` has at least two distinct non-ALL categories within `[0, actual_count)`.
   bool HasMultipleCategories(int character, uint32_t actual_count) const;

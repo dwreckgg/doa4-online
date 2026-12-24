@@ -758,9 +758,10 @@ int ReadPadRepeatDir(PPCContext& ctx, uint8_t* base, uint32_t s, bool horizontal
   return step;
 }
 
-bool IsLocalDoax2Suit(int character, int costume, const sel::Dims* dims) {
+// Whether the accessory picker may open on this costume: an imported swimsuit or one from a player's own pack folder.
+bool TakesAccessories(int character, int costume, const sel::Dims* dims) {
   if (character < 0 || character >= int(doa4::costumes::kCharCount) || costume < 0) return false;
-  if (cf::LiveCatalog().OwnerOf(character, uint32_t(costume)) == cf::Category::kDoax2) return true;
+  if (cf::LiveCatalog().TakesAccessories(character, uint32_t(costume))) return true;
   return dims != nullptr && dims->mirror_variants;
 }
 
@@ -795,7 +796,7 @@ bool TryEnterLevel3(PPCContext& ctx, uint8_t* base, uint32_t s, int player, uint
   if (room_blocked) {
     ResetAllOnlineRoomAccessoryState();
   }
-  if (!acc_sel::ShouldOpenAccessories(IsLocalDoax2Suit(character, costume, dims), acc::RuntimeActive(),
+  if (!acc_sel::ShouldOpenAccessories(TakesAccessories(character, costume, dims), acc::RuntimeActive(),
                                       room_blocked)) {
     return false;
   }
@@ -1204,7 +1205,7 @@ REX_HOOK_RAW(sub_82525200) {
         ctx.lr = saved_lr;
       });
   if (result == sel::SelectStep::kOpened && frame.player >= 0 && frame.player < sel::kPlayers) {
-    if (IsLocalDoax2Suit(cursor_character, frame.costume, frame.dims)) {
+    if (TakesAccessories(cursor_character, frame.costume, frame.dims)) {
       uint8_t view_panel = 0xFFu;
       QuerySelectPanelAndIdx(ctx, base, s, &view_panel, nullptr);
       g_l2_suit_view_panel[size_t(frame.player)] = view_panel;
@@ -1223,7 +1224,7 @@ REX_HOOK_RAW(sub_82525200) {
           ? sel::DimsForPlayer(SelectGuest(base), frame.player, int(character), opened_costume)
           : std::nullopt;
   if (g_l2_suit_view_panel[size_t(frame.player)] == 0xFFu && character < doa4::costumes::kCharCount &&
-      IsLocalDoax2Suit(int(character), opened_costume, opened_dims ? &*opened_dims : nullptr)) {
+      TakesAccessories(int(character), opened_costume, opened_dims ? &*opened_dims : nullptr)) {
     uint8_t view_panel = 0xFFu;
     QuerySelectPanelAndIdx(ctx, base, s, &view_panel, nullptr);
     g_l2_suit_view_panel[size_t(frame.player)] = view_panel;

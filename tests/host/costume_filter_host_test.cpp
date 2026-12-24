@@ -157,6 +157,44 @@ void TestOwnersFromApply() {
   CHECK(cat.FilteredCostumes(5, 7, Category::kDoax2) == (std::vector<uint8_t>{5}));
 }
 
+// Whether the accessory picker may open, one row per source. The rule is 0.4.46's (ac790309), where every source but
+// these three was the set DOAX2: none (a colour slot), doa2u, doa3.
+void TestTakesAccessories() {
+  CHECK(!TakesAccessoriesForEntry(MakeEntry(5, "", "col")));
+  CHECK(!TakesAccessoriesForEntry(MakeEntry(5, "doa2u", "kas01")));
+  CHECK(!TakesAccessoriesForEntry(MakeEntry(5, "doa3", "kas01")));
+  CHECK(TakesAccessoriesForEntry(MakeEntry(5, "doax2_suits", "suit")));
+  CHECK(TakesAccessoriesForEntry(MakeEntry(5, "my_pack", "pack")));
+  CHECK(TakesAccessoriesForEntry(MakeEntry(5, "doa2u_mine", "pack")));  // exact bytes, as in 0.4.46
+  CHECK(TakesAccessoriesForEntry(MakeEntry(5, "DOA3", "pack")));
+
+  // Through the catalogue: the game's own (0, 1), then one costume of each source, a colour slot last.
+  const Catalog cat =
+      BuildOneCharacter(5, 2, {{"", 2}, {"doa2u", 3}, {"doa3", 4}, {"doax2_suits", 5}, {"my_pack", 6}, {"", 7}});
+  CHECK(!cat.TakesAccessories(5, 0));
+  CHECK(!cat.TakesAccessories(5, 1));
+  CHECK(!cat.TakesAccessories(5, 2));
+  CHECK(!cat.TakesAccessories(5, 3));
+  CHECK(!cat.TakesAccessories(5, 4));
+  CHECK(cat.TakesAccessories(5, 5));
+  CHECK(cat.TakesAccessories(5, 6));
+  CHECK(!cat.TakesAccessories(5, 7));
+  // The own pack and the colour slot stand in one set, so the set does not tell them apart.
+  CHECK(cat.OwnerOf(5, 6) == cat.OwnerOf(5, 7));
+  // Out of range: a costume past the last one, a character without rows, no character.
+  CHECK(!cat.TakesAccessories(5, 8));
+  CHECK(!cat.TakesAccessories(6, 5));
+  CHECK(!cat.TakesAccessories(-1, 5));
+  CHECK(!cat.TakesAccessories(kCharCount, 5));
+
+  // Spartan's and Alpha's colour slots never had the picker, Alpha's red in COS. 2's own list entry included.
+  const Catalog sp = BuildSpartan();
+  const Catalog al = BuildAlpha();
+  CHECK(sp.OwnerOf(kSpartan, 14) == Category::kCustom && al.OwnerOf(kAlpha, 1) == Category::kCustom);
+  for (uint32_t c = 0; c < 15; ++c) CHECK(!sp.TakesAccessories(kSpartan, c));
+  for (uint32_t c = 0; c < 12; ++c) CHECK(!al.TakesAccessories(kAlpha, c));
+}
+
 void TestSpartanAndAlpha() {
   const Catalog sp = BuildSpartan();
   CHECK(sp.any_multi_category);
@@ -440,6 +478,25 @@ void TestRandomInsideCustom() {
   }
   CHECK(outside == 0);
   CHECK(seen.size() == 11);  // COS. 2, where the red one stands, among them
+
+  // The same draw with ALL, as the hook makes it: no list of allowed costumes. COS. 1 to 12, the red one included.
+  std::set<uint8_t> seen_all;
+  outside = 0;
+  for (int i = 0; i < 400; ++i) {
+    const auto r = rcs::ResolveCommittedRandomSlots(
+        slots,
+        [](const rcs::CommittedSlot&) -> rcs::SlotOwnerInfo {
+          rcs::SlotOwnerInfo info;
+          info.actual_count = 12;
+          info.retail_max = 2;
+          return info;
+        },
+        draw31);
+    if (r.size() != 1 || r[0].rolled_costume > 11) ++outside;
+    if (r.size() == 1) seen_all.insert(uint8_t(r[0].rolled_costume));
+  }
+  CHECK(outside == 0);
+  CHECK(seen_all.size() == 12);
 }
 
 void TestOverlayBadgeLayoutAndVisibility() {
@@ -663,6 +720,7 @@ void TestSlotFilterAllowedSharedRoomSelect() {
 int main() {
   TestCategoryLabelsAndClassification();
   TestOwnersFromApply();
+  TestTakesAccessories();
   TestSpartanAndAlpha();
   TestCatalogCategoriesAndOrder();
   TestCategorySteppingAndWrap();
