@@ -111,6 +111,7 @@ src/doa4_texture_guard_hooks.cpp
     src/doa4_ultrawide_copies.cpp
     src/doa4_colour_costumes.cpp
     src/doa4_colour_make.cpp
+    src/doa4_costume_art.cpp
     src/doa4_suits.cpp
     src/doa4_suits_hooks.cpp
     src/doa4_suits_labels.cpp
