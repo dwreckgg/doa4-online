@@ -57,6 +57,7 @@ inline constexpr uint32_t kConfirmSound = 60;            // sub_82543010(r3 = 60
 inline constexpr uint32_t kSoundGain = 0x8204FE70;
 // Task 8: the second list's buttons and sounds. B / Back: the original's own test `andi. r10,r11,544` (.19:36169).
 inline constexpr uint32_t kBack = 0x220;
+inline constexpr uint32_t kB = 0x20, kBackBit = 0x200, kLB = 0x4000, kRB = 0x8000;  // verified from kPadRecords
 inline constexpr uint32_t kMoveSound = 9;   // the cursor branch's sound (.19:35771-35801)
 inline constexpr uint32_t kCloseSound = 5;  // B / Back's sound (.19:36161-36196)
 
@@ -72,9 +73,10 @@ int Fold(int row, int underwear, int U);
 // ---- Where the hooks learn U and R (ruling Q7.1, finding 6: keyed by the outfit's first model, which a costume box
 // toggle keeps while it renumbers costumes).
 struct Dims {
-  int underwear = 1;    // U
-  int rows = 1;         // R
-  int default_row = 0;  // initial 2nd-list cursor and default uncommitted preview row (0..rows-1)
+  int underwear = 1;             // U
+  int rows = 1;                  // R
+  int default_row = 0;           // initial 2nd-list cursor and default uncommitted preview row (0..rows-1)
+  bool mirror_variants = false;  // true only for DOAX2 swimsuits (colour_rows && rows > 1)
 };
 // Clamped default row in 0..dims.rows-1 (0 when out of range).
 int DefaultRow(const Dims& dims);
@@ -92,6 +94,8 @@ const Dims* DimsOf(int character, int first_model);
 // list[c][sum(var[c][0..costume))]); nullopt for a character of 25 or more, a costume at or past her maximum, or an index
 // past her list.
 std::optional<int> Variant0Model(const GuestBytes& guest, int character, int costume);
+// The model of costume `costume`'s `variant` (clamped to [0, var_count - 1], matching sub_82526B78).
+std::optional<int> ModelForVariant(const GuestBytes& guest, int character, int costume, int variant);
 // DimsOf(character, Variant0Model(...)), or null.
 const Dims* DimsAt(const GuestBytes& guest, int character, int costume);
 
@@ -99,9 +103,13 @@ const Dims* DimsAt(const GuestBytes& guest, int character, int costume);
 // When `handled == true` (a remote player slot in a DOA ONLINE room), `dims` is returned directly without falling
 // back to this PC's local `g_outfits`. When `handled == false` (local player or offline), `DimsForPlayer` falls back
 // to `DimsAt(guest, character, costume)`.
+// `by_number == true` (every slot of the shared select): DimsForPlayer turns `mirror_variants` off. All PCs in the room
+// step all cursors there, and whether a costume is a DOAX2 swimsuit is only known to a PC that imported them, so
+// judging a pick by its colour would let the PCs disagree. By costume number they all judge alike.
 struct DimsQuery {
   bool handled = false;
   std::optional<Dims> dims;
+  bool by_number = false;
 };
 using RemoteDimsFn = std::function<DimsQuery(int player, int character, int costume)>;
 using RemoteAnyFn = std::function<bool()>;
@@ -139,6 +147,7 @@ int PlayerIndex(uint32_t select_struct);
 // sub_82525848's r5 for a confirm at return address `lr` with the game's r5 (ruling Q7.4, finding 3): when lr is one of
 // kConfirmSites and dims is non-null with rows == 1, Fold(0, Underwear(kButtonBit[r5 <= 3 ? r5 : 2], U), U) (r5 4-9
 // occur only at Lei's sites and are Y); nullopt (pass through) otherwise.
+bool IsConfirmSite(uint32_t lr);
 std::optional<int> ConfirmVariant(uint32_t lr, int r5, const Dims* dims);
 // The whole sub_82525848 hook decision: clears `open` of `player` (when 0..3) on every call, whatever the return address
 // (finding 9), then ConfirmVariant. It also records the commit for the box (looks ruling LK9): with dims non-null,
@@ -150,11 +159,20 @@ std::optional<int> CommitDecision(Players& players, int player, uint32_t lr, int
 
 // One sub_82525200 call (ruling Q7.5, findings 4 and 5). `dims` is the cursor costume's (DimsAt).
 struct SelectFrame {
-  int player = -1;  // PlayerIndex of the struct
-  int costume = 0;  // the cursor costume
+  int player = -1;          // PlayerIndex of the struct
+  int costume = 0;          // the cursor costume
   uint32_t pressed = 0;
   const Dims* dims = nullptr;
+  uint32_t taken_rows = 0;  // bit r set when row r is taken by opposing team (mirror_variants only)
 };
+// Bitmask helpers for mirror_variants (rows 0..R-1, at most 31).
+bool AllRowsTaken(int rows, uint32_t taken_mask);
+int FirstUntakenRow(int rows, uint32_t taken_mask, int start = 0);
+int StepUntakenRow(int cursor, int step, int rows, uint32_t taken_mask);
+// Whether a costume is judged by its colours (a DOAX2 swimsuit with more than one) instead of by its costume number.
+bool JudgedByColour(const std::optional<Dims>& dims);
+// Whether committing `variant` of a costume judged by colour repeats a colour in taken_mask; false for other costumes.
+bool VariantColourTaken(const std::optional<Dims>& dims, int variant, uint32_t taken_mask);
 enum class SelectStep { kOriginal, kOpened, kConsumed };
 // player out of 0..3: original, kOriginal. Open: nothing is called, kConsumed (all of that player's input is the second
 // list's, Task 8). Else when dims->rows > 1, a confirm button is pressed and direction_step() is false (the original's
@@ -179,7 +197,8 @@ SelectStep OnSelect(Players& players, const SelectFrame& frame, const std::funct
 // Player.costume, underwear and the costume list's cursor are never changed here.
 enum class ListStep { kNothing, kMoved, kCommitted, kClosed, kDropped };
 ListStep OnOpenList(Player& p, int step, uint32_t pressed, const Dims* dims, const std::function<void(uint32_t)>& sound,
-                    const std::function<void()>& preview, const std::function<void(int)>& commit);
+                    const std::function<void()>& preview, const std::function<void(int)>& commit,
+                    uint32_t taken_rows = 0);
 // Player `player` (0..3, else nothing) back to Player{} (closed, cursor 0, underwear 0). Called at the entry of
 // sub_82524D78 (state 1, character select; the only writer of state 2, .19:35568, so this is the guarantee) and of
 // sub_825249A0 (the screen's start: a second, partial reset, skipped on offline re-entries of other kinds) for its struct.
@@ -190,8 +209,11 @@ int PreviewVariant(const Player& player, const Dims& dims);
 // The sub_82526B78 hook decision, when lr is one of the select-screen preview lookup sites, player is non-null and dims
 // is non-null: open with costume == `costume`: PreviewVariant; closed with committed_character == `character` and
 // committed_costume == `costume`: committed_variant (the box after a confirm, looks ruling LK9; the character too, since
-// a tag partner's box is drawn by sub_82525848 before the state-1 reset, review fix 1 Minor 1); closed and uncommitted
-// with DefaultRow(*dims) > 0: Fold(DefaultRow(*dims), 0, U); else nullopt (pass through).
-std::optional<int> PreviewSubstitute(uint32_t lr, const Player* player, int character, int costume, const Dims* dims);
+// a tag partner's box is drawn by sub_82525848 before the state-1 reset, review fix 1 Minor 1); closed and uncommitted:
+// for mirror_variants with taken_rows != 0, Fold(FirstUntakenRow, 0, U), so hovering a partially-taken DOAX2 swimsuit
+// previews the first available colour; else with DefaultRow(*dims) > 0, Fold(DefaultRow(*dims), 0, U); else nullopt
+// (pass through).
+std::optional<int> PreviewSubstitute(uint32_t lr, const Player* player, int character, int costume, const Dims* dims,
+                                     uint32_t taken_rows = 0u);
 
 }  // namespace doa4::doa2u_select

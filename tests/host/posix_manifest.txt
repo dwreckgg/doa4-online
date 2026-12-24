@@ -36,16 +36,19 @@
 # - np_transport's .bat builds with /std:c++20, and also compiles src/net/np_upnp.cpp alone as a build check; the
 #   Linux line uses -std=c++23 like every other and has no such second compile.
 
+acc_camera | tests/host/acc_camera_host_test.cpp | -march=x86-64-v2 -mno-fma -ffp-contract=off -fno-fast-math -fno-math-errno
+acc_overlay | tests/host/acc_overlay_host_test.cpp src/doa4_acc_overlay.cpp src/doa4_acc_select.cpp src/doa4_acc_recipe.cpp | -D_GLIBCXX_ASSERTIONS -DDOA4_ACC_OVERLAY_HOST_TEST -march=x86-64-v2 -mno-fma -ffp-contract=off -fno-fast-math -fno-math-errno
+acc_select | tests/host/acc_select_host_test.cpp src/doa4_acc_select.cpp src/doa4_acc_recipe.cpp | -march=x86-64-v2 -mno-fma -ffp-contract=off -fno-fast-math -fno-math-errno
 afs_overlay | tests/host/afs_overlay_host_test.cpp src/doa4_afs_overlay.cpp |
 age_sync | tests/host/age_sync_host_test.cpp src/doa4_age_sync.cpp |
-alpha_colours | tests/host/alpha_colours_host_test.cpp src/doa4_colour_costumes.cpp src/doa4_library.cpp src/doa4_suits.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp |
+alpha_colours | tests/host/alpha_colours_host_test.cpp src/doa4_colour_costumes.cpp src/doa4_library.cpp src/doa4_suit_pack.cpp src/doa4_suits.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp |
 alpha_select | tests/host/alpha_select_host_test.cpp |
 archive_grow | tests/host/archive_grow_host_test.cpp src/doa4_archive_grow.cpp |
 audio_guard | tests/host/audio_guard_host_test.cpp | -D_GLIBCXX_ASSERTIONS
 backup | tests/host/backup_host_test.cpp src/doa4_backup.cpp |
 button_prompts | tests/host/button_prompts_host_test.cpp src/doa4_button_prompts.cpp src/doa4_afs_overlay.cpp |
 cloth_fast | tests/host/cloth_fast_host_test.cpp | -march=x86-64-v2 -mno-fma -ffp-contract=off -fno-fast-math -fno-math-errno
-costume_filter | tests/host/costume_filter_host_test.cpp src/doa4_costume_filter.cpp src/doa4_library_layout.cpp src/doa4_library.cpp src/doa4_suits.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp src/doa4_random_costume_slot.cpp | -D_GLIBCXX_ASSERTIONS
+costume_filter | tests/host/costume_filter_host_test.cpp src/doa4_costume_filter.cpp src/doa4_library_layout.cpp src/doa4_library.cpp src/doa4_suit_pack.cpp src/doa4_suits.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp src/doa4_random_costume_slot.cpp | -D_GLIBCXX_ASSERTIONS
 costumes | tests/host/costumes_host_test.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp |
 cpu_costumes | tests/host/cpu_costumes_host_test.cpp | -D_GLIBCXX_ASSERTIONS
 cpu_info | tests/host/cpu_info_host_test.cpp |
@@ -60,7 +63,7 @@ doa2u_import_runner | tests/host/doa2u_import_runner_host_test.cpp src/doa4_doa2
 doa2u_import_swap | tests/host/doa2u_import_swap_host_test.cpp src/doa4_doa2u_import_swap.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp | -D_GLIBCXX_ASSERTIONS
 doa2u_neck | tests/host/doa2u_neck_host_test.cpp src/doa4_doa2u_neck.cpp | -D_GLIBCXX_ASSERTIONS
 doa2u_portrait | tests/host/doa2u_portrait_host_test.cpp src/doa4_doa2u_portrait.cpp | -D_GLIBCXX_ASSERTIONS
-doa2u_props | tests/host/doa2u_props_host_test.cpp src/doa4_doa2u_props.cpp src/doa4_suitconv_tpr.cpp src/doa4_suitconv_num.cpp src/doa4_sha256.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_library_layout.cpp src/doa4_library.cpp src/doa4_suits.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp | -D_GLIBCXX_ASSERTIONS -march=x86-64-v2 -mno-fma -ffp-contract=off -fno-fast-math -fno-math-errno
+doa2u_props | tests/host/doa2u_props_host_test.cpp src/doa4_suit_pack.cpp src/doa4_doa2u_props.cpp src/doa4_suitconv_tpr.cpp src/doa4_suitconv_num.cpp src/doa4_sha256.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_library_layout.cpp src/doa4_library.cpp src/doa4_suits.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp | -D_GLIBCXX_ASSERTIONS -march=x86-64-v2 -mno-fma -ffp-contract=off -fno-fast-math -fno-math-errno
 doa2u_importer_get | tests/host/doa2u_importer_get_host_test.cpp src/doa4_doa2u_importer_get.cpp | -D_GLIBCXX_ASSERTIONS
 doa2u_select | tests/host/doa2u_select_host_test.cpp src/doa4_doa2u_select.cpp | -D_GLIBCXX_ASSERTIONS
 doa3_import_disc | tests/host/doa3_import_disc_host_test.cpp src/doa4_doa3_import_disc.cpp src/doa4_xdvdfs.cpp | -D_GLIBCXX_ASSERTIONS
@@ -84,8 +87,8 @@ intro_skip | tests/host/intro_skip_host_test.cpp src/doa4_intro_skip.cpp |
 jannlee_taunt | tests/host/jannlee_taunt_host_test.cpp src/doa4_jannlee_taunt.cpp |
 lagtrace | tests/host/lagtrace_host_test.cpp src/doa4_lagtrace.cpp |
 launcher | tests/host/launcher_host_test.cpp | -D_GLIBCXX_ASSERTIONS
-library | tests/host/library_host_test.cpp src/doa4_library.cpp src/doa4_suits.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp |
-library_layout | tests/host/library_layout_host_test.cpp src/doa4_library_layout.cpp src/doa4_library.cpp src/doa4_suits.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp |
+library | tests/host/library_host_test.cpp src/doa4_library.cpp src/doa4_suit_pack.cpp src/doa4_suits.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp |
+library_layout | tests/host/library_layout_host_test.cpp src/doa4_library_layout.cpp src/doa4_library.cpp src/doa4_suit_pack.cpp src/doa4_suits.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp |
 lobby_tv | tests/host/lobby_tv_host_test.cpp |
 move_guard | tests/host/move_guard_host_test.cpp |
 music_mute | tests/host/music_mute_host_test.cpp |
@@ -159,7 +162,8 @@ spectator_camera_toggle | tests/host/spectator_camera_toggle_host_test.cpp | -D_
 stage11_headlight | tests/host/stage11_headlight_host_test.cpp |
 stage_seam_weld | tests/host/stage_seam_weld_host_test.cpp src/doa4_stage_seam_weld.cpp | -D_GLIBCXX_ASSERTIONS -fsanitize=undefined -fsanitize-trap=undefined
 stage_tiers | tests/host/stage_tiers_host_test.cpp src/doa4_stage_tiers.cpp | -D_GLIBCXX_ASSERTIONS
-suitconv_fixes_posix | tests/host/suitconv_fixes_posix_test.cpp src/doa4_suitconv_num.cpp src/doa4_suitconv_sort.cpp src/doa4_suitconv_tpr.cpp src/doa4_suitconv_recipe.cpp src/doa4_suitconv_inputs.cpp src/doa4_suitconv_core.cpp src/doa4_suitconv_trace.cpp src/doa4_suitconv_catx.cpp src/doa4_suitconv_bust.cpp src/doa4_suitconv_waist.cpp src/doa4_suitconv_hands.cpp src/doa4_suitconv_cloth.cpp src/doa4_suitconv_gencloth.cpp src/doa4_suitconv_wrist.cpp src/doa4_suitconv_neck.cpp src/doa4_suitconv_chains.cpp src/doa4_suitconv_hair.cpp src/doa4_suitconv.cpp src/doa4_afs_overlay.cpp src/doa4_xdvdfs.cpp src/doa4_gamefiles.cpp | -march=x86-64-v2 -mno-fma -ffp-contract=off -fno-fast-math -fno-math-errno
+suitconv_fixes_posix | tests/host/suitconv_fixes_posix_test.cpp src/doa4_suitconv_num.cpp src/doa4_suitconv_sort.cpp src/doa4_suitconv_tpr.cpp src/doa4_suitconv_recipe.cpp src/doa4_suitconv_inputs.cpp src/doa4_suitconv_core.cpp src/doa4_suitconv_trace.cpp src/doa4_suitconv_catx.cpp src/doa4_suitconv_bust.cpp src/doa4_suitconv_waist.cpp src/doa4_suitconv_hands.cpp src/doa4_suitconv_cloth.cpp src/doa4_suitconv_gencloth.cpp src/doa4_suitconv_wrist.cpp src/doa4_suitconv_neck.cpp src/doa4_suitconv_chains.cpp src/doa4_suitconv_hair.cpp src/doa4_suitconv_slimread.cpp src/doa4_suitconv_slimgrid.cpp src/doa4_suitconv_slimscan.cpp src/doa4_suitconv_slimwrite.cpp src/doa4_suitconv_skirt.cpp src/doa4_suitconv_bustcover.cpp src/doa4_suitconv_sarong.cpp src/doa4_suitconv_sheet.cpp src/doa4_suitconv_leisheet.cpp src/doa4_suitconv_ayanesheet.cpp src/doa4_suitconv.cpp src/doa4_afs_overlay.cpp src/doa4_xdvdfs.cpp src/doa4_gamefiles.cpp | -march=x86-64-v2 -mno-fma -ffp-contract=off -fno-fast-math -fno-math-errno
+suit_pack | tests/host/suit_pack_host_test.cpp src/doa4_suit_pack.cpp src/doa4_afs_overlay.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp |
 suits_bust | tests/host/suits_bust_test.cpp | -I src
 suits_import_flow | tests/host/suits_import_flow_host_test.cpp src/doa4_suits_import_flow.cpp |
 suits_manifest | tests/host/suits_manifest_host_test.cpp src/doa4_suits_manifest.cpp |
@@ -175,6 +179,11 @@ updater_refusal | tests/host/updater_refusal_host_test.cpp src/doa4_updater.cpp 
 vanilla | tests/host/vanilla_host_test.cpp | -D_GLIBCXX_ASSERTIONS
 worker_fast | tests/host/worker_fast_host_test.cpp | -march=x86-64-v2 -mno-fma -ffp-contract=off -fno-fast-math -fno-math-errno
 
+!acc_manifest | other: multi-step build (6 compile lines)
+!acc_runtime | other: multi-step build (16 compile lines)
+!acc_splice | other: multi-step build (12 compile lines)
+!accconv | other: multi-step build (11 compile lines)
+!accconv_job | other: multi-step build (9 compile lines)
 !achievements | other: multi-step build (2 compile lines)
 !colour_costumes | windows header: tests/host/colour_costumes_host_test.cpp:57 windows.h
 !colourgen | other: multi-step build (6 compile lines)
@@ -238,6 +247,7 @@ worker_fast | tests/host/worker_fast_host_test.cpp | -march=x86-64-v2 -mno-fma -
 !suitconv_inputs | windows header: tests/host/suitconv_synth.h:7 windows.h
 !suitconv_job | windows header: tests/host/suitconv_synth.h:7 windows.h
 !suitconv_num | other: multi-step build (3 compile lines)
+!suitconv_sheet | other: multi-step build (12 compile lines)
 !suitconv_slim | other: multi-step build (3 compile lines)
 !suitconv_sort | other: multi-step build (3 compile lines)
 !suitconv_tpr | other: multi-step build (9 compile lines)

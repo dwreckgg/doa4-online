@@ -28,6 +28,9 @@
 // doa4_doa2u_preview_lookup_args below, called by the one hook in doa4_suits_hooks.cpp. The fix 2b swap lock is also
 // held around the copy in sub_82338668's wrapper.
 
+#include <array>
+#include <bit>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -37,12 +40,18 @@
 
 #include "doa2u_bridge.h"
 #include "doa2u_runtime.h"
+#include "doa4_acc_camera.h"
+#include "doa4_acc_camera_bridge.h"
+#include "doa4_acc_overlay.h"
+#include "doa4_acc_runtime.h"
+#include "doa4_acc_select.h"
 #include "doa4_costume_filter.h"
 #include "doa4_doa2u_copies.h"
 #include "doa4_doa2u_select.h"
 #include "doa4_doa2u_swap_lock.h"
 #include "doa4_random_costume_slot.h"
 #include "generated/default/dead_or_alive_4_funcs.h"
+#include "rollback/rb_announce.h"
 
 // doa4_suits_hooks.cpp (real online): the commit's parity line and shared-select remote variant preservation; outside
 // a DOA ONLINE room both do nothing.
@@ -51,6 +60,7 @@ extern "C" bool doa4_rpo_remote_commit_slot(PPCContext& ctx, uint8_t* base, uint
                                             uint8_t* out_team, uint8_t* out_idx);
 extern "C" void doa4_rpo_preserve_remote_variant(uint8_t* base, int player, int character, int costume, uint8_t team,
                                                  uint8_t idx, int variant);
+extern "C" bool doa4_rpo_acc_blocked();
 extern "C" bool doa4_random_costume_is_cursor(const uint8_t* base, uint32_t select_struct, int character, int costume);
 extern "C" bool doa4_random_costume_prepare_commit(PPCContext& ctx, uint8_t* base, uint32_t select_struct, int player,
                                                    int character, int costume, uint32_t lr, int r5, uint8_t* out_team,
@@ -66,6 +76,8 @@ extern "C" bool doa4_costume_filter_random_blocked(PPCContext& ctx, uint8_t* bas
 extern "C" bool doa4_costume_filter_costume_confirmed_by_opponent(PPCContext& ctx, uint8_t* base,
                                                                   uint32_t select_struct, int player, int character,
                                                                   uint8_t costume);
+extern "C" uint32_t doa4_taken_mirror_rows(const uint8_t* base, uint32_t select_struct, int character, int costume,
+                                           int underwear, int rows);
 
 namespace swap_lock = doa4::doa2u_swap_lock;
 
@@ -210,23 +222,86 @@ REX_HOOK_RAW(sub_824F4878) {
 // named there too). AFTER, run by a scope guard when the wrapper exits normally, is the fallback: words still moved are
 // put back without the re-copy (`late_restore`). A throw out of the extern "C" body may skip the guard under /EHsc
 // (review N-2); the next BEFORE then puts the words back (`late_restore`). Every register is left as the body left it;
+namespace {
+void AccCameraBefore(PPCContext& ctx, uint8_t* base);
+void AccCameraAfter(PPCContext& ctx, uint8_t* base);
+struct AccCameraScope {
+  PPCContext& ctx;
+  uint8_t* base;
+  bool active = false;
+  ~AccCameraScope() {
+    if (active) AccCameraAfter(ctx, base);
+  }
+};
+}  // namespace
+
 // no lock is held across it.
 REX_HOOK_RAW(sub_8252B020) {
-  if (!doa4::doa2u::Active()) return __imp__sub_8252B020(ctx, base);
-  if (doa4::source_portrait_before_hook) doa4::source_portrait_before_hook(ctx, base);
-  doa4::SourcePortraitScope portrait_after{ctx, base};
+  const bool doa2u_on = doa4::doa2u::Active();
+  const bool acc_cam_on = doa4::acc::RuntimeActive() || doa4::doa2u_select::AnyOutfitsOrRemote();
+  if (!doa2u_on && !acc_cam_on) return __imp__sub_8252B020(ctx, base);
+  if (doa2u_on && doa4::source_portrait_before_hook) doa4::source_portrait_before_hook(ctx, base);
+  std::optional<doa4::SourcePortraitScope> portrait_after;
+  if (doa2u_on) portrait_after.emplace(ctx, base);
+  if (acc_cam_on) AccCameraBefore(ctx, base);
+  AccCameraScope acc_after{ctx, base, acc_cam_on};
   __imp__sub_8252B020(ctx, base);
 }
 
-// DOA4 Online (DOA2U/DOA3 shadows & reflections): planar/glass reflection vertex shader (sub_82474818).
-// Imported DOA2U/DOA3 submeshes carry shader type 2; native sub_82474818 accepts only 1, 12, 32 and otherwise binds
-// NULL VS. For a registered DOA2U/DOA3 submesh of type 2, source_reflect_shader_hook builds a 64-byte stack proxy with
-// +48 = 1 so __imp__sub_82474818 binds reflection VS 0x821C9C60 (*(0x831A62B4)) without mutating .tpr memory.
+// DOA4 Online (DOA2U/DOA3 & DOAX2 accessory reflections): planar/glass reflection vertex shader (sub_82474818).
+// Native sub_82474818 accepts only shader IDs 1, 12 (0xC), and 32 (0x20) and otherwise binds NULL VS.
+// - For DOA2U/DOA3 submeshes of type 2, source_reflect_shader_hook proxies +48 = 1.
+// - For spliced DOAX2 accessory submeshes (identified by mat+0x34 == 0xFFACC001u) carrying unsupported
+//   shader IDs (notably 0x34 or 0x02), build a 64-byte stack proxy with +48 = 0x20 (matching DOA4's own
+//   marker(2) reflection meshes) or 1 for type 2 without mutating .tpr memory.
 REX_HOOK_RAW(sub_82474818) {
-  if (!doa4::doa2u::Active()) return __imp__sub_82474818(ctx, base);
+  const bool doa2u_on = doa4::doa2u::Active();
+  // RuntimeLoaded, not RuntimeActive: a fighter already wearing accessories keeps them until her next load when the
+  // player switches them off, so their reflections still need this.
+  const bool acc_on = doa4::acc::RuntimeLoaded();
+  if (!doa2u_on && !acc_on) return __imp__sub_82474818(ctx, base);
   const uint32_t saved_r1 = ctx.r1.u32;
-  const uint32_t proxy =
-      doa4::source_reflect_shader_hook ? doa4::source_reflect_shader_hook(ctx, base, ctx.r3.u32) : 0;
+  const uint32_t orig_submesh = ctx.r3.u32;
+  uint32_t proxy = (doa2u_on && doa4::source_reflect_shader_hook)
+                       ? doa4::source_reflect_shader_hook(ctx, base, orig_submesh)
+                       : 0u;
+  bool is_acc_submesh = false;
+  if (!proxy && acc_on && orig_submesh >= 0x10000u) {
+    const uint32_t mat_off = REX_LOAD_U32(orig_submesh + 0x20u);
+    if (mat_off >= 0x40u && mat_off <= 0x400u && REX_LOAD_U32(orig_submesh + mat_off + 0x34u) == 0xFFACC001u) {
+      is_acc_submesh = true;
+      const uint32_t sh = REX_LOAD_U32(orig_submesh + 48u);
+      if (sh != 1u && sh != 0xCu && sh != 0x20u) {
+        const uint32_t new_r1 = saved_r1 - 0x80u;
+        ctx.r1.u64 = new_r1;
+        DOA4_RB_ANNOUNCE(REX_RAW_ADDR(new_r1), 0x80u);
+        REX_STORE_U32(new_r1, saved_r1);
+        proxy = new_r1 + 0x40u;
+        std::memset(REX_RAW_ADDR(proxy), 0, 64);
+        REX_STORE_U32(proxy + 48u, (sh == 2u) ? 1u : 0x20u);
+      }
+    }
+  }
+  if (proxy || is_acc_submesh) {
+    // sub_82783218 ran right before us on orig_submesh's original shader (e.g. 0x34). When the stage's
+    // vfetch path is active (e.g. Seaside Beach 0x16), sub_827674E8 binds a vfetch VS and returns 0,
+    // making sub_82783218 set *(vb_desc + 28) = 1 so sub_82783700 binds NULL VertexDeclaration.
+    // The planar reflection VS bound by sub_82474818 (1 / 0xC / 0x20) is non-vfetch and requires a real
+    // D3DVertexDeclaration; clear *(vb_desc + 28) when *(vb_desc + 44) is valid, or skip the draw cleanly.
+    if (orig_submesh >= 0x10000u) {
+      const uint32_t vb_desc = REX_LOAD_U32(orig_submesh + 12u);
+      if (vb_desc >= 0x10000u && REX_LOAD_U32(vb_desc + 28u) != 0u) {
+        if (REX_LOAD_U32(vb_desc + 44u) >= 0x10000u) {
+          DOA4_RB_ANNOUNCE(REX_RAW_ADDR(vb_desc + 28u), 4u);
+          REX_STORE_U32(vb_desc + 28u, 0u);
+        } else {
+          ctx.r1.u64 = saved_r1;
+          ctx.r3.u64 = 0u;
+          return;
+        }
+      }
+    }
+  }
   if (proxy) {
     ctx.r3.u64 = proxy;
     __imp__sub_82474818(ctx, base);
@@ -355,8 +430,233 @@ REX_HOOK_RAW(sub_82783700) {
 
 namespace {
 
+namespace acc = doa4::acc;
+namespace acc_ov = doa4::acc_overlay;
+namespace acc_sel = doa4::acc_select;
 namespace sel = doa4::doa2u_select;
 namespace cf = doa4::costume_filter;
+
+inline constexpr uint32_t kPreviewSlotBase = 0x831035D4u;
+inline constexpr uint32_t kPreviewSlotStride = 8u;
+
+struct PendingLevel3 {
+  bool active = false;
+  bool from_color_list = false;
+  uint32_t context_r3 = 0;
+  int variant = 0;
+  int character = -1;
+  int costume = -1;
+  uint16_t base_tpr = 0;
+  uint16_t base_cat = 0;
+  int preview_slot = -1;
+  uint8_t view_panel = 0xFFu;
+  acc::AccessorySelection last_preview_sel{};
+};
+
+std::array<PendingLevel3, sel::kPlayers> g_pending_l3{};
+std::array<uint8_t, sel::kPlayers> g_l2_suit_view_panel = {0xFFu, 0xFFu, 0xFFu, 0xFFu};
+
+// ---- Level 3 Character Select camera framing (P2 right-ear mirror + FEET view) ----
+struct AccCamMove {
+  uint32_t c = 0;
+  std::array<uint32_t, 38> words{};
+  std::array<uint32_t, 38> written{};
+};
+struct AccCamState {
+  std::array<AccCamMove, 4> moved{};
+  size_t count = 0;
+  uint32_t last_c = 0;
+};
+thread_local AccCamState tls_acc_cam_state;
+
+void AccCamPutBack(uint8_t* base, AccCamState& state) {
+  namespace cam = doa4::acc_camera;
+  for (size_t m = state.count; m-- > 0;) {
+    const AccCamMove& mv = state.moved[m];
+    const uint32_t rec = cam::kCameraRecords + mv.c * cam::kCameraStride;
+    size_t i = 0;
+    for (size_t g = 0; g < 4; ++g) {
+      for (uint32_t w = 0; w < cam::kCameraGroupWords[g]; ++w) {
+        REX_STORE_U32(rec + cam::kCameraGroups[g] + w * 4u, mv.words[i++]);
+      }
+    }
+  }
+  state.count = 0;
+}
+
+void AccCamPutBackLate(uint8_t* base, AccCamState& state) {
+  namespace cam = doa4::acc_camera;
+  for (size_t m = state.count; m-- > 0;) {
+    const AccCamMove& mv = state.moved[m];
+    const uint32_t rec = cam::kCameraRecords + mv.c * cam::kCameraStride;
+    size_t i = 0;
+    for (size_t g = 0; g < 4; ++g) {
+      for (uint32_t w = 0; w < cam::kCameraGroupWords[g]; ++w, ++i) {
+        const uint32_t at = rec + cam::kCameraGroups[g] + w * 4u;
+        if (REX_LOAD_U32(at) == mv.written[i]) REX_STORE_U32(at, mv.words[i]);
+      }
+    }
+  }
+  state.count = 0;
+}
+
+doa4::acc_camera::Vec3 ReadPaletteBonePos(uint8_t* base, uint32_t palette, uint32_t bone_off) {
+  const uint32_t row3 = palette + bone_off + 48u;
+  return {std::bit_cast<float>(REX_LOAD_U32(row3)), std::bit_cast<float>(REX_LOAD_U32(row3 + 4u)),
+          std::bit_cast<float>(REX_LOAD_U32(row3 + 8u))};
+}
+
+void AccCameraBefore(PPCContext& ctx, uint8_t* base) {
+  (void)ctx;
+  namespace cam = doa4::acc_camera;
+  AccCamState& state = tls_acc_cam_state;
+  if (state.count) {
+    try {
+      AccCamPutBackLate(base, state);
+    } catch (...) {
+      state.count = 0;
+    }
+  }
+  state = AccCamState{};
+  try {
+    // Quick exit if neither a Level 3 accessory menu nor a Level 2 DOAX2 swimsuit color list is open.
+    bool any_open = false;
+    const auto& live = acc_sel::LivePlayers();
+    const auto& l2_live = sel::LivePlayers();
+    for (size_t pl = 0; pl < sel::kPlayers; ++pl) {
+      if ((g_pending_l3[pl].active && g_pending_l3[pl].view_panel < 4u && live[pl].open) ||
+          (l2_live[pl].open && g_l2_suit_view_panel[pl] < 4u)) {
+        any_open = true;
+        break;
+      }
+    }
+    if (!any_open) return;
+
+    std::array<bool, 4> on{};
+    std::array<uint32_t, 4> camera{};
+    for (uint32_t p = 0; p < 4u; ++p) {
+      on[p] = REX_LOAD_U8(cam::kBoxEnable + p) != 0u;
+      if (!on[p]) continue;
+      camera[p] = REX_LOAD_U32(cam::kBoxRecords + p * cam::kBoxRecordStride + 12u);
+      state.last_c = camera[p];
+    }
+
+    for (uint32_t p = 0; p < 4u; ++p) {
+      if (!on[p]) continue;
+      uint8_t active_row = 0xFFu;
+      int character = -1;
+      for (size_t pl = 0; pl < sel::kPlayers; ++pl) {
+        if (g_pending_l3[pl].active && g_pending_l3[pl].view_panel == p && live[pl].open) {
+          active_row = live[pl].active_row;
+          character = g_pending_l3[pl].character;
+          break;
+        }
+      }
+      bool suit_l2 = false;
+      if (active_row > 2u) {
+        for (size_t pl = 0; pl < sel::kPlayers; ++pl) {
+          if (l2_live[pl].open && g_l2_suit_view_panel[pl] == p) {
+            suit_l2 = true;
+            break;
+          }
+        }
+        if (!suit_l2) continue;
+      }
+      const bool is_p2_side = ((p & 1u) != 0u);
+      if (!suit_l2 && active_row == 1u && !is_p2_side) continue;
+      const bool head_left_side = (character >= 0) && cam::HeadUsesLeftSide(static_cast<uint8_t>(character));
+
+      const uint32_t c = camera[p];
+      if (int32_t(c) < 0 || c >= cam::kCameraCount) continue;
+      bool shared = false;
+      for (uint32_t q = 0; q < 4u; ++q) shared = shared || (q != p && on[q] && camera[q] == c);
+      if (shared) continue;
+
+      const uint32_t rec = cam::kCameraRecords + c * cam::kCameraStride;
+      AccCamMove mv;
+      mv.c = c;
+      size_t i = 0;
+      for (size_t g = 0; g < 4; ++g) {
+        for (uint32_t w = 0; w < cam::kCameraGroupWords[g]; ++w) {
+          mv.words[i++] = REX_LOAD_U32(rec + cam::kCameraGroups[g] + w * 4u);
+        }
+      }
+      cam::Vec3 eye{}, aim{};
+      cam::Matrix view{}, view_proj{};
+      for (size_t j = 0; j < 3; ++j) {
+        eye[j] = std::bit_cast<float>(mv.words[j]);
+        aim[j] = std::bit_cast<float>(mv.words[3 + j]);
+      }
+      for (size_t j = 0; j < 16; ++j) {
+        view[j] = std::bit_cast<float>(mv.words[6 + j]);
+        view_proj[j] = std::bit_cast<float>(mv.words[22 + j]);
+      }
+
+      const uint32_t palette = cam::kPalettes + p * cam::kPaletteStride;
+      cam::SkeletonFrame skel;
+      skel.head_pos = ReadPaletteBonePos(base, palette, cam::kHeadBoneOffset);
+      skel.eye0_pos = ReadPaletteBonePos(base, palette, cam::kEye0BoneOffset);
+      skel.eye1_pos = ReadPaletteBonePos(base, palette, cam::kEye1BoneOffset);
+      skel.ankle_r_pos = ReadPaletteBonePos(base, palette, cam::kAnkleRBoneOffset);
+      skel.ankle_l_pos = ReadPaletteBonePos(base, palette, cam::kAnkleLBoneOffset);
+
+      const bool adjusted = suit_l2
+                                ? cam::AdjustSuitSelectCamera(skel, eye, aim, view, view_proj)
+                                : cam::AdjustSelectCamera(active_row, is_p2_side, skel, eye, aim, view, view_proj,
+                                                          head_left_side);
+      if (!adjusted) continue;
+
+      state.moved[state.count++] = mv;
+      for (uint32_t j = 0; j < 3; ++j) {
+        REX_STORE_U32(rec + 168u + j * 4u, std::bit_cast<uint32_t>(eye[j]));
+        REX_STORE_U32(rec + 184u + j * 4u, std::bit_cast<uint32_t>(aim[j]));
+      }
+      for (uint32_t j = 0; j < 16; ++j) {
+        REX_STORE_U32(rec + 400u + j * 4u, std::bit_cast<uint32_t>(view[j]));
+        REX_STORE_U32(rec + 528u + j * 4u, std::bit_cast<uint32_t>(view_proj[j]));
+      }
+      AccCamMove& saved = state.moved[state.count - 1];
+      size_t k = 0;
+      for (size_t g = 0; g < 4; ++g) {
+        for (uint32_t w = 0; w < cam::kCameraGroupWords[g]; ++w) {
+          saved.written[k++] = REX_LOAD_U32(rec + cam::kCameraGroups[g] + w * 4u);
+        }
+      }
+    }
+  } catch (...) {
+    if (state.count) {
+      try {
+        AccCamPutBack(base, state);
+      } catch (...) {
+        state.count = 0;
+      }
+    }
+  }
+}
+
+void AccCameraAfter(PPCContext& ctx, uint8_t* base) {
+  (void)ctx;
+  AccCamState& state = tls_acc_cam_state;
+  if (!state.count) return;
+  try {
+    AccCamPutBack(base, state);
+  } catch (...) {
+    state.count = 0;
+  }
+}
+thread_local bool tls_force_acc_preview_reload = false;
+thread_local bool tls_committing_acc_confirm = false;
+
+struct ScopedBoolFlag {
+  bool& target;
+  bool prev;
+  ScopedBoolFlag(bool& t, bool val) : target(t), prev(t) { target = val; }
+  ~ScopedBoolFlag() { target = prev; }
+};
+
+uint16_t SelectBe16(const uint8_t* base, uint32_t address) {
+  return uint16_t((uint32_t(base[address]) << 8) | uint32_t(base[address + 1]));
+}
 
 uint32_t SelectBe32(const uint8_t* base, uint32_t address) {
   return (uint32_t(base[address]) << 24) | (uint32_t(base[address + 1]) << 16) | (uint32_t(base[address + 2]) << 8) |
@@ -365,6 +665,261 @@ uint32_t SelectBe32(const uint8_t* base, uint32_t address) {
 
 doa4::GuestBytes SelectGuest(uint8_t* base) {
   return doa4::GuestBytes{[base](uint32_t address) { return base[address]; }, {}};
+}
+
+int64_t NowSteadyMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+void QuerySelectPanelAndIdx(PPCContext& ctx, uint8_t* base, uint32_t s, uint8_t* out_panel, uint8_t* out_idx) {
+  const PPCContext saved = ctx;
+  ctx.r3.u64 = s;
+  sub_825261B8(ctx, base);
+  *out_panel = uint8_t(ctx.r3.u32 & 3u);
+  if (out_idx != nullptr) {
+    ctx.r3.u64 = s;
+    sub_82526430(ctx, base);
+    *out_idx = uint8_t(ctx.r3.u32 & 0xFFu);
+  }
+  ctx = saved;
+}
+
+int ResolvePreviewSlot(PPCContext& ctx, uint8_t* base, uint32_t s) {
+  uint8_t panel = 0;
+  QuerySelectPanelAndIdx(ctx, base, s, &panel, nullptr);
+  return acc_sel::ResolvePreviewSlotFromTable(base + kPreviewSlotBase, panel);
+}
+
+int ResolveFighterSlot(PPCContext& ctx, uint8_t* base, uint32_t s) {
+  uint8_t panel = 0;
+  uint8_t idx = 0;
+  QuerySelectPanelAndIdx(ctx, base, s, &panel, &idx);
+  return acc_sel::ResolveMatchFighterSlot(panel, idx);
+}
+
+void ClearPlayerSlotsOnReset(PPCContext& ctx, uint8_t* base, uint32_t s, bool all_team_fighters) {
+  uint8_t panel = 0;
+  uint8_t idx = 0;
+  QuerySelectPanelAndIdx(ctx, base, s, &panel, &idx);
+  const uint32_t team = uint32_t(panel) & 1u;
+  if (all_team_fighters) {
+    for (const uint32_t team_panel : {team, 2u + team}) {
+      const int preview_slot = acc_sel::ResolvePreviewSlotFromTable(base + kPreviewSlotBase, team_panel);
+      if (preview_slot >= 0) {
+        acc::SetPreviewSelection(preview_slot, 0, 0, 0, {});
+      }
+    }
+    acc::SetMatchSelection(int(team), 0, 0, 0, {});
+    acc::SetMatchSelection(int(2u + team), 0, 0, 0, {});
+  } else {
+    const int preview_slot = acc_sel::ResolvePreviewSlotFromTable(base + kPreviewSlotBase, panel);
+    if (preview_slot >= 0) {
+      acc::SetPreviewSelection(preview_slot, 0, 0, 0, {});
+    }
+    const int fighter_slot = acc_sel::ResolveMatchFighterSlot(panel, idx);
+    if (fighter_slot >= 0) {
+      acc::SetMatchSelection(fighter_slot, 0, 0, 0, {});
+    }
+  }
+}
+
+void PlaySelectSound(PPCContext& ctx, uint8_t* base, uint32_t id) {
+  const PPCContext saved = ctx;
+  const uint32_t gain_bits = SelectBe32(base, sel::kSoundGain);
+  float gain = 0.0f;
+  std::memcpy(&gain, &gain_bits, sizeof gain);
+  ctx.r3.u64 = id;
+  ctx.f1.f64 = double(gain);
+  sub_82543010(ctx, base);
+  ctx = saved;
+}
+
+void TriggerPreviewReload(PPCContext& ctx, uint8_t* base, uint32_t s, uint32_t pose_flag, bool force_reload) {
+  const PPCContext saved = ctx;
+  ScopedBoolFlag force_guard(tls_force_acc_preview_reload, force_reload);
+  ctx.r3.u64 = s;
+  ctx.r4.u64 = pose_flag;
+  sub_82526CF0(ctx, base);
+  ctx = saved;
+}
+
+int ReadPadRepeatDir(PPCContext& ctx, uint8_t* base, uint32_t s, bool horizontal) {
+  const PPCContext saved = ctx;
+  ctx.r3.u64 = SelectBe32(base, s + sel::kPadPointerOffset);
+  if (horizontal) {
+    sub_825372E0(ctx, base);
+  } else {
+    sub_82537270(ctx, base);
+  }
+  const int step = int(ctx.r3.s8);
+  ctx = saved;
+  return step;
+}
+
+bool IsLocalDoax2Suit(int character, int costume, const sel::Dims* dims) {
+  if (character < 0 || character >= int(doa4::costumes::kCharCount) || costume < 0) return false;
+  if (cf::LiveCatalog().OwnerOf(character, uint32_t(costume)) == cf::Category::kDoax2) return true;
+  return dims != nullptr && dims->mirror_variants;
+}
+
+bool ResolveBaseTprCat(uint8_t* base, int character, int costume, int variant, uint16_t* out_tpr,
+                       uint16_t* out_cat) {
+  const std::optional<int> model = sel::ModelForVariant(SelectGuest(base), character, costume, variant);
+  if (!model || *model < 0) return false;
+  const uint32_t records = SelectBe32(base, doa4::costumes::kModelTable + 8u * uint32_t(character) + 4u);
+  if (records == 0u) return false;
+  const uint32_t rec_ea = records + 8u * uint32_t(*model);
+  const uint16_t tpr = SelectBe16(base, rec_ea);
+  const uint16_t cat = SelectBe16(base, rec_ea + 2u);
+  if (tpr == 0u || cat == 0u) return false;
+  *out_tpr = tpr;
+  *out_cat = cat;
+  return true;
+}
+
+void ResetAllOnlineRoomAccessoryState() {
+  for (int p = 0; p < sel::kPlayers; ++p) {
+    g_pending_l3[size_t(p)] = {};
+  }
+  acc_sel::ClearAllPlayers(acc_sel::LivePlayers());
+  acc_ov::ClearAllPanels();
+  acc::ClearAllSelections();
+}
+
+bool TryEnterLevel3(PPCContext& ctx, uint8_t* base, uint32_t s, int player, uint32_t context_r3, int character,
+                    int costume, int variant, const sel::Dims* dims, bool from_color_list) {
+  if (player < 0 || player >= sel::kPlayers) return false;
+  const bool room_blocked = doa4_rpo_acc_blocked();
+  if (room_blocked) {
+    ResetAllOnlineRoomAccessoryState();
+  }
+  if (!acc_sel::ShouldOpenAccessories(IsLocalDoax2Suit(character, costume, dims), acc::RuntimeActive(),
+                                      room_blocked)) {
+    return false;
+  }
+  uint16_t base_tpr = 0;
+  uint16_t base_cat = 0;
+  if (!ResolveBaseTprCat(base, character, costume, variant, &base_tpr, &base_cat)) return false;
+
+  uint8_t view_panel = 0xFFu;
+  QuerySelectPanelAndIdx(ctx, base, s, &view_panel, nullptr);
+  const int preview_slot = acc_sel::ResolvePreviewSlotFromTable(base + kPreviewSlotBase, view_panel);
+  PendingLevel3& pending = g_pending_l3[size_t(player)];
+  pending = PendingLevel3{};
+  pending.active = true;
+  pending.from_color_list = from_color_list;
+  pending.context_r3 = context_r3;
+  pending.variant = variant;
+  pending.character = character;
+  pending.costume = costume;
+  pending.base_tpr = base_tpr;
+  pending.base_cat = base_cat;
+  pending.preview_slot = preview_slot;
+  pending.view_panel = view_panel;
+  pending.last_preview_sel = {};
+
+  if (preview_slot >= 0) {
+    acc::SetPreviewSelection(preview_slot, uint8_t(character), base_tpr, base_cat, {});
+  }
+  acc_sel::OpenLevel3(acc_sel::LivePlayers()[size_t(player)], from_color_list);
+  return true;
+}
+
+void ApplyPreviewSelection(PendingLevel3& pending, PPCContext& ctx, uint8_t* base, uint32_t s,
+                           const acc::AccessorySelection& next_sel) {
+  if (pending.preview_slot < 0 || next_sel == pending.last_preview_sel) return;
+  acc::SetPreviewSelection(pending.preview_slot, uint8_t(pending.character), pending.base_tpr, pending.base_cat,
+                           next_sel);
+  TriggerPreviewReload(ctx, base, s, 0u, /*force_reload=*/true);
+  pending.last_preview_sel = next_sel;
+}
+
+bool PendingPickTaken(PPCContext& ctx, uint8_t* base, uint32_t s, int player, const PendingLevel3& pending) {
+  const std::optional<sel::Dims> dims =
+      sel::DimsForPlayer(SelectGuest(base), player, pending.character, pending.costume);
+  if (sel::JudgedByColour(dims)) {
+    return sel::VariantColourTaken(dims, pending.variant,
+                                   doa4_taken_mirror_rows(base, s, pending.character, pending.costume, dims->underwear,
+                                                          dims->rows));
+  }
+  return doa4_costume_filter_costume_confirmed_by_opponent(ctx, base, s, player, pending.character,
+                                                          uint8_t(pending.costume));
+}
+
+void StepOpenLevel3(PPCContext& ctx, uint8_t* base, uint32_t s, int player) {
+  if (player < 0 || player >= sel::kPlayers) return;
+  if (!acc::RuntimeActive() || doa4_rpo_acc_blocked()) {
+    acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
+    acc_ov::ClearPanel(player);
+    g_pending_l3[size_t(player)] = {};
+    return;
+  }
+
+  const int vert = ReadPadRepeatDir(ctx, base, s, /*horizontal=*/false);
+  const int horiz = ReadPadRepeatDir(ctx, base, s, /*horizontal=*/true);
+  const uint32_t pad = base[SelectBe32(base, s + sel::kPadPointerOffset)];
+  uint32_t pressed = SelectBe32(base, sel::kPadRecords + sel::kPadStride * pad + sel::kPressedOffset);
+  const int64_t now_ms = NowSteadyMs();
+
+  acc_sel::AccPlayerState& acc_st = acc_sel::LivePlayers()[size_t(player)];
+  PendingLevel3& pending = g_pending_l3[size_t(player)];
+  // The opponent may have confirmed this suit or colour while the accessories were open: A then goes back like B.
+  if ((pressed & acc_sel::kPadA) != 0u && pending.active && PendingPickTaken(ctx, base, s, player, pending)) {
+    pressed = acc_sel::kPadBack;
+  }
+  const acc_sel::StepResult sr = acc_sel::StepLevel3(acc_st, vert, horiz, pressed, now_ms);
+
+  if (sr.play_move) PlaySelectSound(ctx, base, sel::kMoveSound);
+  if (sr.play_confirm) PlaySelectSound(ctx, base, sel::kConfirmSound);
+  if (sr.play_close) PlaySelectSound(ctx, base, sel::kCloseSound);
+
+  if (sr.action == acc_sel::Action::kBackToColor || sr.action == acc_sel::Action::kBackToCostume) {
+    acc_ov::ClearPanel(player);
+    ApplyPreviewSelection(pending, ctx, base, s, {});
+    pending = {};
+    return;
+  }
+
+  if (sr.action == acc_sel::Action::kConfirm) {
+    acc_ov::ClearPanel(player);
+    const uint32_t commit_ctx_r3 = pending.context_r3;
+    const int commit_variant = pending.variant;
+    const bool need_preview_reload = (sr.selection != pending.last_preview_sel);
+    if (pending.preview_slot >= 0) {
+      acc::SetPreviewSelection(pending.preview_slot, uint8_t(pending.character), pending.base_tpr, pending.base_cat,
+                               sr.selection);
+    }
+    const int fighter_slot = ResolveFighterSlot(ctx, base, s);
+    if (fighter_slot >= 0) {
+      acc::SetMatchSelection(fighter_slot, uint8_t(pending.character), pending.base_tpr, pending.base_cat,
+                             sr.selection);
+    }
+    pending = {};
+
+    const uint64_t saved_lr = ctx.lr;
+    ctx.r3.u64 = commit_ctx_r3;
+    ctx.r4.u64 = s;
+    ctx.r5.u64 = uint64_t(int64_t(commit_variant));
+    {
+      ScopedBoolFlag commit_guard(tls_committing_acc_confirm, true);
+      ScopedBoolFlag reload_guard(tls_force_acc_preview_reload, need_preview_reload);
+      sub_82525848(ctx, base);
+    }
+    ctx.lr = saved_lr;
+    return;
+  }
+
+  if (sr.trigger_preview_now) {
+    ApplyPreviewSelection(pending, ctx, base, s, sr.selection);
+    return;
+  }
+
+  acc::AccessorySelection debounced{};
+  if (acc_sel::PollPreviewDue(acc_st, now_ms, &debounced)) {
+    ApplyPreviewSelection(pending, ctx, base, s, debounced);
+  }
 }
 
 // The costume under select struct `s`'s cursor and its Dims (nullopt for a character outside 0..24: 254/255 = random).
@@ -385,6 +940,22 @@ Cursor CursorOf(uint8_t* base, uint32_t s, int player) {
 
 }  // namespace
 
+// sub_8252BC40(r3 = pose_flag, r4 = panel, r5 = character, r6 = model): preview loader skip guard.
+// Clears settled preview[5] == 2 when an accessory change requests a reload on the same (char, model).
+REX_HOOK_RAW(sub_8252BC40) {
+  if (tls_force_acc_preview_reload) {
+    const uint32_t panel = ctx.r4.u32;
+    if (panel < 4u) {
+      const uint32_t preview_ea = kPreviewSlotBase + panel * kPreviewSlotStride;
+      if (base[preview_ea + 6u] == 0u && base[preview_ea + 5u] == 2u) {
+        DOA4_RB_ANNOUNCE(base + preview_ea + 5u, 1);
+        base[preview_ea + 5u] = 0u;
+      }
+    }
+  }
+  __imp__sub_8252BC40(ctx, base);
+}
+
 // sub_82525200(r4 = context, r5 = select struct): the costume grid's input, state 2 of each of the four structs. While that
 // player's second list is open the generated body is not called (OnOpenList drives the list); a confirm on an outfit with
 // R > 1 (and no direction step in that frame, the original's order) opens the list, plays the confirm sound and redraws
@@ -393,14 +964,25 @@ REX_HOOK_RAW(sub_82525200) {
   const bool doa2u_active = sel::AnyOutfitsOrRemote();
   const bool filter_active = cf::AnyFilteredCharacters();
   const bool random_active = doa4_costume_filter_random_enabled();
-  if (!doa2u_active && !filter_active && !random_active) return __imp__sub_82525200(ctx, base);
+  const bool room_blocked = doa4_rpo_acc_blocked();
+  if (room_blocked) {
+    ResetAllOnlineRoomAccessoryState();
+  }
+  const bool acc_active = !room_blocked && acc::RuntimeActive();
+  if (!doa2u_active && !filter_active && !random_active && !acc_active) return __imp__sub_82525200(ctx, base);
   const uint32_t s = ctx.r5.u32;
   const int player = sel::PlayerIndex(s);
   const uint64_t r3 = ctx.r3.u64, r4 = ctx.r4.u64, r5 = ctx.r5.u64;
 
+  // Level 3 DOAX2 accessory picker owns all pad input for that player while open.
+  if (player >= 0 && acc_sel::LivePlayers()[size_t(player)].open) {
+    StepOpenLevel3(ctx, base, s, player);
+    return;
+  }
+
   // Costume Set Filter (Left/Right set switching + Up/Down filtered navigation) when the DOA2U 2nd list is closed.
   if (filter_active && player >= 0 && !sel::LivePlayers()[size_t(player)].open &&
-      doa4_costume_filter_slot_allowed(base, player)) {
+      !acc_sel::LivePlayers()[size_t(player)].open && doa4_costume_filter_slot_allowed(base, player)) {
     const uint32_t character = base[s + sel::kCharacterOffset];
     if (character < doa4::costumes::kCharCount) {
       cf::SyncCharacter(cf::LivePlayers(), player, int(character));
@@ -577,15 +1159,21 @@ REX_HOOK_RAW(sub_82525200) {
   if (!doa2u_active) return __imp__sub_82525200(ctx, base);
   sel::SelectFrame frame;
   frame.player = player;
+  int cursor_character = -1;
   std::optional<sel::Dims> cursor_dims;
   if (frame.player >= 0 && !sel::LivePlayers()[size_t(frame.player)].open) {
     const Cursor cursor = CursorOf(base, s, frame.player);
+    cursor_character = cursor.character;
     frame.costume = cursor.costume;
     cursor_dims = cursor.dims;
     frame.dims = cursor_dims ? &*cursor_dims : nullptr;
     if (frame.dims != nullptr && frame.dims->rows > 1) {
       const uint32_t pad = base[SelectBe32(base, s + sel::kPadPointerOffset)];
       frame.pressed = SelectBe32(base, sel::kPadRecords + sel::kPadStride * pad + sel::kPressedOffset);
+      if (frame.dims->mirror_variants) {
+        frame.taken_rows = doa4_taken_mirror_rows(base, s, cursor.character, frame.costume, frame.dims->underwear,
+                                                  frame.dims->rows);
+      }
     }
   }
   const sel::SelectStep result = sel::OnSelect(
@@ -615,6 +1203,15 @@ REX_HOOK_RAW(sub_82525200) {
         sub_82526CF0(ctx, base);
         ctx.lr = saved_lr;
       });
+  if (result == sel::SelectStep::kOpened && frame.player >= 0 && frame.player < sel::kPlayers) {
+    if (IsLocalDoax2Suit(cursor_character, frame.costume, frame.dims)) {
+      uint8_t view_panel = 0xFFu;
+      QuerySelectPanelAndIdx(ctx, base, s, &view_panel, nullptr);
+      g_l2_suit_view_panel[size_t(frame.player)] = view_panel;
+    } else {
+      g_l2_suit_view_panel[size_t(frame.player)] = 0xFFu;
+    }
+  }
   if (result != sel::SelectStep::kConsumed) return;
   // The open list's frame (Task 8, OnOpenList): the pressed word, the Dims of the costume the list was opened on
   // (Player.costume, the field the drawer and the preview also read, so one field decides R in all three) and the
@@ -625,6 +1222,12 @@ REX_HOOK_RAW(sub_82525200) {
       character < doa4::costumes::kCharCount
           ? sel::DimsForPlayer(SelectGuest(base), frame.player, int(character), opened_costume)
           : std::nullopt;
+  if (g_l2_suit_view_panel[size_t(frame.player)] == 0xFFu && character < doa4::costumes::kCharCount &&
+      IsLocalDoax2Suit(int(character), opened_costume, opened_dims ? &*opened_dims : nullptr)) {
+    uint8_t view_panel = 0xFFu;
+    QuerySelectPanelAndIdx(ctx, base, s, &view_panel, nullptr);
+    g_l2_suit_view_panel[size_t(frame.player)] = view_panel;
+  }
   const uint32_t pad = base[SelectBe32(base, s + sel::kPadPointerOffset)];
   const uint32_t pressed = SelectBe32(base, sel::kPadRecords + sel::kPadStride * pad + sel::kPressedOffset);
   const uint64_t saved_lr = ctx.lr;
@@ -635,6 +1238,10 @@ REX_HOOK_RAW(sub_82525200) {
   ctx.r4.u64 = r4;
   ctx.r5.u64 = r5;
   ctx.lr = saved_lr;
+  const uint32_t opened_taken =
+      (opened_dims && opened_dims->mirror_variants && opened_dims->rows > 1 && character < doa4::costumes::kCharCount)
+          ? doa4_taken_mirror_rows(base, s, int(character), opened_costume, opened_dims->underwear, opened_dims->rows)
+          : 0u;
   if (step == 0 && sel::ConfirmButton(pressed).has_value() && character < doa4::costumes::kCharCount &&
       doa4_costume_filter_costume_confirmed_by_opponent(ctx, base, s, frame.player, int(character),
                                                        uint8_t(opened_costume))) {
@@ -668,24 +1275,49 @@ REX_HOOK_RAW(sub_82525200) {
         ctx.lr = saved_lr;
       },
       [&](int variant) {  // sub_82525848(context at entry, struct, variant); lr left as the hook's entry lr (no site)
+        if (!doa4_rpo_acc_blocked() && character < doa4::costumes::kCharCount &&
+            doa4_costume_filter_slot_allowed(base, frame.player) &&
+            TryEnterLevel3(ctx, base, s, frame.player, uint32_t(r4), int(character), opened_costume, variant,
+                           opened_dims ? &*opened_dims : nullptr, /*from_color_list=*/true)) {
+          return;
+        }
         ctx.r3.u64 = r4;
         ctx.r4.u64 = s;
         ctx.r5.u64 = uint64_t(int64_t(variant));
         sub_82525848(ctx, base);
         ctx.lr = saved_lr;
-      });
+      },
+      opened_taken);
+  if (!sel::LivePlayers()[size_t(frame.player)].open) {
+    g_l2_suit_view_panel[size_t(frame.player)] = 0xFFu;
+  }
 }
 
 // sub_825249A0(r4 = select struct): the select screen's start (Task 8, ruling Q8.3): that player's list state is reset.
 // A second, partial reset only: sub_82521478 skips this loop on offline re-entries of other kinds (r15 = 0,
 // .19:~27040-27060). The guarantee is sub_82524D78's reset below (state 1 is the only way into state 2).
 REX_HOOK_RAW(sub_825249A0) {
-  if (!sel::AnyOutfitsOrRemote() && !cf::AnyFilteredCharacters()) return __imp__sub_825249A0(ctx, base);
-  const int player = sel::PlayerIndex(ctx.r4.u32);
+  const bool room_blocked = doa4_rpo_acc_blocked();
+  if (room_blocked) {
+    ResetAllOnlineRoomAccessoryState();
+  }
+  const bool acc_active = !room_blocked && acc::RuntimeActive();
+  if (!sel::AnyOutfitsOrRemote() && !cf::AnyFilteredCharacters() && !acc_active) return __imp__sub_825249A0(ctx, base);
+  const uint32_t s = ctx.r4.u32;
+  const int player = sel::PlayerIndex(s);
   sel::ResetPlayer(sel::LivePlayers(), player);
   cf::ResetPlayer(cf::LivePlayers(), player);
   cf::HideOverlayBadge(player);
+  acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
+  acc_ov::ClearPanel(player);
+  if (player >= 0 && player < sel::kPlayers) {
+    g_pending_l3[size_t(player)] = {};
+    g_l2_suit_view_panel[size_t(player)] = 0xFFu;
+  }
   __imp__sub_825249A0(ctx, base);
+  if (acc_active && player >= 0) {
+    ClearPlayerSlotsOnReset(ctx, base, s, /*all_team_fighters=*/true);
+  }
 }
 
 // sub_82524D78(r4 = context, r5 = select struct): state 1, character select (Task 8, ruling Q8.3): B, un-ready and the
@@ -693,11 +1325,26 @@ REX_HOOK_RAW(sub_825249A0) {
 // Keep cf::LivePlayers() across state 1 so pressing B -> A on the same character restores the last costume set & cursor;
 // sub_825249A0 resets on fresh select screen entry and SyncCharacter resets when picking a different character.
 REX_HOOK_RAW(sub_82524D78) {
-  if (!sel::AnyOutfitsOrRemote() && !cf::AnyFilteredCharacters()) return __imp__sub_82524D78(ctx, base);
-  const int player = sel::PlayerIndex(ctx.r5.u32);
+  const bool room_blocked = doa4_rpo_acc_blocked();
+  if (room_blocked) {
+    ResetAllOnlineRoomAccessoryState();
+  }
+  const bool acc_active = !room_blocked && acc::RuntimeActive();
+  if (!sel::AnyOutfitsOrRemote() && !cf::AnyFilteredCharacters() && !acc_active) return __imp__sub_82524D78(ctx, base);
+  const uint32_t s = ctx.r5.u32;
+  const int player = sel::PlayerIndex(s);
   sel::ResetPlayer(sel::LivePlayers(), player);
   cf::HideOverlayBadge(player);
+  acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
+  acc_ov::ClearPanel(player);
+  if (player >= 0 && player < sel::kPlayers) {
+    g_pending_l3[size_t(player)] = {};
+    g_l2_suit_view_panel[size_t(player)] = 0xFFu;
+  }
   __imp__sub_82524D78(ctx, base);
+  if (acc_active && player >= 0) {
+    ClearPlayerSlotsOnReset(ctx, base, s, /*all_team_fighters=*/false);
+  }
 }
 
 // sub_82525848(r3 = context, r4 = select struct, r5 = variant): the commit. Clears that player's open list on every
@@ -710,8 +1357,44 @@ REX_HOOK_RAW(sub_82525848) {
   const int player = sel::PlayerIndex(s);
   const uint32_t lr = uint32_t(ctx.lr);
   const int orig_r5 = int(ctx.r5.s32);
+  const uint32_t context_r3 = ctx.r3.u32;
+  const bool room_blocked = doa4_rpo_acc_blocked();
+  if (room_blocked) {
+    ResetAllOnlineRoomAccessoryState();
+  }
+  const bool acc_active = !room_blocked && acc::RuntimeActive();
+  if (!tls_committing_acc_confirm && acc_active && player >= 0 && sel::IsConfirmSite(lr) &&
+      !sel::LivePlayers()[size_t(player)].open && !acc_sel::LivePlayers()[size_t(player)].open &&
+      doa4_costume_filter_slot_allowed(base, player)) {
+    const uint32_t c = base[s + sel::kCharacterOffset];
+    if (c < doa4::costumes::kCharCount) {
+      const int costume = base[s + sel::kCursorCostumeOffset + c];
+      if (!doa4_random_costume_is_cursor(base, s, int(c), costume)) {
+        const std::optional<sel::Dims> dims = sel::DimsForPlayer(SelectGuest(base), player, int(c), costume);
+        const int effective_variant = sel::ConfirmVariant(lr, orig_r5, dims ? &*dims : nullptr).value_or(orig_r5);
+        if (TryEnterLevel3(ctx, base, s, player, context_r3, int(c), costume, effective_variant,
+                           dims ? &*dims : nullptr, /*from_color_list=*/false)) {
+          return;
+        }
+      }
+    }
+  }
+  bool force_clear_preview = false;
+  if (!tls_committing_acc_confirm && player >= 0 && player < sel::kPlayers) {
+    const PendingLevel3& pending = g_pending_l3[size_t(player)];
+    force_clear_preview = acc_active && pending.active && pending.last_preview_sel != acc::AccessorySelection{};
+    acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
+    g_pending_l3[size_t(player)] = {};
+    if (acc_active) {
+      ClearPlayerSlotsOnReset(ctx, base, s, /*all_team_fighters=*/false);
+    }
+  }
   doa4_rpo_commit_line(base, player);
-  if (player >= 0) cf::HideOverlayBadge(player);
+  if (player >= 0) {
+    cf::HideOverlayBadge(player);
+    acc_ov::ClearPanel(player);
+    if (player < sel::kPlayers) g_l2_suit_view_panel[size_t(player)] = 0xFFu;
+  }
   int character = -1, costume = -1;
   if (player >= 0) {
     if (sel::AnyOutfitsOrRemote()) {
@@ -730,6 +1413,8 @@ REX_HOOK_RAW(sub_82525848) {
       }
     }
   }
+  ScopedBoolFlag clear_reload_guard(tls_force_acc_preview_reload,
+                                    tls_force_acc_preview_reload || force_clear_preview);
   uint8_t rand_team = 0xFF, rand_idx = 0xFF, rand_button = 0, rand_list_count = 0;
   bool rand_mode3 = false;
   if (player >= 0 && doa4_random_costume_prepare_commit(ctx, base, s, player, character, costume, lr, orig_r5,
@@ -760,21 +1445,58 @@ REX_HOOK_RAW(sub_82525848) {
 extern "C" void doa4_doa2u_preview_lookup_args(PPCContext& ctx, uint8_t* base) {
   if (!sel::AnyOutfitsOrRemote()) return;
   const uint32_t lr = uint32_t(ctx.lr);
-  uint32_t select_struct = 0;
+  uint32_t s = 0;
   if (lr == sel::kPreviewLookup || lr == sel::kPreviewCancelLookup) {
-    select_struct = ctx.r30.u32;
+    s = ctx.r30.u32;
   } else if (lr == sel::kPreviewTeamLookup) {
-    select_struct = ctx.r31.u32;
+    s = ctx.r31.u32;
   } else if (lr == sel::kPreviewInitLookup) {
-    select_struct = ctx.r29.u32;
+    s = ctx.r29.u32;
   } else {
     return;
   }
-  const int player = sel::PlayerIndex(select_struct);
+  const int player = sel::PlayerIndex(s);
   if (player < 0) return;
   const int character = int(ctx.r3.u32 & 0xFF), costume = int(ctx.r4.u32 & 0xFF);
   const std::optional<sel::Dims> dims = sel::DimsForPlayer(SelectGuest(base), player, character, costume);
+  const uint32_t taken =
+      (dims && dims->mirror_variants && dims->rows > 1)
+          ? doa4_taken_mirror_rows(base, s, character, costume, dims->underwear, dims->rows)
+          : 0u;
   const std::optional<int> variant = sel::PreviewSubstitute(lr, &sel::LivePlayers()[size_t(player)],
-                                                            character, costume, dims ? &*dims : nullptr);
-  if (variant) ctx.r5.u64 = uint64_t(*variant);
+                                                            character, costume, dims ? &*dims : nullptr, taken);
+  if (variant) {
+    ctx.r5.u64 = uint64_t(*variant);
+  } else if (player >= 0 && player < sel::kPlayers) {
+    const PendingLevel3& pending = g_pending_l3[size_t(player)];
+    if (const std::optional<int> l3_var = acc_sel::PendingLevel3PreviewVariant(
+            doa4_rpo_acc_blocked(), pending.active, pending.from_color_list, pending.character, pending.costume,
+            pending.variant, character, costume)) {
+      ctx.r5.u64 = uint64_t(*l3_var);
+    }
+  }
 }
+
+namespace doa4::acc_camera {
+
+void LoopEndRestore(PPCContext& ctx, uint8_t* base) {
+  if (uint32_t(ctx.lr) != doa4::kPortraitLoopEndReturn) return;
+  AccCamState& state = tls_acc_cam_state;
+  if (!state.count) return;
+  try {
+    AccCamPutBack(base, state);
+    const PPCContext saved = ctx;
+    const uint32_t saved_csr = ctx.fpscr.GetCSR();
+    ctx.r3.u64 = state.last_c;
+    ctx.lr = 0x8252B100u;
+    sub_8231D750(ctx, base);
+    ctx.lr = 0x8252B108u;
+    sub_8231DCD8(ctx, base);
+    ctx = saved;
+    ctx.fpscr.SetCSR(saved_csr);
+  } catch (...) {
+    state.count = 0;
+  }
+}
+
+}  // namespace doa4::acc_camera

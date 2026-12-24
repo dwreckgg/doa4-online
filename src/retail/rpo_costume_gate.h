@@ -73,6 +73,9 @@ const RetailMax* CapturedRetailMax();
 
 void OnRoomEntered();
 void OnRoomLeft();
+// Optional callback invoked when a DOA ONLINE room is entered (used by accessory state clearing without
+// coupling rpo_costume_gate to accessory modules in host test links).
+void SetRoomEnterCallback(void (*callback)());
 // True while the game is inside a DOA ONLINE room (from FinishCreate/FinishJoin until leave/delete/UndeliveredCreate).
 bool InRoom();
 // Legacy alias for InRoom() kept for existing callers/tests.

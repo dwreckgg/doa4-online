@@ -2,9 +2,11 @@
 
 #include "doa4_costumes.h"
 
+#include <algorithm>
 #include <cstdio>
 
 #include "doa4_file_rows.h"
+#include "doa4_suits_picks.h"
 
 namespace doa4::costumes {
 
@@ -101,7 +103,7 @@ bool CharacterFile(const GuestBytes& g, uint32_t file) {
 }
 }  // namespace
 
-std::string CheckSuit(const GuestBytes& g, const suits::Suit& s) {
+std::string CheckSuit(const GuestBytes& g, const suits::Suit& s, bool suit_split_override) {
   const uint32_t c = s.character;
   if (c >= kCharCount) return "no such character";
   if (!IsCostumeTable(g.ReadBe32(kListTable + 4 * c)) || !IsCostumeTable(g.ReadBe32(kVarTable + 4 * c))) {
@@ -120,8 +122,11 @@ std::string CheckSuit(const GuestBytes& g, const suits::Suit& s) {
   const bool has_part = s.part_tpr != suits::kNoPart;
   if (whole && has_part) return "she has no head part, but the suit names one";
   if (!whole && !has_part) return "a head part is needed (her budget is split with one)";
-  const uint64_t max_tpr = whole ? kWholeTpr : split_tpr;
-  const uint64_t max_cat = whole ? kWholeCat : split_cat;
+  const Split* ov = suit_split_override ? SuitSplitOverrideFor(c) : nullptr;
+  const uint64_t max_tpr =
+      whole ? kWholeTpr : (ov ? std::max<uint64_t>(split_tpr, ov->tpr) : uint64_t(split_tpr));
+  const uint64_t max_cat =
+      whole ? kWholeCat : (ov ? std::max<uint64_t>(split_cat, ov->cat) : uint64_t(split_cat));
   if (s.tpr.size > max_tpr) {
     return "the model file is " + Hex(s.tpr.size) + " bytes, over her budget of " + Hex(max_tpr);
   }
@@ -442,6 +447,50 @@ std::string KeyOf(const Extra& e) { return e.key.empty() ? e.label : e.key; }
 
 uint32_t VariantsOf(const Extra& e) { return e.records.empty() ? 1u : uint32_t(e.records.size()); }
 
+std::vector<Extra> GroupSuitsAsExtras(const std::vector<suits::Suit>& suits) {
+  struct Group {
+    uint8_t character = 0;
+    std::string design;
+    std::vector<const suits::Suit*> members;
+  };
+  std::vector<Group> groups;
+  std::map<std::pair<uint8_t, std::string>, size_t> group_index;
+  for (const suits::Suit& s : suits) {
+    if (suits::picks::IsRetired(s.character, s.design, s.colour)) continue;
+    const auto gk = std::make_pair(s.character, s.design);
+    auto it = group_index.find(gk);
+    if (it == group_index.end()) {
+      it = group_index.emplace(gk, groups.size()).first;
+      groups.push_back(Group{s.character, s.design, {}});
+    }
+    groups[it->second].members.push_back(&s);
+  }
+  std::stable_sort(groups.begin(), groups.end(), [](const Group& a, const Group& b) {
+    return suits::picks::ListClassOf(a.design) < suits::picks::ListClassOf(b.design);
+  });
+  std::vector<Extra> out;
+  out.reserve(groups.size());
+  for (Group& g : groups) {
+    std::stable_sort(g.members.begin(), g.members.end(),
+                     [](const suits::Suit* a, const suits::Suit* b) { return a->colour < b->colour; });
+    Extra e;
+    e.character = g.character;
+    e.replaces = -1;
+    e.label = g.design;
+    e.key = "doax2_suits/c" + std::to_string(g.character) + "/" + g.design;
+    e.records.reserve(g.members.size());
+    for (const suits::Suit* s : g.members) {
+      e.records.push_back(ExtraRecord{s->body_tpr, s->body_cat, s->part_tpr, s->part_cat});
+    }
+    e.body_tpr = e.records[0].body_tpr;
+    e.body_cat = e.records[0].body_cat;
+    e.part_tpr = e.records[0].part_tpr;
+    e.part_cat = e.records[0].part_cat;
+    out.push_back(std::move(e));
+  }
+  return out;
+}
+
 const std::string* RefusedLabel(const ApplyResult& r, const std::vector<Extra>& rows, const std::string& label) {
   for (const Extra& e : rows) {
     if (e.label != label) continue;
@@ -586,6 +635,18 @@ std::map<std::string, std::string> CheckSplits(const Splits& splits, const std::
     if (!why.empty()) refused.emplace(r.key, std::move(why));
   }
   return refused;
+}
+
+void WriteSuitSplits(const GuestBytes& g) {
+  for (const SuitSplitEntry& e : kSuitSplitOverrides) {
+    PutBe32(g, kSplitTable + 8 * e.character, e.split.tpr);
+    PutBe32(g, kSplitTable + 8 * e.character + 4, e.split.cat);
+  }
+}
+
+void WriteKasumiSplit(const GuestBytes& g) {
+  PutBe32(g, kSplitTable + 8 * kKasumiCharacter, kKasumiSplit.tpr);
+  PutBe32(g, kSplitTable + 8 * kKasumiCharacter + 4, kKasumiSplit.cat);
 }
 
 std::map<std::string, std::string> WriteSplitsAndCheck(const GuestBytes& g, const std::vector<SplitRecord>& records) {

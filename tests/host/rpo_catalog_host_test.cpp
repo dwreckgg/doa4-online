@@ -847,6 +847,100 @@ void test_default_row_v2_packing_and_validation() {
   }
 }
 
+// ---- 10. 113 design-grouped DOAX2 swimsuits (367 colours across 9 girls) ----
+void TestRpoCatalog113GroupedSwimsuits() {
+  struct GirlDist {
+    uint8_t character;
+    std::vector<uint8_t> rows_per_design;
+  };
+  // Exact 9-girl, 113-design, 367-colour distribution (1..8 colours per design), counted from doa4_suits_picks.h:
+  // Tina(1):13/41, Kasumi(5):12/41, Helena(7):12/39, Kokoro(10):13/51,
+  // Lei Fang(12):12/35, Ayane(13):12/48, Lisa(15):13/34, Christie(20):13/37, Hitomi(21):13/41.
+  const std::vector<GirlDist> dist = {
+      {1, {5, 5, 4, 3, 3, 3, 3, 3, 3, 3, 3, 2, 1}},
+      {5, {5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 2, 1}},
+      {7, {6, 5, 4, 3, 3, 3, 3, 3, 3, 3, 2, 1}},
+      {10, {8, 6, 5, 5, 5, 4, 4, 3, 3, 3, 2, 2, 1}},
+      {12, {5, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 1}},
+      {13, {7, 6, 5, 5, 5, 5, 3, 3, 3, 3, 2, 1}},
+      {15, {5, 3, 3, 3, 3, 3, 3, 3, 3, 2, 1, 1, 1}},
+      {20, {5, 4, 3, 3, 3, 3, 3, 3, 3, 3, 2, 1, 1}},
+      {21, {5, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 2, 1}},
+  };
+
+  cat::Catalog local_cat;
+  cat::Catalog peer_cat;
+  size_t total_designs = 0;
+  size_t total_colours = 0;
+  uint16_t id_counter = 1;
+  for (const GirlDist& g : dist) {
+    uint8_t local_cos = 8;
+    uint8_t local_model = 20;
+    uint8_t peer_cos = 12;
+    uint8_t peer_model = 30;
+    for (uint8_t r : g.rows_per_design) {
+      CHECK(r >= 1 && r <= 8);
+      std::array<uint8_t, 20> id{};
+      for (size_t b = 0; b < id.size(); ++b) {
+        id[b] = uint8_t((uint32_t(id_counter) * 37u + uint32_t(b) * 19u + uint32_t(g.character) * 7u) & 0xFFu);
+      }
+      ++id_counter;
+
+      cat::CatalogEntry le;
+      le.character = g.character;
+      le.kind = cat::EntryKind::kCustomAppended;
+      le.costume_index = local_cos++;
+      le.first_model = local_model;
+      le.underwear = 1;
+      le.rows = r;
+      le.default_row = 0;
+      le.identity = id;
+      local_model = uint8_t(local_model + r);
+      local_cat.entries.push_back(le);
+
+      cat::CatalogEntry pe = le;
+      pe.costume_index = peer_cos++;
+      pe.first_model = peer_model;
+      peer_model = uint8_t(peer_model + r);
+      peer_cat.entries.push_back(pe);
+
+      ++total_designs;
+      total_colours += r;
+    }
+  }
+
+  CHECK(total_designs == 113);
+  CHECK(total_colours == 367);
+  CHECK(local_cat.entries.size() == 113);
+
+  const std::vector<uint8_t> encoded = cat::Encode(local_cat);
+  CHECK(!encoded.empty());
+  CHECK(encoded.size() == 2845);  // 20 + 25 per costume
+  CHECK(encoded.size() <= 3000);
+  CHECK(encoded.size() < cat::kMaxCatalogBytes);
+
+  const std::optional<cat::Catalog> decoded = cat::Decode(encoded);
+  CHECK(decoded.has_value() && *decoded == local_cat);
+
+  cat::LocalStartupFacts facts = DefaultFacts();
+  for (uint8_t c = 0; c < 25; ++c) facts.retail_max[c] = 8;
+  const cat::LocalIndex local = cat::BuildLocalIndex(*decoded, facts);
+
+  size_t resolved_variants = 0;
+  for (size_t i = 0; i < local_cat.entries.size(); ++i) {
+    const cat::CatalogEntry& le = local_cat.entries[i];
+    const cat::CatalogEntry& pe = peer_cat.entries[i];
+    for (uint8_t r = 0; r < le.rows; ++r) {
+      const auto by_cos = cat::ResolveRemoteCostume(local, &peer_cat, pe.character, pe.costume_index, r);
+      CHECK(by_cos.has_value() && *by_cos == (cat::ResolvedPick{uint8_t(le.first_model + r), true, false}));
+      const auto by_mod = cat::ResolveRemoteModel(local, &peer_cat, pe.character, uint8_t(pe.first_model + r));
+      CHECK(by_mod == (cat::ResolvedPick{uint8_t(le.first_model + r), true, false}));
+      ++resolved_variants;
+    }
+  }
+  CHECK(resolved_variants == 367);
+}
+
 }  // namespace
 
 int main() {
@@ -859,6 +953,7 @@ int main() {
   test_resolve_remote_costume_retail_passthrough_vs_custom();
   test_resolve_remote_costume_viewer_has_replaced_slot();
   test_default_row_v2_packing_and_validation();
+  TestRpoCatalog113GroupedSwimsuits();
   std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
   return g_failures ? 1 : 0;
 }

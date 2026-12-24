@@ -22,6 +22,7 @@ LoadFacts g_facts_storage;
 std::atomic<const LoadFacts*> g_facts{nullptr};
 
 std::atomic<bool> g_in_room{false};          // R257: written by OnRoomEntered / OnRoomLeft, read by hooks on any thread
+std::atomic<void (*)()> g_room_enter_cb{nullptr};
 std::atomic<bool> g_match_custom_sync{false};  // Task 5: true while active match uses any non-retail costume
 
 // B2: the host generator (HostDraw31). Both fields only under g_host_mutex; ResetForTest never touches them.
@@ -80,7 +81,14 @@ bool RetailMaxCaptured() { return g_max.load(std::memory_order_acquire) != nullp
 
 const RetailMax* CapturedRetailMax() { return g_max.load(std::memory_order_acquire); }
 
-void OnRoomEntered() { g_in_room.store(true, std::memory_order_release); }
+void OnRoomEntered() {
+  g_in_room.store(true, std::memory_order_release);
+  if (void (*cb)() = g_room_enter_cb.load(std::memory_order_acquire)) cb();
+}
+
+void SetRoomEnterCallback(void (*callback)()) {
+  g_room_enter_cb.store(callback, std::memory_order_release);
+}
 
 void OnRoomLeft() {
   g_in_room.store(false, std::memory_order_release);
@@ -576,6 +584,7 @@ void CloseTagWindow(std::span<uint8_t> allowed17, uint32_t opened) {
 }
 
 void ResetForTest() {
+  g_room_enter_cb.store(nullptr, std::memory_order_release);
   g_max.store(nullptr, std::memory_order_release);
   g_max_storage = RetailMax{};
   g_select.store(nullptr, std::memory_order_release);

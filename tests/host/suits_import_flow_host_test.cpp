@@ -810,11 +810,22 @@ static void TestFinalSnapshotDecidesCount() {
 }
 
 static void TestReimportNote() {
-  // proto-2c (Kokoro vco_cs_i ear head_fit fix) is current; proto-2b and older imports are told to re-import.
+  // proto-4e (all 367 suits at Level::kX046, plus the 0.4.46 line's ear fit on Kokoro's vco_cs_i) is current; proto-4d and
+  // older imports, proto-2c of the released 58-suit builds among them, are told to re-import.
   CHECK(!ReimportNote("proto-1e").empty());
   CHECK(ReimportNote("proto-2a") == std::string(kReimportLine));
   CHECK(ReimportNote("proto-2b") == std::string(kReimportLine));
-  CHECK(ReimportNote("proto-2c").empty());
+  CHECK(ReimportNote("proto-2c") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-3a") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-3b") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-3c") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-4w1") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-4w2") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-4a") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-4b") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-4c") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-4d") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-4e").empty());
   CHECK(ReimportNote(sc::kConverterWord).empty());
   // Task 6c: imports made before the Helena map fix carry proto-1d and are told to re-import.
   CHECK(ReimportNote("proto-1d") == std::string(kReimportLine));
@@ -935,6 +946,126 @@ int main() {
   TestDecideStartup();
   TestLogLines();
   TestConstantsAndNames();
+  {
+    namespace sc = doa4::suitconv;
+    namespace acc = doa4::acc;
+    namespace simp = doa4::suits_import;
+    const auto check = [&](bool cond, const char* msg) {
+      ++g_checks;
+      if (!cond) {
+        ++g_failures;
+        std::printf("FAIL acc_flow: %s\n", msg);
+      }
+    };
+
+    // PhaseText for accessories-only fast path and end-of-suit accessory tail.
+    {
+      sc::Progress p;
+      p.phase = sc::Phase::kConverting;
+      p.accessories_only = true;
+      p.acc_done = 4;
+      p.acc_total = 134;
+      check(simp::PhaseText(p) == "Building accessory 5 of 134", "PhaseText acc converting");
+      p.phase = sc::Phase::kWriting;
+      check(simp::PhaseText(p) == "Writing the accessories", "PhaseText acc writing");
+      p.phase = sc::Phase::kSwapping;
+      check(simp::PhaseText(p) == "Putting the accessories in place", "PhaseText acc swapping");
+
+      sc::Progress tail;
+      tail.phase = sc::Phase::kConverting;
+      tail.accessories_only = false;
+      tail.suits_done = 367;
+      tail.suits_total = 367;
+      tail.acc_done = 134;
+      tail.acc_total = 134;
+      check(simp::PhaseText(tail) == "Building accessory 134 of 134", "PhaseText clamped tail");
+    }
+
+    const auto run_with_result = [&](sc::ImportResult r) {
+      struct StubRunner final : simp::Runner {
+        explicit StubRunner(sc::ImportResult res) : r_(std::move(res)) {}
+        sc::Progress progress() const override {
+          sc::Progress p;
+          p.phase = sc::Phase::kDone;
+          p.suits_done = 367;
+          p.suits_total = 367;
+          return p;
+        }
+        bool done() const override { return true; }
+        void Cancel() override {}
+        sc::ImportResult result() const override { return r_; }
+        sc::ImportResult r_;
+      };
+      simp::Effects fx;
+      fx.start = [r = std::move(r)](sc::ImportRequest) mutable -> std::unique_ptr<simp::Runner> {
+        return std::make_unique<StubRunner>(r);
+      };
+      fx.pick_folder = [](const fs::path&) -> std::optional<fs::path> { return TempRoot() / "disc"; };
+      fx.run_async = [](std::function<void()> work) { work(); };
+      fx.post = [](std::function<void()> fn) { fn(); };
+      fx.save_pending = [](bool) { return std::string(); };
+      auto flow = std::make_unique<simp::Flow>(simp::Mode::kFirstRun, std::move(fx));
+      flow->ChooseFolder();
+      const bool started = flow->Start(TempRoot() / "game", TempRoot() / "ud", 2);
+      check(started, "flow Start");
+      return flow;
+    };
+
+    // Fast path ok: reports accessories imported with existing swimsuits kept and enables auto_start.
+    {
+      sc::ImportResult r;
+      r.outcome = sc::Outcome::kImported;
+      r.suits_reconverted = false;
+      r.accessories = acc::AccJobResult{acc::AccJobStatus::kOk, 134, {}, {}};
+      const auto flow = run_with_result(r);
+      const auto lines = flow->ResultLines();
+      check(lines.size() == 1 && lines[0] == "134 accessories imported (existing swimsuits kept).",
+            "ResultLines fast path ok");
+      check(flow->auto_start(), "auto_start fast path ok");
+    }
+
+    // Normal suit import with missing itm.afs: notes skipped accessories and still enables auto_start.
+    {
+      sc::ImportResult r;
+      r.outcome = sc::Outcome::kImported;
+      r.suits_reconverted = true;
+      r.accessories = acc::AccJobResult{acc::AccJobStatus::kSkippedNoItm, 0, "itm.afs not present", {}};
+      const auto flow = run_with_result(r);
+      const auto lines = flow->ResultLines();
+      check(lines.size() == 2 && lines[0] == "367 swimsuits imported." &&
+                lines[1] == "Accessories skipped (itm.afs not found on the DOAX2 source).",
+            "ResultLines skipped itm");
+      check(flow->auto_start(), "auto_start skipped itm");
+    }
+
+    // Accessory failure attaches failure line and suppresses auto_start even when kImported.
+    {
+      sc::ImportResult r;
+      r.outcome = sc::Outcome::kImported;
+      r.suits_reconverted = true;
+      r.accessories = acc::AccJobResult{acc::AccJobStatus::kFailed, 10, "read error", {}};
+      const auto flow = run_with_result(r);
+      const auto lines = flow->ResultLines();
+      check(lines.size() == 2 && lines[0] == "367 swimsuits imported." &&
+                lines[1] == "Accessories could not be imported (read error).",
+            "ResultLines acc failed");
+      check(!flow->auto_start(), "auto_start suppressed when acc failed");
+    }
+
+    // Fast-path failure with !suits_reconverted also appends accessory failure note and suppresses auto_start.
+    {
+      sc::ImportResult r;
+      r.outcome = sc::Outcome::kImported;
+      r.suits_reconverted = false;
+      r.accessories = acc::AccJobResult{acc::AccJobStatus::kFailed, 0, "boom", {}};
+      const auto flow = run_with_result(r);
+      const auto lines = flow->ResultLines();
+      check(lines.size() == 2 && lines[0] == "Existing swimsuits kept." &&
+                lines[1] == "Accessories could not be imported (boom).",
+            "ResultLines fast path failed");
+      check(!flow->auto_start(), "auto_start suppressed when fast path acc failed");
+    }
+  }
   std::error_code ec;
   fs::remove_all(TempRoot(), ec);
   if (g_failures) {

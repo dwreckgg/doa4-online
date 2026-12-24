@@ -43,7 +43,7 @@ Spec Prep(std::string_view design, const core::Model& suit, std::vector<std::opt
 // DONOR_FILE), bend is DOA4 chrthree 91 (DONOR_BEND). Ends with walk(chunk, 0).
 std::vector<uint8_t> Build(const Spec& spec, const std::vector<tpr::ObjGeo>& geos,
                            const core::PyDict<int64_t, core::Vec3>& bind4, std::span<const uint8_t> donor,
-                           std::span<const uint8_t> bend);
+                           std::span<const uint8_t> bend, bool soft_hem = false);
 
 // The numeric sites of cloth_gen.py, each as the census chose it (see the .cpp), exposed so the test can pin them against the
 // recipe's interpreter: float(v @ w / (np.linalg.norm(v) * np.linalg.norm(w) + 1e-12)) at lines 87 and 106; float(np.linalg.norm(a

@@ -177,4 +177,22 @@ std::vector<double> NpArange(double start, double stop, double step);  // np.ara
 size_t NpArgmax(std::span<const double> v);           // np.argmax of a 1-D array (X040 Task 8: ported, no longer a stub)
 double NpRoundDecimals(double x, int decimals);       // np.round(x, decimals) (NpRound3 = decimals 3)
 
+// X041 Stage 1 (Task 1 census, X041-E3): new numeric/order primitives (Task 4 NpDegrees; Task 5 PyTuple3Hash,
+// PySetOrderTuple3; Task 6 Pcg64Uniform2Pi).
+double NpDegrees(double x);
+int64_t PyTuple3Hash(int64_t a, int64_t b, int64_t c);
+std::vector<std::array<int64_t, 3>> PySetOrderTuple3(std::span<const std::array<int64_t, 3>> keys);
+std::vector<double> Pcg64Uniform2Pi(uint64_t seed, size_t count);
+
+// X042 Stage 2 (Task 1): deterministic numeric primitives for sarong & kind-2 retail sheets.
+// PyFloorMod: exact CPython v3.12.1 Objects/floatobject.c float_rem (`x % m`); throws ConvertError("float modulo") when m == 0.
+double PyFloorMod(double x, double m);
+// Hypot2: std::sqrt(x * x + y * y) under kConvertMxcsr (no CRT std::hypot).
+double Hypot2(double x, double y);
+// NpMedian1D: numpy 1.26.3 np.median(v) on a 1-D float64 array (NaN anywhere -> NaN; empty -> default NaN).
+double NpMedian1D(std::vector<double> v);
+// NpInterpPeriodic360: numpy 1.26.3 np.interp(x, xp, fp, period=360.0) using PyFloorMod + std::stable_sort + NpInterp.
+std::vector<double> NpInterpPeriodic360(std::span<const double> x, std::span<const double> xp,
+                                        std::span<const double> fp);
+
 }  // namespace doa4::suitconv::num

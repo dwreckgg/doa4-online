@@ -67,56 +67,91 @@ void DrawTrackedText(ImDrawList* draw, ImFont* font, float font_size, float x, f
 
 void DrawMetallicBadge(ImDrawList* draw, const costume_filter::BadgeRect& rect, const char* label,
                        float fade_alpha, float blink_alpha) {
-  const float x0 = std::floor(rect.box_x);
-  const float y0 = std::floor(rect.box_y);
-  const float x1 = std::ceil(rect.box_x + rect.box_w);
-  const float y1 = std::ceil(rect.box_y + rect.box_h);
+  MetallicPlateStyle style;
+  style.box_x = rect.box_x;
+  style.box_y = rect.box_y;
+  style.box_w = rect.box_w;
+  style.box_h = rect.box_h;
+  style.arrow_size = rect.arrow_size;
+  style.arrow_gap = rect.arrow_gap;
+  style.font_size = rect.font_size;
+  style.ui_scale_x = rect.ui_scale_x;
+  style.ui_scale_y = rect.ui_scale_y;
+  style.draw_arrows = true;
+  style.plate_alpha = fade_alpha;
+  style.text_alpha = fade_alpha;
+  style.arrow_alpha = fade_alpha * blink_alpha;
+  DrawMetallicPlate(draw, style, label);
+}
+
+}  // namespace
+
+void DrawMetallicPlate(ImDrawList* draw, const MetallicPlateStyle& style, const char* label) {
+  if (!draw || !label || style.box_w <= 0.0f || style.box_h <= 0.0f) return;
+
+  const float plate_a = std::clamp(style.plate_alpha, 0.0f, 1.0f);
+  const float text_a = std::clamp(style.text_alpha, 0.0f, 1.0f);
+  const float arrow_a = std::clamp(style.arrow_alpha, 0.0f, 1.0f);
+  if (plate_a <= 0.01f && text_a <= 0.01f) return;
+
+  const float x0 = std::floor(style.box_x);
+  const float y0 = std::floor(style.box_y);
+  const float x1 = std::ceil(style.box_x + style.box_w);
+  const float y1 = std::ceil(style.box_y + style.box_h);
   const float ym = y0 + (y1 - y0) * 0.52f;
-  const float border = std::max(1.0f, 1.4f * std::min(rect.ui_scale_x, rect.ui_scale_y));
-  const float shadow_off = std::max(1.0f, 1.5f * std::min(rect.ui_scale_x, rect.ui_scale_y));
+  const float min_scale = std::max(0.01f, std::min(style.ui_scale_x, style.ui_scale_y));
+  const float border = std::max(1.0f, 1.4f * min_scale);
+  const float shadow_off = std::max(1.0f, 1.5f * min_scale);
 
   // Subtle drop shadow matching DOA4 HUD plates.
   draw->AddRectFilled(ImVec2(x0 + shadow_off, y0 + shadow_off),
                       ImVec2(x1 + shadow_off, y1 + shadow_off),
-                      ColWithAlpha(10, 12, 16, 0.48f * fade_alpha));
+                      ColWithAlpha(10, 12, 16, 0.48f * plate_a));
 
   // Two-stage vertical metallic silver-to-white gradient (matching DOA4's PLAYER 1 bar).
-  const ImU32 c_top = ColWithAlpha(240, 244, 249, 0.96f * fade_alpha);
-  const ImU32 c_mid = ColWithAlpha(255, 255, 255, 0.98f * fade_alpha);
-  const ImU32 c_mid2 = ColWithAlpha(222, 228, 236, 0.97f * fade_alpha);
-  const ImU32 c_bot = ColWithAlpha(176, 185, 198, 0.96f * fade_alpha);
+  const ImU32 c_top = ColWithAlpha(240, 244, 249, 0.96f * plate_a);
+  const ImU32 c_mid = ColWithAlpha(255, 255, 255, 0.98f * plate_a);
+  const ImU32 c_mid2 = ColWithAlpha(222, 228, 236, 0.97f * plate_a);
+  const ImU32 c_bot = ColWithAlpha(176, 185, 198, 0.96f * plate_a);
   draw->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x1, ym), c_top, c_top, c_mid, c_mid);
   draw->AddRectFilledMultiColor(ImVec2(x0, ym), ImVec2(x1, y1), c_mid2, c_mid2, c_bot, c_bot);
 
   // Inner metallic bevel (bright top/left highlight, cool dark-silver bottom/right edge).
   const float inset = border;
   draw->AddLine(ImVec2(x0 + inset, y0 + inset), ImVec2(x1 - inset, y0 + inset),
-                ColWithAlpha(255, 255, 255, 0.85f * fade_alpha), 1.0f);
+                ColWithAlpha(255, 255, 255, 0.85f * plate_a), 1.0f);
   draw->AddLine(ImVec2(x0 + inset, y1 - inset), ImVec2(x1 - inset, y1 - inset),
-                ColWithAlpha(112, 122, 136, 0.85f * fade_alpha), 1.0f);
+                ColWithAlpha(112, 122, 136, 0.85f * plate_a), 1.0f);
 
   // Crisp dark outer bevel border.
-  draw->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), ColWithAlpha(24, 28, 36, 0.96f * fade_alpha), 0.0f, 0,
+  draw->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), ColWithAlpha(24, 28, 36, 0.96f * plate_a), 0.0f, 0,
                 border);
 
   // Bold geometric sans-serif label centered inside the metallic plate, styled after DOA4's PLAYER 1 plate:
   // slightly expanded uppercase tracking and a top-to-bottom charcoal-to-steel metallic gradient.
   ImFont* font = g_badge_font ? g_badge_font : ImGui::GetFont();
   const bool has_bold_font = (g_badge_font != nullptr);
-  const float font_size = rect.font_size * (has_bold_font ? 1.12f : 1.0f);
-  const float tracking = has_bold_font ? (font_size * 0.055f) : 0.0f;
-  const float text_w = MeasureTrackedTextWidth(font, font_size, label, tracking);
+  float font_size = style.font_size * (has_bold_font ? 1.12f : 1.0f);
+  float tracking = has_bold_font ? (font_size * 0.055f) : 0.0f;
+  float text_w = MeasureTrackedTextWidth(font, font_size, label, tracking);
+  const float max_text_w = std::max(1.0f, (x1 - x0) - 8.0f * style.ui_scale_x);
+  if (text_w > max_text_w) {
+    const float shrink = max_text_w / text_w;
+    font_size *= shrink;
+    tracking *= shrink;
+    text_w = MeasureTrackedTextWidth(font, font_size, label, tracking);
+  }
   const float text_h = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, label).y;
   const float tx = x0 + (x1 - x0 - text_w) * 0.5f;
   const float ty = y0 + (y1 - y0 - text_h) * 0.5f;
 
   // Subtle bright lower-edge emboss highlight against the silver-white plate.
-  const ImU32 text_hi = ColWithAlpha(255, 255, 255, 0.55f * fade_alpha);
+  const ImU32 text_hi = ColWithAlpha(255, 255, 255, 0.55f * text_a);
   DrawTrackedText(draw, font, font_size, tx, ty + 1.0f, tracking, text_hi, label);
 
   // Main pass with per-vertex vertical metallic gradient (dark charcoal top -> lighter steel gray bottom).
   const int vtx_begin = draw->VtxBuffer.Size;
-  const ImU32 base_col = ColWithAlpha(20, 22, 26, 0.98f * fade_alpha);
+  const ImU32 base_col = ColWithAlpha(20, 22, 26, 0.98f * text_a);
   DrawTrackedText(draw, font, font_size, tx, ty, tracking, base_col, label);
   if (!has_bold_font) {
     DrawTrackedText(draw, font, font_size, tx + 0.65f, ty, tracking, base_col, label);
@@ -132,36 +167,35 @@ void DrawMetallicBadge(ImDrawList* draw, const costume_filter::BadgeRect& rect, 
     const float span_y = std::max(1.0f, max_y - min_y);
     for (int i = vtx_begin; i < vtx_end; ++i) {
       const float t = (draw->VtxBuffer[i].pos.y - min_y) / span_y;
-      draw->VtxBuffer[i].col = LerpColWithAlpha(16, 16, 20, 92, 96, 102, t, 0.98f * fade_alpha);
+      draw->VtxBuffer[i].col = LerpColWithAlpha(16, 16, 20, 92, 96, 102, t, 0.98f * text_a);
     }
   }
 
-  // Small blinking left and right arrows (◀ / ▶) flanking the box.
-  const float cy = (y0 + y1) * 0.5f;
-  const float as = rect.arrow_size;
-  const float ag = rect.arrow_gap;
-  const float ah = as * 0.82f;
-  const float arrow_a = fade_alpha * blink_alpha;
-  const ImU32 arrow_fill = ColWithAlpha(244, 248, 255, 0.96f * arrow_a);
-  const ImU32 arrow_edge = ColWithAlpha(18, 22, 28, 0.94f * arrow_a);
-  const float arrow_stroke = std::max(1.0f, 1.25f * std::min(rect.ui_scale_x, rect.ui_scale_y));
+  // Small blinking left and right arrows (< / >) flanking the box.
+  if (style.draw_arrows && arrow_a > 0.01f) {
+    const float cy = (y0 + y1) * 0.5f;
+    const float as = style.arrow_size;
+    const float ag = style.arrow_gap;
+    const float ah = as * 0.82f;
+    const ImU32 arrow_fill = ColWithAlpha(244, 248, 255, 0.96f * arrow_a);
+    const ImU32 arrow_edge = ColWithAlpha(18, 22, 28, 0.94f * arrow_a);
+    const float arrow_stroke = std::max(1.0f, 1.25f * min_scale);
 
-  // Left arrow ◀
-  const ImVec2 l0(x0 - ag - as, cy);
-  const ImVec2 l1(x0 - ag, cy - ah);
-  const ImVec2 l2(x0 - ag, cy + ah);
-  draw->AddTriangleFilled(l0, l1, l2, arrow_fill);
-  draw->AddTriangle(l0, l1, l2, arrow_edge, arrow_stroke);
+    // Left arrow
+    const ImVec2 l0(x0 - ag - as, cy);
+    const ImVec2 l1(x0 - ag, cy - ah);
+    const ImVec2 l2(x0 - ag, cy + ah);
+    draw->AddTriangleFilled(l0, l1, l2, arrow_fill);
+    draw->AddTriangle(l0, l1, l2, arrow_edge, arrow_stroke);
 
-  // Right arrow ▶
-  const ImVec2 r0(x1 + ag + as, cy);
-  const ImVec2 r1(x1 + ag, cy - ah);
-  const ImVec2 r2(x1 + ag, cy + ah);
-  draw->AddTriangleFilled(r0, r1, r2, arrow_fill);
-  draw->AddTriangle(r0, r1, r2, arrow_edge, arrow_stroke);
+    // Right arrow
+    const ImVec2 r0(x1 + ag + as, cy);
+    const ImVec2 r1(x1 + ag, cy - ah);
+    const ImVec2 r2(x1 + ag, cy + ah);
+    draw->AddTriangleFilled(r0, r1, r2, arrow_fill);
+    draw->AddTriangle(r0, r1, r2, arrow_edge, arrow_stroke);
+  }
 }
-
-}  // namespace
 
 void AddCostumeBadgeFont(ImFontAtlas* atlas) {
   if (!atlas) return;

@@ -92,6 +92,15 @@ class InputSet {
   InputCheck CheckDisc(const CancelToken& cancel, const std::function<void(uint64_t)>& bytes_done);
   InputCheck CheckGame(const CancelToken& cancel, const std::function<void(uint64_t)>& bytes_done);
 
+  // True if `arc` is present on its side (opened, or seen on disk with an open failure). Optional disc archives
+  // such as ArcId::kItm are probed when opening a disc folder/image without failing CheckDisc when absent.
+  bool HasArchive(ArcId arc) const;
+
+  // Verifies `entries` belonging to an optional archive `arc` (such as ArcId::kItm). Returns kNoArchives when the
+  // archive is absent, kReadError if opening/reading failed, kCancelled on cancel, or kOk/kMismatch.
+  InputCheck CheckOptionalArchive(ArcId arc, std::span<const EntryRef> entries, const CancelToken& cancel,
+                                  const std::function<void(uint64_t)>& bytes_done);
+
   // The entry's bytes, re-hashed against entry.sha1 (and its size against entry.size) on every call. Thread-safe.
   // Throws InputChanged on a difference or a failed read.
   std::shared_ptr<const std::vector<uint8_t>> Read(const EntryRef& entry);

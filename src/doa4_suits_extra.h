@@ -1,7 +1,8 @@
-// The extra swimsuits' file numbers: the block of 48 numbers past the game's own table (24 suits, the .tpr on the even
-// number and its .cat on the next one). Their files are entries appended to chrone.afs (doa4_suits.h BuildOverlays), and
-// their rows live in the second file table (doa4_file_rows.h), which a match process installs when BlockOn says so.
-// "An extra suit" is a suit whose body pair passes IsExtraPair.
+// The extra swimsuits' file numbers: the block of 680 numbers past the game's own table (336 suits and the
+// unused numbers of four retired ones, files 1640-2319,
+// the .tpr on the even number and its .cat on the next one). Their files are entries 73-752 appended to chrone.afs
+// (doa4_suits.h BuildOverlays), and their rows live in the second file table (doa4_file_rows.h), which a match process
+// installs when BlockOn says so. "An extra suit" is a suit whose body pair passes IsExtraPair.
 //
 // Every function here is inline or constexpr and the header has no .cpp: the manifest parser includes it and its host test
 // links nothing else (SecondTable needs doa4_file_rows.cpp, so only a program that calls it does). No Windows header.
@@ -16,11 +17,18 @@
 namespace doa4::suits::extra {
 
 inline constexpr uint32_t kFirst = 1640;        // the first number past the game's table
-inline constexpr uint32_t kFiles = 48;          // 24 suits, tpr then cat
+inline constexpr uint32_t kFiles = 680;         // 340 pairs (files 1640..2319, chrone.afs entries 73..752), tpr then cat
 inline constexpr uint32_t kRetailEntries = 73;  // chrone.afs as shipped; its first added entry
 inline constexpr uint8_t kArchiveId = 3;        // chrone.afs's archive byte in the file table
 inline constexpr const char* kArchive = "chrone.afs";
 static_assert(kFirst == file_rows::kRetailCount);
+
+// Reserved tail dynamic slots for DOAX2 accessories: 4 select preview pairs + 4 match fighter pairs
+// placed strictly past the static extra-files block (never colliding with the 367 swimsuits).
+inline constexpr uint32_t kDynamicSlotsPerKind = 4;
+inline constexpr uint32_t kDynamicPairs = kDynamicSlotsPerKind * 2;
+inline constexpr uint32_t kDynamicFiles = kDynamicPairs * 2;
+inline constexpr uint32_t kDynamicDefaultFirst = kFirst + kFiles;  // 2320..2335 in standalone host default
 
 constexpr bool IsExtraFile(uint32_t file) { return file >= kFirst && file < kFirst + kFiles; }
 

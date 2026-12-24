@@ -530,6 +530,40 @@ int main() {
     sel::ClearOutfits();
   }
   {
+    // DOA ONLINE's shared select: one PC has imported the DOAX2 swimsuit, the other has not. Both step both cursors, so
+    // both must judge the pick by its costume number: no slot keeps mirror_variants, whoever owns the suit.
+    Group("shared_select_judges_by_number");
+    sel::ClearOutfits();
+    sel::SetOutfits(5, {{40, Dims{1, 3, 0, true}}});
+    FakeGuest g;
+    g.Tables(5, {1, 1, 1, 1, 6}, {10, 11, 12, 13, 40, 41, 42, 43, 44, 45}, 0x40000000);
+    const doa4::GuestBytes bytes = g.Bytes();
+    CHECK(sel::JudgedByColour(sel::DimsForPlayer(bytes, 0, 5, 4)));  // offline: by colour
+    sel::SetRemoteDimsProvider(
+        [](int player, int, int) -> sel::DimsQuery {
+          if (player == 1) return {true, Dims{1, 3, 0, true}, true};
+          return {false, std::nullopt, true};
+        },
+        [] { return true; });
+    for (int player = 0; player < 2; ++player) {
+      const std::optional<Dims> d = sel::DimsForPlayer(bytes, player, 5, 4);
+      CHECK(d.has_value() && d->rows == 3 && !d->mirror_variants && !sel::JudgedByColour(d));
+    }
+    sel::ClearRemoteDimsProvider();
+    CHECK(sel::JudgedByColour(sel::DimsForPlayer(bytes, 0, 5, 4)));  // the registry itself is unchanged
+    sel::ClearOutfits();
+
+    // The accessory list's re-check: variant 3 of a 2 x 3 swimsuit is row 1.
+    const std::optional<Dims> swim{Dims{2, 3, 0, true}};
+    CHECK(sel::VariantColourTaken(swim, 3, 0b010u));
+    CHECK(!sel::VariantColourTaken(swim, 3, 0b101u));
+    CHECK(!sel::VariantColourTaken(swim, -1, 0b111u));
+    CHECK(!sel::VariantColourTaken(swim, 6, 0b111u));  // past the last row
+    CHECK(!sel::VariantColourTaken(Dims{2, 3, 0, false}, 3, 0b010u));  // a DOA2U outfit is judged by its number
+    CHECK(!sel::VariantColourTaken(std::nullopt, 0, 0b111u));
+    CHECK(!sel::JudgedByColour(Dims{2, 1, 0, true}));  // one colour
+  }
+  {
     Group("leon_default_glasses_row");  // DOA2U Leon C4 (leo03)->row 1, C5 (leo04)->row 2, C7 (leo06)->row 3
     auto make_leon_entry = [](const char* label) {
       doa4::library::Entry e;
@@ -647,6 +681,118 @@ int main() {
       CHECK(ev == (Events{{'s', 5, 3, false}, {'p', 1, 3, false}}));
       CHECK(sel::PreviewSubstitute(sel::kPreviewLookup, &ps[0], 8, 7, &leo_c4) == std::optional<int>(1));
     }
+  }
+  {
+    Group("doax2_mirror_variants");
+    // DimsFromApply marks mirror_variants ONLY for colour_rows outfits with rows > 1, never DOA2U outfits.
+    auto make_entry = [](int ch, int U, int R, bool colour_rows) {
+      doa4::library::Entry e;
+      e.costume.character = uint8_t(ch);
+      doa4::library::Outfit o;
+      o.underwear = U;
+      o.colour_rows = colour_rows;
+      o.parts.resize(size_t(R));
+      e.outfit = std::move(o);
+      return e;
+    };
+    const std::vector<doa4::library::Entry> list = {
+        make_entry(12, 1, 3, true),   // DOAX2 swimsuit, 3 colours -> mirror_variants = true
+        make_entry(12, 2, 3, false),  // DOA2U outfit, 2x3 -> mirror_variants = false
+        make_entry(12, 1, 1, true),   // DOAX2 swimsuit, 1 colour -> omitted (1x1)
+    };
+    const std::vector<doa4::costumes::Applied> applied = {
+        {12, 50, 17, "vle_on_f", false, 3, "doax2_suits/c12/vle_on_f"},
+        {12, 60, 18, "doa2u_lei", false, 6, "doa2u/doa2u_lei"},
+        {12, 70, 19, "vle_single", false, 1, "doax2_suits/c12/vle_single"},
+    };
+    const std::vector<size_t> rows_map = {0, 1, 2};
+    const sel::DimsByCharacter by_char = sel::DimsFromApply(applied, rows_map, list);
+    CHECK(by_char.count(12) == 1 && by_char.at(12).size() == 2);
+    CHECK(by_char.at(12)[0].first == 50 && by_char.at(12)[0].second.rows == 3 &&
+          by_char.at(12)[0].second.mirror_variants);
+    CHECK(by_char.at(12)[1].first == 60 && by_char.at(12)[1].second.rows == 3 &&
+          !by_char.at(12)[1].second.mirror_variants);
+
+    // Bitmask helpers.
+    CHECK(!sel::AllRowsTaken(3, 0b000u));
+    CHECK(!sel::AllRowsTaken(3, 0b001u));
+    CHECK(!sel::AllRowsTaken(3, 0b101u));
+    CHECK(sel::AllRowsTaken(3, 0b111u));
+    CHECK(sel::FirstUntakenRow(3, 0b001u, 0) == 1);
+    CHECK(sel::FirstUntakenRow(3, 0b011u, 0) == 2);
+    CHECK(sel::FirstUntakenRow(3, 0b111u, 0) == -1);
+    CHECK(sel::StepUntakenRow(1, +1, 3, 0b001u) == 2);
+    CHECK(sel::StepUntakenRow(2, +1, 3, 0b001u) == 1);  // wraps over taken row 0
+    CHECK(sel::StepUntakenRow(1, -1, 3, 0b001u) == 2);  // wraps backward over taken row 0
+    CHECK(sel::StepUntakenRow(1, +1, 2, 0b001u) == 1);  // only untaken row stays put
+
+    const Dims swim3{1, 3, 0, true};
+    const Dims swim2{1, 2, 0, true};
+    const Dims doa2u3{1, 3, 0, false};
+
+    // OnSelect opens directly on first untaken row for mirror_variants; refuses when all taken.
+    sel::Players players{};
+    Counts n;
+    CHECK(Frame(players, {1, 17, sel::kA, &swim3, 0b001u}, n) == sel::SelectStep::kOpened);
+    CHECK(players[1].open && players[1].cursor == 1 && n.opened == 1);
+    sel::Players players_full{};
+    Counts n_full;
+    CHECK(Frame(players_full, {1, 17, sel::kA, &swim2, 0b011u}, n_full) == sel::SelectStep::kConsumed);
+    CHECK(!players_full[1].open && n_full.opened == 0 && n_full.original == 0);
+    // DOA2U outfit ignores taken_rows (mirror_variants == false).
+    sel::Players players_d2u{};
+    Counts n_d2u;
+    CHECK(Frame(players_d2u, {1, 18, sel::kA, &doa2u3, 0b001u}, n_d2u) == sel::SelectStep::kOpened);
+    CHECK(players_d2u[1].open && players_d2u[1].cursor == 0);
+
+    // OnOpenList skips taken rows, stays put when only 1 row left, and auto-bumps if opponent grabs hovered row.
+    const auto ListTaken = [](sel::Player& p, int step, uint32_t pressed, const Dims* d, uint32_t taken, Events& ev) {
+      return sel::OnOpenList(
+          p, step, pressed, d, [&](uint32_t id) { ev.push_back({'s', int(id), p.cursor, p.open}); },
+          [&] {
+            const std::optional<int> v = sel::PreviewSubstitute(sel::kPreviewLookup, &p, 12, 17, d);
+            ev.push_back({'p', v ? *v : -1, p.cursor, p.open});
+          },
+          [&](int variant) { ev.push_back({'c', variant, p.cursor, p.open}); }, taken);
+    };
+    Events ev;
+    CHECK(ListTaken(players[1], +1, 0, &swim3, 0b001u, ev) == sel::ListStep::kMoved && players[1].cursor == 2);
+    CHECK(ListTaken(players[1], +1, 0, &swim3, 0b001u, ev) == sel::ListStep::kMoved && players[1].cursor == 1);
+    CHECK(ListTaken(players[1], -1, 0, &swim3, 0b001u, ev) == sel::ListStep::kMoved && players[1].cursor == 2);
+    // Only 1 untaken row (2-colour swimsuit with row 0 taken): step is a no-op, A commits row 1.
+    sel::Player p2{true, 1, 0, 17};
+    Events ev2;
+    CHECK(ListTaken(p2, +1, 0, &swim2, 0b001u, ev2) == sel::ListStep::kNothing && p2.cursor == 1 && ev2.empty());
+    CHECK(ListTaken(p2, 0, sel::kA, &swim2, 0b001u, ev2) == sel::ListStep::kCommitted);
+    CHECK(ev2 == (Events{{'c', 1, 1, true}, {'s', 60, 1, true}}));
+    // Simultaneous open on row 0, opponent commits row 0 on the exact frame we press A -> auto-bump to row 1, no commit!
+    sel::Player p_race{true, 0, 0, 17};
+    Events ev_race;
+    CHECK(ListTaken(p_race, 0, sel::kA, &swim3, 0b001u, ev_race) == sel::ListStep::kMoved);
+    CHECK(p_race.open && p_race.cursor == 1 && ev_race == (Events{{'p', 1, 1, true}}));
+    // Next frame A confirms row 1!
+    Events ev_race2;
+    CHECK(ListTaken(p_race, 0, sel::kA, &swim3, 0b001u, ev_race2) == sel::ListStep::kCommitted);
+    CHECK(ev_race2 == (Events{{'c', 1, 1, true}, {'s', 60, 1, true}}));
+    // Opponent takes the last remaining row mid-open -> cleanly closes list.
+    sel::Player p_exhaust{true, 1, 0, 17};
+    Events ev_ex;
+    CHECK(ListTaken(p_exhaust, 0, 0, &swim2, 0b011u, ev_ex) == sel::ListStep::kClosed);
+    CHECK(!p_exhaust.open && ev_ex == (Events{{'s', 5, 1, false}, {'p', -1, 1, false}}));
+    // DOA2U outfit ignores taken_rows in OnOpenList too.
+    sel::Player p_d2u_open{true, 0, 0, 17};
+    Events ev_d2u;
+    CHECK(ListTaken(p_d2u_open, 0, sel::kA, &doa2u3, 0b001u, ev_d2u) == sel::ListStep::kCommitted);
+    CHECK(ev_d2u == (Events{{'c', 0, 0, true}, {'s', 60, 0, true}}));
+    // PreviewSubstitute: hovering a mirror_variants swimsuit with row 0 taken previews row 1;
+    // already-committed player keeps their committed variant; DOA2U ignores taken_rows.
+    sel::Player p_hover{};
+    CHECK(sel::PreviewSubstitute(sel::kPreviewLookup, &p_hover, 12, 17, &swim3, 0b001u) == std::optional<int>(1));
+    CHECK(sel::PreviewSubstitute(sel::kPreviewLookup, &p_hover, 12, 17, &swim3, 0b011u) == std::optional<int>(2));
+    CHECK(sel::PreviewSubstitute(sel::kPreviewLookup, &p_hover, 12, 17, &swim3, 0u) == std::nullopt);
+    CHECK(sel::PreviewSubstitute(sel::kPreviewLookup, &p_hover, 12, 17, &doa2u3, 0b001u) == std::nullopt);
+    sel::Player p_comm{false, 0, 0, 0, 12, 17, 0};
+    CHECK(sel::PreviewSubstitute(sel::kPreviewLookup, &p_comm, 12, 17, &swim3, 0b001u) == std::optional<int>(0));
   }
   if (g_failures == 0) {
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);

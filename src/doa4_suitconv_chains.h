@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "doa4_suitconv_core.h"
+#include "doa4_suitconv_sheet.h"
 #include "doa4_suitconv_tpr.h"
 
 namespace doa4::suitconv::chains {
@@ -83,6 +84,17 @@ struct Chain {
   std::vector<std::pair<int64_t, std::pair<int64_t, core::Part*>>> kmap;
   int64_t frame = 0;
   bool head_ok = false;
+  // Vertex-anchored kind-1 chain (rec[0x44] bit 31 set): runtime sub_82338668 copies (x, y, z) from object rec[2],
+  // decl ((w44 >> 24) & 0x7F), byte offset (w44 & 0xFFFFFF) into the chain's pivot each frame.
+  struct Anchor {
+    int64_t oid = -1;
+    uint64_t vi = 0;
+    const core::Part* part = nullptr;
+  };
+  std::optional<Anchor> anchor;
+  // A one-joint chain without vertex lists whose target word names a whole object in its high half (the game turns the
+  // object about its node). Prep writes the lists that move the same vertices the same way.
+  bool node_target = false;
 };
 struct PlanEntry {
   Chain c;
@@ -91,15 +103,49 @@ struct PlanEntry {
 };
 using Plan = std::vector<PlanEntry>;
 
-// read_doax2(cat): the kind-1 chains of a DOAX2 suit .cat (tdpack table at .cat +8).
-std::vector<Chain> ReadDoax2(std::span<const uint8_t> cat);
+// One kind-2 cloth sheet of a DOAX2 suit .cat (tdpack table at .cat +8), plus what PrepSheets adds to it.
+struct SheetEntry {
+  sheet::Kind2Sheet s;
+  int64_t oid = 0;
+  int64_t frame = 0;
+  std::vector<std::pair<int64_t, core::Part*>> kmap;  // k_src -> converted part, ascending k_src
+};
+using SheetPlan = std::vector<SheetEntry>;
+
+// read_doax2(cat): the kind-1 chains of a DOAX2 suit .cat (tdpack table at .cat +8). When keep is supplied on a
+// multi-copy suit whose tdpack holds one sub-pack per body copy, selects the sub-pack matching keep via sec2 0x01000200.
+std::vector<Chain> ReadDoax2(std::span<const uint8_t> cat,
+                             const std::optional<std::set<int64_t>>& keep = std::nullopt);
+
+// All kind-2 cloth sheets of a DOAX2 suit .cat (tdpack table at .cat +8).
+std::vector<sheet::Kind2Sheet> ReadDoax2Sheets(std::span<const uint8_t> cat,
+                                               const std::optional<std::set<int64_t>>& keep = std::nullopt);
 
 // prep(suit, objects, report, only, maps, chan2id, body, head_on_neck). `only` is the fix table's port_chains: "" = the
 // bare flag (every chain), else a comma list of DOAX2 object ids (empty items skipped). nullopt = Python's None (no .cat,
 // no tdpack offset, or no kind-1 chain).
 std::optional<Plan> Prep(const core::Model& suit, std::vector<std::optional<core::Object>>& objects, const char* only,
                          const core::Maps& maps, const core::PyDict<int64_t, int64_t>& chan2id, const core::Model& body,
-                         bool head_on_neck);
+                         bool head_on_neck, const std::optional<std::set<int64_t>>& keep = std::nullopt);
+
+// Prep DOAX2 kind-2 cloth sheets: locate each sheet's converted parts, move skinned accessory sheet parts onto the rigid
+// object of the sheet's bone (re-mapping misplaced accessories through the sheet bone's retarget map when body/maps
+// are supplied), mark them writable, and clear any bust motion on them.
+std::optional<SheetPlan> PrepSheets(const core::Model& suit, std::vector<std::optional<core::Object>>& objects,
+                                    const core::PyDict<int64_t, int64_t>& chan2id,
+                                    const core::Model* body = nullptr, const core::Maps* maps = nullptr,
+                                    const core::PyDict<int64_t, core::Vec3>* bind4 = nullptr,
+                                    const std::optional<std::set<int64_t>>& keep = std::nullopt);
+
+// True when the prepared sheet plan includes an open bone-0 collar flap (e.g., sailor uniform back collar).
+bool HasCollarSheet(const SheetPlan& plan);
+
+// Cull strictly interior shoulder-skin triangles hidden under short sleeves (channels 0x9108/0x910E),
+// keeping the exposed neck/collarbone (|x| < 0.085) and the outer arm cuff overlap + arm-skin seam untouched so the
+// underlying body shoulder mesh can never poke through the sleeve/armpit under fighting arm poses.
+void CullCoveredSleeveSkin(std::vector<std::optional<core::Object>>& objects,
+                           const core::PyDict<int64_t, int64_t>& chan2id, const core::Model& body,
+                           const core::Model& suit);
 
 // build(plan, objects, geos, bind4, chan2id, body, maps, ..., rest_pull): the .cat +8 section (offsets from its start).
 // rest_pull writes kRestPull at +0x24 of every record.
@@ -107,6 +153,23 @@ std::vector<uint8_t> Build(const Plan& plan, const std::vector<std::optional<cor
                            const std::vector<tpr::ObjGeo>& geos, const core::PyDict<int64_t, core::Vec3>& bind4,
                            const core::PyDict<int64_t, int64_t>& chan2id, const core::Model& body, const core::Maps& maps,
                            bool rest_pull);
+
+// How BuildSection adapts a kind-2 sheet. The defaults are kX044's; kX046 sets authored.
+struct SheetTuning {
+  // Closed skirt rings keep DOAX2's own cinch (the lateral chord limit as a share of the rest chord) and its flare, inertia
+  // and step coefficients. Off: the ring opens to at least 98 % of the rest chord and coefficients 2, 4 and 9 are raised to
+  // 0.55, 0.020 and 0.012, which made fitted skirts stand off the body.
+  bool authored = false;
+  bool thigh_margin = true;  // the extra 8 mm on the main thigh colliders
+};
+
+// Build a .cat +8 physics section from optional kind-1 chains and/or optional kind-2 sheets. When sheets is null/empty,
+// matches Build(*chains, ...) byte-for-byte.
+std::vector<uint8_t> BuildSection(const Plan* chains, const SheetPlan* sheets,
+                                  const std::vector<std::optional<core::Object>>& objects,
+                                  const std::vector<tpr::ObjGeo>& geos, const core::PyDict<int64_t, core::Vec3>& bind4,
+                                  const core::PyDict<int64_t, int64_t>& chan2id, const core::Model& body,
+                                  const core::Maps& maps, bool rest_pull, const SheetTuning& tuning = {});
 
 // merge(head_section, chain_section, ref_cat) (Tina: rule H1's head physics plus the chains): one section.
 std::vector<uint8_t> MergeHead(std::span<const uint8_t> head, std::span<const uint8_t> chain,

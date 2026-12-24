@@ -96,6 +96,10 @@ src/doa4_texture_guard_hooks.cpp
     src/doa4_discord_proto.cpp
     src/doa4_update_notice.cpp
     src/doa4_suits_manifest.cpp
+    src/doa4_acc_manifest.cpp
+    src/doa4_acc_runtime.cpp
+    src/doa4_acc_select.cpp
+    src/doa4_acc_overlay.cpp
     src/doa4_costumes.cpp
     src/doa4_file_rows.cpp
     src/doa4_library.cpp
@@ -111,6 +115,7 @@ src/doa4_texture_guard_hooks.cpp
     src/doa4_ultrawide_copies.cpp
     src/doa4_colour_costumes.cpp
     src/doa4_colour_make.cpp
+    src/doa4_suit_pack.cpp
     src/doa4_suits.cpp
     src/doa4_suits_hooks.cpp
     src/doa4_suits_labels.cpp
@@ -776,6 +781,16 @@ set(DOA4_SUITCONV_SOURCES
     src/doa4_suitconv_slimgrid.cpp
     src/doa4_suitconv_slimscan.cpp
     src/doa4_suitconv_slimwrite.cpp
+    src/doa4_suitconv_skirt.cpp
+    src/doa4_suitconv_bustcover.cpp
+    src/doa4_suitconv_sarong.cpp
+    src/doa4_suitconv_sheet.cpp
+    src/doa4_suitconv_leisheet.cpp
+    src/doa4_suitconv_ayanesheet.cpp
+    src/doa4_acc_recipe.cpp
+    src/doa4_accconv.cpp
+    src/doa4_accconv_job.cpp
+    src/doa4_acc_splice.cpp
 )
 target_sources(dead_or_alive_4_common PRIVATE ${DOA4_SUITCONV_SOURCES})
 # Extras copies (the start-up builder that calls the slim core): not a converter file, so not in the list above; the

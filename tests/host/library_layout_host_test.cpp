@@ -1444,8 +1444,108 @@ static void TestNoPartRowsOwnBodyNumbers() {
   }
 }
 
+// ---- DOAX2 design-grouped colour_rows outfits --------------------------------------------------------------------------
+
+static lib::CheckedOutfit HoldColourRowsOutfit(int ch, const char* design, const std::vector<lib::FilePair>& bodies,
+                                               const lib::PartRef& shared_part) {
+  lib::CheckedOutfit k;
+  k.outfit.character = ch;
+  k.outfit.label = design;
+  k.outfit.source = "doax2_suits";
+  k.outfit.underwear = 1;
+  k.outfit.colour_rows = true;
+  k.outfit.bodies = bodies;
+  k.outfit.parts.assign(bodies.size(), shared_part);
+  k.outfit.identity = lib::Identity(k.outfit);
+  for (size_t i = 0; i < bodies.size(); ++i) {
+    k.bodies.push_back(lib::HeldPair{Src(), Src()});
+    k.parts.push_back(lib::HeldPair{});
+  }
+  return k;
+}
+
+static void TestCrossGirlSharedDesignDistinctKeys() {
+  std::printf("group: cross_girl_shared_design_distinct_keys\n");
+  const auto heads = [](uint32_t character) -> Heads {
+    switch (character) {
+      case 1: return {};                    // Tina: no separate head part
+      case 5: return {{110, 111}, {112, 113}};  // Kasumi
+      case 21: return {{150, 151}};         // Hitomi
+      default: return {};
+    }
+  };
+  const lib::CheckedOutfit hitomi_wib =
+      HoldColourRowsOutfit(21, "vks_wi_b", {Pair("vks_wi_b_0", 2000)}, RetailRow(0));
+  const lib::CheckedOutfit kasumi_wib =
+      HoldColourRowsOutfit(5, "vks_wi_b", {Pair("vks_wi_b_0_vks", 2010), Pair("vks_wi_b_1", 2020)}, RetailRow(1));
+  const lib::CheckedOutfit tina_cse =
+      HoldColourRowsOutfit(1, "vtn_cs_e", {Pair("vtn_cs_e_0", 2030), Pair("vtn_cs_e_1", 2040)}, NoneRow());
+
+  CHECK(hitomi_wib.outfit.identity != kasumi_wib.outfit.identity);
+  CHECK(kasumi_wib.outfit.identity != tina_cse.outfit.identity);
+  CHECK(!Zero(hitomi_wib.outfit.identity) && !Zero(kasumi_wib.outfit.identity) && !Zero(tina_cse.outfit.identity));
+
+  const Layout l = lib::Order({}, {}, {hitomi_wib, kasumi_wib, tina_cse});
+  CHECK(l.refused.empty());
+  CHECK(Joined(Labels(l)) == "[vtn_cs_e][vks_wi_b][vks_wi_b]");
+  // Mixed(o) == false for colour_rows, so each outfit takes 2 * R file numbers (not 4 * R):
+  // Tina (R=2): 1640..1643, Kasumi (R=2): 1644..1647, Hitomi (R=1): 1648..1649 -> 10 total.
+  CHECK(l.NumberCount() == 10);
+  CHECK(l.first == (std::vector<uint32_t>{1640, 1644, 1648}));
+  for (const Entry& e : l.list) CHECK(e.no_part_numbers.empty());
+
+  const std::vector<Extra> rows = l.TableRows(heads);
+  CHECK(rows.size() == 3);
+  if (rows.size() == 3) {
+    CHECK(rows[0].key == "doax2_suits/c1/vtn_cs_e" &&
+          Records(rows[0]) == "[1640 1641 65535 65535][1642 1643 65535 65535]");
+    CHECK(rows[1].key == "doax2_suits/c5/vks_wi_b" && Records(rows[1]) == "[1644 1645 112 113][1646 1647 112 113]");
+    CHECK(rows[2].key == "doax2_suits/c21/vks_wi_b" && Records(rows[2]) == "[1648 1649 150 151]");
+    CHECK(rows[1].key != rows[2].key);
+  }
+  CHECK(LoaderInvariant(rows).empty());
+
+  // SplitRecords: u_count == 1 for colour_rows, so non-Tina girls have without_part == false across all R rows.
+  const std::vector<co::SplitRecord> recs = l.SplitRecords(rows);
+  CHECK(recs.size() == 3);
+  if (recs.size() == 3) {
+    CHECK(recs[0].key == "doax2_suits/c1/vtn_cs_e" && recs[0].bodies.size() == 2 && recs[0].without_part &&
+          !recs[0].retail_part && !recs[0].outfit_part);
+    CHECK(recs[1].key == "doax2_suits/c5/vks_wi_b" && recs[1].bodies.size() == 2 && !recs[1].without_part &&
+          recs[1].retail_part && !recs[1].outfit_part);
+    CHECK(recs[2].key == "doax2_suits/c21/vks_wi_b" && recs[2].bodies.size() == 1 && !recs[2].without_part &&
+          recs[2].retail_part && !recs[2].outfit_part);
+  }
+
+  // OutfitLine prints U1 (e.outfit->underwear), not bodies.size().
+  CHECK(l.OutfitLine(0) == "k 0: doax2_suits/vtn_cs_e charId 0x1 outfit U1 R2 files 1640-1643");
+  CHECK(l.OutfitLine(1) == "k 1: doax2_suits/vks_wi_b charId 0x5 outfit U1 R2 files 1644-1647");
+  CHECK(l.OutfitLine(2) == "k 2: doax2_suits/vks_wi_b charId 0x15 outfit U1 R1 files 1648-1649");
+
+  // AppendedEntries carries every colour's held sources.
+  const std::vector<afs::Appended> app = l.AppendedEntries({}, {hitomi_wib, kasumi_wib, tina_cse});
+  CHECK(app.size() == 10);
+  if (app.size() == 10) {
+    const std::vector<const afs::Source*> p = Ptrs(app);
+    CHECK(p[0] == tina_cse.bodies[0].tpr.get() && p[1] == tina_cse.bodies[0].cat.get() &&
+          p[2] == tina_cse.bodies[1].tpr.get() && p[3] == tina_cse.bodies[1].cat.get() &&
+          p[4] == kasumi_wib.bodies[0].tpr.get() && p[5] == kasumi_wib.bodies[0].cat.get() &&
+          p[6] == kasumi_wib.bodies[1].tpr.get() && p[7] == kasumi_wib.bodies[1].cat.get() &&
+          p[8] == hitomi_wib.bodies[0].tpr.get() && p[9] == hitomi_wib.bodies[0].cat.get());
+  }
+
+  // Order priority per character: builtin -> doa2u -> doax2_suits -> format-1 loaded -> other format-2 outfits.
+  const lib::CheckedOutfit d2u5 = HoldOutfit(5, "d2u5", "doa2u", {Pair("d2u5", 2100)}, {NoneRow()});
+  const lib::CheckedOutfit other5 = HoldOutfit(5, "other5", "custom2", {Pair("oth5", 2110)}, {NoneRow()});
+  const Layout ord = lib::Order({Slot(Colour(5, "col5", 2120), -1, 700)}, {Hold(Own(5, "f1_5", "src1", 2130))},
+                                {other5, kasumi_wib, d2u5});
+  CHECK(Joined(Labels(ord)) == "[col5][d2u5][vks_wi_b][f1_5][other5]");
+  CHECK(ord.YieldingKeys() == (std::set<std::string>{"doa2u/d2u5"}));
+}
+
 int main() {
   TestOrderAndYieldingDoa2uBeforeDoa3BeforeSuits();
+  TestCrossGirlSharedDesignDistinctKeys();
   TestNoPartRowsOwnBodyNumbers();
   TestRetailRowOnEmptyHeadListNoPart();
   TestDoa2uSourceBeforeSuits();

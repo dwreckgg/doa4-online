@@ -1,9 +1,10 @@
 // doa4_duplicate_costumes.h
 // The Extras tab's "Hide duplicate imported costumes" box (cvar doa4_hide_duplicate_costumes, saved, off by default).
 // Latched once at start-up in a lobby process (including DOA ONLINE rooms; ignored in legacy match processes), mirroring
-// doa4_vanilla.h. When latched on, InstallLobbyCostumes filters out duplicate DOA2U and DOA3 outfits before lib::Order()
-// using priority DOA4 retail > DOA2U > DOA3. DOA2U-owned DOA3 duplicates are hidden only when the corresponding DOA2U
-// outfit is actually loaded, so DOA3-only players keep them.
+// doa4_vanilla.h. When latched on, InstallLobbyCostumes filters out duplicate DOAX2, DOA2U and DOA3 outfits before
+// lib::Order() using priority DOA4 retail > DOAX2 > DOA2U > DOA3. A duplicate owned by another import is hidden only when
+// the owning outfit is actually loaded, so a player without that import keeps it. Only whole outfits are hidden (a DOAX2
+// design with all its colours), never single variants: an outfit's online identity hash covers all its variants.
 //
 // Portable: standard library + pure repo headers only (no OS or SDK headers).
 #pragma once
@@ -11,6 +12,7 @@
 #include <atomic>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "doa4_colour_make.h"
@@ -19,13 +21,17 @@
 namespace doa4::duplicate_costumes {
 
 struct Rule {
-  const char* source;             // "doa2u" or "doa3"
-  int character;                  // DOA4 character id (0..24)
-  const char* label;              // Format-2 manifest outfit label (e.g. "kas00", "hik01")
-  const char* owner_doa2u_label;  // "" if duplicated by retail DOA4; else owning DOA2U outfit label
+  const char* source;        // "doax2_suits", "doa2u" or "doa3"
+  int character;             // DOA4 character id (0..24)
+  const char* label;         // outfit label: a format 2 manifest's (e.g. "kas00", "hik01") or a DOAX2 design ("vco_cs_j")
+  const char* owner_source;  // "" if duplicated by retail DOA4; else the owning outfit's source, of higher priority
+  const char* owner_label;   // "" if duplicated by retail DOA4; else the owning outfit's label (same character)
 };
 
-// Complete compiled duplicate table (68 entries: 34 DOA2U + 34 DOA3).
+// Rank of a source in DOA4 retail ("") > DOAX2 > DOA2U > DOA3, 0 the highest; -1 for any other source.
+int Priority(std::string_view source);
+
+// Complete compiled duplicate table (71 entries: 1 DOAX2 + 36 DOA2U + 34 DOA3).
 std::span<const Rule> Rules();
 
 namespace detail {

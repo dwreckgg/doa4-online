@@ -3475,6 +3475,53 @@ static void TestStateOnlyObjectsSkipped() {
   }
 }
 
+static void TestStateOnlyCyclicHie() {
+  // Cyclic Hie `children` lists on a suit with a state group must not cause an infinite loop or OOM in
+  // StateOnlyObjects (first DFS under main root 0 -> 1 -> 0, and second DFS under state-only root 6 -> 6).
+  scan::Scene sc = add::AddBase([](scan::Scene& s) {
+    s.ref_nodes.insert(s.ref_nodes.begin() + 6, {{106, -1, 0.0, 0.0, 0.0}, {107, 0, 0.1, 0.0, 0.0}});
+    s.extra_groups = {synth::State(0x11, {{0x9001, 106}})};
+  });
+  sc.suit_nodes.push_back({6, -1, 0.0, 0.0, 0.0});
+  sc.suit_nodes.push_back({7, 0, 0.1, 0.0, 0.0});
+  for (int k = 0; k < 2; ++k) {
+    scan::ObjDef o;
+    o.decls = {scan::DeclDef{{scan::V({0, 0, 0}), scan::V({0.25, 0, 0}), scan::V({0, 0.25, 0})}, {0, 1, 2}}};
+    o.meshes = {synth::MeshSpec{.decl = 0, .istart = 0, .icount = 3, .tex = k == 0 ? 99u : 88u}};
+    sc.objs.push_back(o);
+  }
+  const sl::MapGroup s11 = synth::State(0x11, {{0x9001, 6}});
+  synth::Model suit_m = scan::SuitModel(sc);
+  suit_m.SetGroups({synth::Main(sc.main), s11});
+  // Inject cycles into Hie children: main subtree cycle (0 -> 1 -> 0) and state-only self-loop (6 -> 6).
+  suit_m.nodes[1].children.push_back(0);
+  suit_m.nodes[6].children.push_back(6);
+  add::AddCase ref_case{"state_only_cyclic", sc};
+  synth::Model ref_m = add::RefOf(ref_case);
+  sl::Result res;
+  std::string why;
+  const bool ok = sl::SlimCopies("state_only_cyclic", suit_m.MakeTpr(), suit_m.MakeCat(), ref_m.MakeTpr(),
+                                 ref_m.MakeCat(), CopyMode::kFull, &res, &why);
+  CHECKF(ok, "SlimCopies(state_only_cyclic) failed: %s", why.c_str());
+  if (!ok) return;
+  const auto out = add::Parse(res);
+  CHECK(out && out->geo.size() > 8);
+  if (out && out->geo.size() > 8) {
+    bool has_tex88 = false, has_tex99 = false;
+    for (const Bytes& mesh : out->geo[8].meshes) {
+      const uint32_t nstages = mesh.size() >= 0x1C ? U32Bits(mesh, 0x18) : 0;
+      if (nstages >= 1 && mesh.size() >= static_cast<size_t>(nstages) * 0x40) {
+        const uint32_t tex = U32Bits(mesh, mesh.size() - static_cast<size_t>(nstages) * 0x40 + 8);
+        if (tex == 88u) has_tex88 = true;
+        if (tex == 99u) has_tex99 = true;
+      }
+    }
+    CHECKF(has_tex88, "main-subtree object (tex 88) missing after cyclic Hie guard");
+    CHECKF(!has_tex99, "state-only cyclic object (tex 99) leaked into reflection copy");
+  }
+}
+
+
 static void TestNrmUvShortRefused() {
   // a packed normal of two values: refused (struct.error), never a crash; Python raises too
   CheckAddBoth("nrm_short");
@@ -4180,6 +4227,7 @@ static void TestSlimV2ExtrasHardening() {
   }
 }
 
+
 // Not through RunGroup: unset, the group prints only its SKIPPED line and counts nothing.
 static void RunSlimOracle() {
   const std::optional<std::string> manifest = OracleVar("DOA4_SLIM_ORACLE");
@@ -4273,6 +4321,7 @@ int main(int argc, char** argv) {
   RunGroup(TestOwnStateGroupPreserved, "own_state_group_preserved");
   RunGroup(TestDerivedNormals, "derived_normals");
   RunGroup(TestStateOnlyObjectsSkipped, "state_only_objects_skipped");
+  RunGroup(TestStateOnlyCyclicHie, "state_only_cyclic_hie");
   RunGroup(TestNrmUvShortRefused, "nrm_uv_short_refused");
   RunGroup(TestVertexLimitEdges, "vertex_limit_edges");
   RunGroup(TestSlimCopiesRefusalContract, "slim_copies_refusal_contract");

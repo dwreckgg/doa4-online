@@ -63,4 +63,13 @@ std::map<std::string, std::vector<std::vector<uint8_t>>> Doax2Cloths(std::span<c
 std::vector<uint8_t> RebuildSpares(std::span<const uint8_t> spare, std::span<const uint8_t> x2_cat, std::string_view prefix,
                                    const Context& ctx);
 
+// Expand Kasumi's bare-back ref SPARE_CHUNK (kas00) to cover a sailor collar and lower shirt back (matching retail
+// kas01's 5th lower-back bone-0 ellipsoid + enlarged upper-back collar ellipsoid and culling sphere). Works on Kokoro's
+// hak00 chunk and on Lei Fang's rebuilt one as well: the first ellipsoid on the spine grows, the shoulders' stay.
+std::vector<uint8_t> ExpandSailorBackSpares(std::span<const uint8_t> spare);
+
+// Expand the centered upper-chest bone-0 ellipsoid in rebuilt Lei Fang SPARE_CHUNK forward in +Z so front hair strands
+// clear a high tank-top neckline trim (vle_tk_d) without clipping or flickering in character select.
+std::vector<uint8_t> ExpandFrontChestSpares(std::span<const uint8_t> spare);
+
 }  // namespace doa4::suitconv::hair

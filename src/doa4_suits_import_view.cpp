@@ -36,6 +36,7 @@ void Section(Flow& flow, const DrawHooks& hooks) {
     if (ImGui::SmallButton("Clear##suits")) flow.Clear();
   }
   Wrapped(std::string(kUnlockNote));
+  Wrapped("Also imports Head, Eyes, and Feet accessories when itm.afs is present.");
 }
 
 }  // namespace
@@ -69,7 +70,20 @@ void DrawSuitImport(Flow& flow, const DrawHooks& hooks) {
       const bool good = flow.result() && (flow.result()->outcome == suitconv::Outcome::kImported ||
                                           flow.result()->outcome == suitconv::Outcome::kImportedWithSkips ||
                                           flow.result()->outcome == suitconv::Outcome::kSwapPending);
-      for (const std::string& line : flow.ResultLines()) Wrapped(line, good ? &green : &red);
+      const ImVec4 amber(1.0f, 0.8f, 0.4f, 1.0f);
+      const auto* acc = (flow.result() && flow.result()->accessories) ? &*flow.result()->accessories : nullptr;
+      const bool acc_warn = good && acc &&
+                            (acc->status == acc::AccJobStatus::kSkippedNoItm ||
+                             acc->status == acc::AccJobStatus::kWrongDisc ||
+                             acc->status == acc::AccJobStatus::kReadError ||
+                             acc->status == acc::AccJobStatus::kFailed);
+      for (const std::string& line : flow.ResultLines()) {
+        const ImVec4* col = good ? &green : &red;
+        if (acc_warn && (line.rfind("Accessories", 0) == 0 || line.find("Accessories skipped") != std::string::npos)) {
+          col = &amber;
+        }
+        Wrapped(line, col);
+      }
       if (flow.auto_start()) {
         hooks.start_game();
         ImGui::TextUnformatted("Starting...");

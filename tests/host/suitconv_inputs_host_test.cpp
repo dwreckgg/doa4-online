@@ -6,7 +6,7 @@
 // gated by environment variables (each prints "<group>: SKIPPED (<VAR> unset)" when its variable is unset):
 //   real_disc    DOA4_SUITCONV_DISC      one path: the DOAX2 USA ISO, or the folder it was extracted to; 134/134 entries
 //   real_game    DOA4_SUITCONV_GAME_DIR  the DOA4 game folder (chrone.afs, chrtwo.afs, chrthree.afs); 21/21 entries
-//   real_oracle  DOA4_SUITCONV_ORACLE040_DIR  the 0.4.0 oracle's folder (its SHA1SUMS.txt, pinned, and its manifest.txt,
+//   real_oracle  DOA4_SUITCONV_ORACLE042_DIR  the 0.4.2 oracle's folder (its SHA1SUMS.txt, pinned, and its manifest.txt,
 //                                          checked against it): the reference sizes and SHA-1s of the 58 suits equal it;
 //                                          with DOA4_SUITCONV_BUST_FILE (the reference converter's bust strengths, a JSON
 //                                          file of <design>_<colour> -> [down, up]) also the bust strengths equal it
@@ -16,6 +16,7 @@
 
 #include "../../src/doa4_suitconv_recipe.h"
 #include "../../src/doa4_suitconv_inputs.h"
+#include "../../src/doa4_costumes.h"
 #include "../../src/doa4_suits_picks.h"
 #include "suitconv_synth.h"
 
@@ -126,8 +127,8 @@ struct ExpectGirl {
 static void TestRecipeMatchesPicks() {
   Group("recipe_matches_picks");
   const auto suits = Suits();
-  CK(suits.size() == 58);
-  CK(std::size(pk::kRows) == 58);
+  CK(suits.size() == 367);
+  CK(std::size(pk::kRows) == 367);
   CK(suits.size() == std::size(pk::kRows));
   for (size_t i = 0; i < suits.size() && i < std::size(pk::kRows); ++i) {
     const SuitRecipe& s = suits[i];
@@ -137,33 +138,65 @@ static void TestRecipeMatchesPicks() {
     // The girl is the picks table's character, not the design's prefix.
     CKF(std::string(s.girl) == GirlOfChar(r.character), "row %zu girl %s vs char %d", i, s.girl, r.character);
   }
-  // Prefix is not the girl: three of the first 34 suits are worn by another girl than their design's prefix says, and four
-  // of the 24 extra ones (found by design and colour: a missing row fails its check).
-  const auto girl_of = [&](const char* design, int colour) -> std::string {
+  // Every suit is on the girl its design is named for (the seven copies on another girl were removed 2026-12-23), but for
+  // the Chinese dress and the sailor uniform, which DOAX2 keeps as one file per body type: those are converted from the
+  // named girl's own disc files. Item 228-232 and 203-204 of the shop table say who wears which.
+  const std::map<std::pair<std::string, std::string>, int> shared = {
+      {{"vay", "vks_on_p"}, 5}, {{"vay", "vks_sk_f"}, 2}, {{"vht", "vle_on_i"}, 5}, {{"vco", "vle_on_i"}, 5},
+      {{"vco", "vht_sk_k"}, 2}, {{"vls", "vhe_on_r"}, 5}, {{"vls", "vhe_sk_i"}, 2}, {{"vle", "vht_sk_k"}, 2}};
+  std::map<std::pair<std::string, std::string>, int> on_another;
+  for (const SuitRecipe& s : suits) {
+    if (std::string(s.design).substr(0, 3) == s.girl) continue;
+    ++on_another[{s.girl, s.design}];
+    const SuitRecipe* owner = nullptr;
+    for (const SuitRecipe& o : suits) {
+      if (std::string(o.design).substr(0, 3) == o.girl && std::string(o.design) == s.design && o.colour == s.colour) owner = &o;
+    }
+    CKF(owner && owner->arc == s.arc && owner->tpr_index == s.tpr_index, "%s c%d on %s is not the owner's disc file", s.design,
+        s.colour, s.girl);
+    // Fitted to the wearer: not the owner's bytes under another name.
+    CKF(owner && std::string(owner->out_tpr_sha1) != s.out_tpr_sha1 && std::string(owner->out_cat_sha1) != s.out_cat_sha1,
+        "%s c%d on %s is the owner's file", s.design, s.colour, s.girl);
+  }
+  CK(on_another == shared);
+  // Every girl has both: five colours of the dress, two of the uniform.
+  const std::set<std::string> dresses = {"vks_on_p", "vle_on_i", "vhe_on_r", "vcr_on_u", "vtn_on_s"};
+  const std::set<std::string> sailors = {"vks_sk_f", "vht_sk_k", "vhe_sk_i", "vcr_sk_l", "vtn_sk_j"};
+  for (const GirlRecipe& g : Girls()) {
+    std::set<int> dress, sailor;
+    for (const SuitRecipe& s : suits) {
+      if (std::string(s.girl) != g.girl) continue;
+      if (dresses.count(s.design)) dress.insert(s.colour);
+      if (sailors.count(s.design)) sailor.insert(s.colour);
+    }
+    CKF((dress == std::set<int>{0, 1, 2, 3, 4} && sailor == std::set<int>{0, 1}), "%s: %zu dresses, %zu uniforms", g.girl,
+        dress.size(), sailor.size());
+  }
+  const auto has_row = [&](const char* girl, const char* design, int colour) -> bool {
     for (const SuitRecipe& s : suits)
-      if (std::string(s.design) == design && s.colour == colour) return s.girl;
-    return "(no row)";
+      if (std::string(s.girl) == girl && std::string(s.design) == design && s.colour == colour) return true;
+    return false;
   };
-  CK(girl_of("vle_hn_a", 0) == "vks" && girl_of("vay_wi_c", 1) == "vls" && girl_of("vtn_on_m", 1) == "vcr");
-  CK(girl_of("vhe_on_l", 0) == "vco" && girl_of("vhe_on_l", 2) == "vhe" && girl_of("vhe_on_l", 1) == "(no row)");
-  CK(std::string(suits[10].design) == "vks_wi_b" && std::string(suits[10].girl) == "vht");
-  CK(std::string(suits[13].design) == "vhe_on_c" && std::string(suits[13].girl) == "vco");
-  CK(std::string(suits[33].design) == "vls_on_b" && std::string(suits[33].girl) == "vtn");
+  // The owners keep theirs, the same colours included.
+  CK(has_row("vks", "vks_wi_b", 0) && has_row("vhe", "vhe_on_c", 0) && has_row("vhe", "vhe_on_l", 0) &&
+     has_row("vls", "vls_on_b", 1) && has_row("vle", "vle_hn_a", 0) && has_row("vay", "vay_wi_c", 1) &&
+     has_row("vtn", "vtn_on_m", 1));
+  CK(std::string(suits[10].design) == "vco_cs_i" && std::string(suits[10].girl) == "vco");
+  CK(std::string(suits[30].design) == "vtn_sh_c" && std::string(suits[31].design) == "vks_sp_d");
   CK(std::string(suits[0].design) == "vks_ch_d" && suits[0].arc == ArcId::kWertwo && suits[0].tpr_index == 26);
-  CK(std::string(suits[33].design) == "vls_on_b" && suits[33].arc == ArcId::kWertwo && suits[33].tpr_index == 242);
-  CK(suits[20].colour == 1 && suits[27].colour == 2 && suits[33].colour == 1);
+  CK(suits[18].colour == 1 && suits[25].colour == 2);  // vls_on_j, vle_on_i
 
   // The girls: nine, with the per-girl table's budgets and options.
   static const ExpectGirl kGirls[] = {
-      {"vks", 5, 2, ArcId::kChrone, 51, ArcId::kChrone, 51, 0xA00000, 0x200000, false, false, false, true},
-      {"vay", 13, 10, ArcId::kChrtwo, 116, ArcId::kChrtwo, 116, 0x900000, 0x200000, false, false, false, false},
-      {"vht", 21, 16, ArcId::kChrthree, 72, ArcId::kChrthree, 72, 0xC00000, 0x200000, false, false, false, false},
-      {"vco", 10, 6, ArcId::kChrtwo, 40, ArcId::kChrtwo, 40, 0xCB0000, 0x300000, false, false, false, true},
-      {"vhe", 7, 4, ArcId::kChrtwo, 20, ArcId::kChrtwo, 20, 0xFA0000, 0x200000, false, false, false, false},
-      {"vls", 15, 12, ArcId::kChrthree, 10, ArcId::kChrthree, 10, 0xC00000, 0x200000, false, false, false, false},
-      {"vcr", 20, 14, ArcId::kChrthree, 54, ArcId::kChrthree, 54, 0xC40000, 0x200000, false, false, false, false},
-      {"vle", 12, 8, ArcId::kChrtwo, 102, ArcId::kChrtwo, 102, 0xC00000, 0x200000, true, false, false, true},
-      {"vtn", 1, 0, ArcId::kChrone, 11, ArcId::kChrone, 13, 0x1400000, 0x400000, false, true, true, false},
+      {"vks", 5, 2, ArcId::kChrone, 51, ArcId::kChrone, 51, 0x1200000, 0x200000, false, false, false, true},
+      {"vay", 13, 10, ArcId::kChrtwo, 116, ArcId::kChrtwo, 116, 0x1200000, 0x200000, false, false, false, false},
+      {"vht", 21, 16, ArcId::kChrthree, 72, ArcId::kChrthree, 72, 0x1200000, 0x200000, false, false, false, false},
+      {"vco", 10, 6, ArcId::kChrtwo, 40, ArcId::kChrtwo, 40, 0x1100000, 0x300000, false, false, false, true},
+      {"vhe", 7, 4, ArcId::kChrtwo, 20, ArcId::kChrtwo, 20, 0x11A0000, 0x200000, false, false, false, false},
+      {"vls", 15, 12, ArcId::kChrthree, 10, ArcId::kChrthree, 10, 0xE00000, 0x200000, false, false, false, false},
+      {"vcr", 20, 14, ArcId::kChrthree, 54, ArcId::kChrthree, 54, 0x1200000, 0x200000, false, false, false, false},
+      {"vle", 12, 8, ArcId::kChrtwo, 102, ArcId::kChrtwo, 102, 0x1200000, 0x200000, true, false, false, true},
+      {"vtn", 1, 0, ArcId::kChrone, 11, ArcId::kChrone, 13, 0x1600000, 0x400000, false, true, true, false},
   };
   const auto girls = Girls();
   CK(girls.size() == 9);
@@ -198,20 +231,28 @@ static void TestRecipeMatchesPicks() {
     CKF(g && g->character == pk::kRows[i].character, "row %zu girl's charId", i);
   }
 
-  // Per-design options (the plan's paragraph), each suit checked against its design's rule.
-  const std::set<std::string> port = {"vhe_sk_a", "vco_sk_c", "vle_on_i", "vcr_cm_c", "vtn_sh_c"};
+  // Per-design options (Wave 1: vco_sk_c and vhe_sk_a alternate cover-up on even colours vs bikini-only on odd colours;
+  // Wave 2: 13 authored-cloth designs, with the 4 qipaos matching vle_on_i's leg collider / unstick / margin settings).
+  const std::set<std::string> port = {"vhe_sk_a", "vco_sk_c", "vle_on_i", "vcr_cm_c", "vtn_sh_c",
+                                      "vks_on_p", "vks_sk_f", "vht_sk_k", "vht_sp_g", "vco_cs_j",
+                                      "vhe_on_r", "vhe_sh_a", "vhe_sk_i", "vcr_on_u", "vcr_sk_l",
+                                      "vle_tk_d", "vtn_on_s", "vtn_sk_j"};
   const std::set<std::string> gen = {"vks_on_o", "vle_sk_h"};
-  const std::set<std::string> unstick = {"vle_on_i", "vle_sk_h", "vcr_cm_c"};
-  const std::set<std::string> fit = {"vco_sk_c", "vle_on_i", "vcr_cm_c"};
+  const std::set<std::string> unstick = {"vle_on_i", "vle_sk_h", "vcr_cm_c",
+                                         "vks_on_p", "vhe_on_r", "vcr_on_u", "vtn_on_s"};
+  const std::set<std::string> fit = {"vco_sk_c", "vle_on_i", "vcr_cm_c",
+                                     "vks_on_p", "vhe_on_r", "vcr_on_u", "vtn_on_s"};
+  const std::set<std::string> qipao = {"vle_on_i", "vks_on_p", "vhe_on_r", "vcr_on_u", "vtn_on_s"};
   int n_port = 0, n_gen = 0, n_unstick = 0, n_fit = 0;
   for (const SuitRecipe& s : suits) {
     const std::string d = s.design;
-    CKF(s.port_cloth == (port.count(d) != 0), "%s port_cloth", s.design);
-    CKF(s.gen_cloth == (gen.count(d) != 0), "%s gen_cloth", s.design);
-    CKF(s.unstick_cloth == (unstick.count(d) != 0), "%s unstick_cloth", s.design);
-    CKF(s.fit_leg_colliders == (fit.count(d) != 0), "%s fit_leg_colliders", s.design);
-    CKF(SameBits(s.back_margin, d == "vle_on_i" ? 0.012 : 0.0), "%s back_margin", s.design);
-    CKF(SameBits(s.sink_hamstrings, d == "vle_on_i" ? 0.008 : 0.0), "%s sink_hamstrings", s.design);
+    const bool has_coverup = (d != "vco_sk_c" && d != "vhe_sk_a") || (s.colour % 2 == 0);
+    CKF(s.port_cloth == (port.count(d) != 0 && has_coverup), "%s c%d port_cloth", s.design, s.colour);
+    CKF(s.gen_cloth == (gen.count(d) != 0), "%s c%d gen_cloth", s.design, s.colour);
+    CKF(s.unstick_cloth == (unstick.count(d) != 0), "%s c%d unstick_cloth", s.design, s.colour);
+    CKF(s.fit_leg_colliders == (fit.count(d) != 0 && has_coverup), "%s c%d fit_leg_colliders", s.design, s.colour);
+    CKF(SameBits(s.back_margin, qipao.count(d) ? 0.012 : 0.0), "%s back_margin", s.design);
+    CKF(SameBits(s.sink_hamstrings, qipao.count(d) ? 0.008 : 0.0), "%s sink_hamstrings", s.design);
     CKF(SameBits(s.strap_fade, d == "vcr_cm_c" ? 0.035 : 0.0), "%s strap_fade", s.design);
     n_port += s.port_cloth;
     n_gen += s.gen_cloth;
@@ -221,16 +262,63 @@ static void TestRecipeMatchesPicks() {
     CKF(s.out_tpr_size > 0 && s.out_cat_size > 0 && IsSha1(s.out_tpr_sha1) && IsSha1(s.out_cat_sha1), "%s outputs",
         s.design);
   }
-  CK(n_port == 5 && n_gen == 2 && n_unstick == 3 && n_fit == 3);  // the sets above are all present among the 58
-  CK(kConverterWord == "proto-2c");  // Kokoro vco_cs_i head_fit ear fix, so proto-2b imports are told to re-import
+  CK(n_port == 87 && n_gen == 8 && n_unstick == 51 && n_fit == 52);  // the sets above across all 367 suits
+  CK(kConverterWord == "proto-4e");  // proto-4d plus Kokoro's vco_cs_i ear fit, so proto-4d and older imports are told to re-import
+}
+
+// Every converted suit fits the room the running game gives it: her retail body / head-part split (the image's table at
+// kSplitTable), raised where kSuitSplitOverrides has an entry. A suit over it is left out of her costume list with only a log
+// line ("the model file is ... over her budget"), which no conversion check sees: proto-4c's vco_cs_j was 0xCCF000 and
+// 0xCE0000 bytes against Kokoro's 0xCB0000. A raised split still leaves room for her largest retail head part.
+static void TestSuitsFitTheGameBudgets() {
+  Group("suits_fit_the_game_budgets");
+  struct Retail {
+    const char* girl;
+    uint32_t character;
+    uint64_t tpr, cat, largest_head;  // {0, 0} = no head part: the body has the whole budget
+  };
+  constexpr Retail kRetail[] = {
+      {"vks", 5, 0xA00000, 0x200000, 5144576},  {"vay", 13, 0x900000, 0x200000, 2394112},
+      {"vht", 21, 0xC00000, 0x200000, 3235840}, {"vco", 10, 0xCB0000, 0x300000, 7317504},
+      {"vhe", 7, 0xFA0000, 0x200000, 0},        {"vls", 15, 0xC00000, 0x200000, 0},
+      {"vcr", 20, 0xC40000, 0x200000, 3287040}, {"vtn", 1, 0, 0, 0},
+      {"vle", 12, 0xC00000, 0x200000, 4200448},
+  };
+  namespace co = doa4::costumes;
+  size_t checked = 0;
+  for (const Retail& r : kRetail) {
+    const GirlRecipe* girl = nullptr;
+    for (const GirlRecipe& g : Girls()) {
+      if (std::string(g.girl) == r.girl) girl = &g;
+    }
+    CKF(girl && uint32_t(girl->character) == r.character, "%s character", r.girl);
+    const co::Split* raised = co::SuitSplitOverrideFor(r.character);
+    uint64_t tpr = r.tpr ? r.tpr : co::kWholeTpr, cat = r.cat ? r.cat : co::kWholeCat;
+    if (raised) {
+      CKF(r.largest_head != 0, "%s: a raised split needs her largest head part here", r.girl);
+      CKF(raised->tpr >= tpr && raised->cat >= cat, "%s: the raised split is smaller than retail's", r.girl);
+      CKF(co::kWholeTpr - raised->tpr >= r.largest_head, "%s: no room for her largest head part", r.girl);
+      tpr = raised->tpr;
+      cat = raised->cat;
+    }
+    for (const SuitRecipe& s : Suits()) {
+      if (std::string(s.girl) != r.girl) continue;
+      ++checked;
+      CKF(s.out_tpr_size <= tpr, "%s c%d: the model file is %llu bytes, her budget %llu", s.design, s.colour,
+          (unsigned long long)s.out_tpr_size, (unsigned long long)tpr);
+      CKF(s.out_cat_size <= cat, "%s c%d: the .cat file is %llu bytes, her budget %llu", s.design, s.colour,
+          (unsigned long long)s.out_cat_size, (unsigned long long)cat);
+    }
+  }
+  CKF(checked == Suits().size(), "%zu of %zu suits checked", checked, Suits().size());
 }
 
 static void TestEntryTablesComplete() {
   Group("entry_tables_complete");
   const auto disc = DiscEntries();
   const auto game = GameEntries();
-  CK(disc.size() == 134);
-  CK(CheckedDiscEntries().size() == 138);
+  CK(disc.size() == 696);
+  CK(CheckedDiscEntries().size() == 700);
   CK(game.size() == 21);
   std::set<std::pair<int, uint32_t>> seen;
   uint64_t bytes = 0;
@@ -240,8 +328,8 @@ static void TestEntryTablesComplete() {
     CKF(IsSha1(e.sha1), "%s sha1", EntryLabel(e).c_str());
     bytes += e.size;
   }
-  CK(seen.size() == 134);
-  CKF(bytes == 425675768u, "disc bytes %llu", (unsigned long long)bytes);
+  CK(seen.size() == 696);
+  CKF(bytes == 2339817908u, "disc bytes %llu", (unsigned long long)bytes);
   seen.clear();
   bytes = 0;
   for (const EntryRef& e : game) {
@@ -253,15 +341,27 @@ static void TestEntryTablesComplete() {
   CK(seen.size() == 21);
   CKF(bytes == 111611696u, "game bytes %llu", (unsigned long long)bytes);
 
-  // The tables agree with each other: the 18 bodies, then the suits' .tpr and .cat in picks order.
+  // The tables agree with each other: 18 bodies, then the .tpr/.cat pairs of the 339 disc files the 367 suits are made from
+  // (696 total; the 28 shared costumes read another girl's pair, so they add none). The first 58 pairs are the
+  // first import's, which also held seven suits on a second girl; their entries stay, since the owners' suits read them.
   const auto suits = Suits();
   const auto girls = Girls();
-  CK(disc.size() == 18 + 2 * suits.size());
-  for (size_t i = 0; i < suits.size() && 18 + 2 * i + 1 < disc.size(); ++i) {
+  std::set<std::pair<int, uint32_t>> unique_suit_tprs;
+  for (const SuitRecipe& s : suits) unique_suit_tprs.insert({int(s.arc), s.tpr_index});
+  CK(unique_suit_tprs.size() == 339);
+  CK(disc.size() == 18 + 2 * unique_suit_tprs.size());
+  size_t in_order = 0;  // the table's first 51 suits are in the pairs' order, with the seven removed ones' pairs between them
+  for (size_t i = 0; i < 58 && in_order < 51 && 18 + 2 * i + 1 < disc.size(); ++i) {
     const EntryRef& t = disc[18 + 2 * i];
     const EntryRef& c = disc[18 + 2 * i + 1];
-    CKF(t.arc == suits[i].arc && t.index == suits[i].tpr_index && c.arc == t.arc && c.index == t.index + 1,
-        "suit %s entries", suits[i].design);
+    CKF(c.arc == t.arc && c.index == t.index + 1, "pair %zu is no .tpr and .cat", i);
+    if (t.arc == suits[in_order].arc && t.index == suits[in_order].tpr_index) ++in_order;
+  }
+  CKF(in_order == 51, "only %zu of the first 51 suits are in the pairs' order", in_order);
+  for (const SuitRecipe& s : suits) {
+    const EntryRef* t = FindIn(disc, s.arc, s.tpr_index);
+    const EntryRef* c = FindIn(disc, s.arc, s.tpr_index + 1);
+    CKF(t && c, "suit %s %d entries in the disc table", s.design, s.colour);
   }
   for (const GirlRecipe& g : girls) {
     const EntryRef* t = FindIn(disc, ArcId::kChr, g.body_index);
@@ -290,23 +390,32 @@ static void TestEntryTablesComplete() {
      std::string(GenBend().sha1) == "00b02a74e4c93171b681e23daad29d9c5b2ad1c8" && GenBend().size == 650768);
   CK(EntryLabel(GenDonor()) == "werone 283");
 
-  // X040: the fix entries live in tables of their own (so the layout above stays true), written out here by hand;
-  // the SHA-1s are the ones ledger X040-E40 hashed from the archives.
+  // X040 + X042: the fix entries live in tables of their own (so the layout above stays true), written out here by hand;
+  // the X040 SHA-1s are from ledger X040-E40 and the X042 chrtwo sheet refs are verified against chrtwo.afs.
   const auto fg = FixGameEntries();
   const auto fd = FixDiscEntries();
-  CK(fg.size() == 4 && fd.size() == 4);
+  CK(fg.size() == 9 && fd.size() == 4);
+  CK(CheckedGameEntries().size() == 30);
   const EntryRef want_g[] = {{ArcId::kChrthree, 104, 4048896, "a500f93524659c552873126e17c4e7eee66070e4"},
                              {ArcId::kChrthree, 138, 2394112, "e5159b5e1a12a2a8a7d961150006cb38b1719b99"},
                              {ArcId::kChrthree, 152, 3287040, "64a5378821ee649da9e0926a7bc67cbc644c84b1"},
+                             {ArcId::kChrtwo, 94, 11364352, "793a96fe9b9b76fc7ed11b8480427812caae9214"},
+                             {ArcId::kChrtwo, 95, 864912, "a75efa65c50513940df28f6949510e40f75e3dd2"},
+                             {ArcId::kChrtwo, 125, 694112, "259ef60239cbc62935bcde7670a6ec989f2d7bae"},
+                             {ArcId::kChrtwo, 122, 6715392, "c5513f2a9e6ce0ea262b0559d289f8ac76953a67"},
+                             {ArcId::kChrtwo, 123, 730448, "b29d7afe686119360b2951add892f4c5ded7bced"},
                              {ArcId::kChrthree, 164, 7317504, "4d36c87cf6a3d9d621bd87d377717d48b6aba997"}};
   const EntryRef want_d[] = {{ArcId::kChr, 22, 5457920, "05e9c201ea125a18f86b1f9df127c03b14466e39"},
                              {ArcId::kChr, 72, 3971072, "5bb8bdf0e6cad300c1ce7eb0621631fa46a14b09"},
                              {ArcId::kChr, 53, 582176, "462c810dcc15ccab5bb0cf94408f812db8a90b54"},
                              {ArcId::kChr, 46, 7256064, "0ee76c6a414d6b944110cb08ebb319cf64e8a9db"}};
-  for (size_t i = 0; i < 4; ++i) {
-    CKF(i < fg.size() && SameEntry(fg[i], want_g[i]), "fix game entry %zu", i);
-    CKF(i < fd.size() && SameEntry(fd[i], want_d[i]), "fix disc entry %zu", i);
-  }
+  for (size_t i = 0; i < 9; ++i) CKF(i < fg.size() && SameEntry(fg[i], want_g[i]), "fix game entry %zu", i);
+  for (size_t i = 0; i < 4; ++i) CKF(i < fd.size() && SameEntry(fd[i], want_d[i]), "fix disc entry %zu", i);
+  CK(SameEntry(LeiRefTpr(), want_g[3]));
+  CK(SameEntry(LeiRefCat(), want_g[4]));
+  CK(SameEntry(AyaCoeffCat(), want_g[5]));
+  CK(SameEntry(AyaRefTpr(), want_g[6]));
+  CK(SameEntry(AyaRefCat(), want_g[7]));
   for (const EntryRef& e : fg) {
     CKF(!ArcIsDisc(e.arc) && !FindIn(game, e.arc, e.index), "%s: a game archive, not in GameEntries()", EntryLabel(e).c_str());
   }
@@ -913,8 +1022,8 @@ static void TestRealDisc() {
   for (const std::string& m : c.mismatched) std::printf("  mismatched: %s\n", m.c_str());
   CKF(c.status == InputStatus::kOk, "status %d (%s)", int(c.status), c.detail.c_str());
   CK(c.mismatched.empty());
-  CK(n == 134);
-  CKF(c.bytes_checked == 425675768u, "bytes %llu", (unsigned long long)c.bytes_checked);
+  CK(n == 696);
+  CKF(c.bytes_checked == 2339817908u, "bytes %llu", (unsigned long long)c.bytes_checked);
   CK(monotonic && last == c.bytes_checked);
   // Read of one entry (re-hashed) and of the donor of the generated cloth.
   const auto d = TryRead(*set, GenDonor());
@@ -966,8 +1075,10 @@ static void TestRealGame() {
               (unsigned long long)fc.bytes_checked);
   for (const std::string& m : fc.mismatched) std::printf("  mismatched: %s\n", m.c_str());
   CKF(fc.status == InputStatus::kOk && fc.mismatched.empty(), "fix status %d (%s)", int(fc.status), fc.detail.c_str());
-  CK(fn == 4 && FixGameEntries().size() == 4);
-  CKF(fc.bytes_checked == 4048896u + 2394112u + 3287040u + 7317504u, "fix bytes %llu", (unsigned long long)fc.bytes_checked);
+  CK(fn == 9 && FixGameEntries().size() == 9);
+  CKF(fc.bytes_checked ==
+          4048896u + 2394112u + 3287040u + 11364352u + 864912u + 694112u + 6715392u + 730448u + 7317504u,
+      "fix bytes %llu", (unsigned long long)fc.bytes_checked);
 }
 
 static bool ReadText(const fs::path& p, std::string* out) {
@@ -1017,8 +1128,8 @@ static bool ParseBust(const std::string& text, std::map<std::string, std::pair<d
   }
 }
 
-static constexpr const char* kOracle040Sums =
-    "07b838c2ddfdc694be405b228185a3bc776c6874";  // oracle_058: the 34 of oracle_040 and the 24 extra suits (X040 Task 10c)
+static constexpr const char* kOracle042Sums =
+    "d29d9db07ffa8d09bf9dc9d53318dc2dc9bcce23";  // oracle_042: 58 suits at kX042 (Stage 2)
 
 // name -> SHA-1 of <dir>/SHA1SUMS.txt ("<sha1> *<name>" lines), after its own SHA-1 is checked against `pinned`. Empty on a
 // miss.
@@ -1039,12 +1150,12 @@ static std::map<std::string, std::string> ReadSums(const fs::path& dir, const ch
 }
 
 static void TestRealOracle() {
-  const char* dir = Env("DOA4_SUITCONV_ORACLE040_DIR");
-  if (!dir) return SkipGroup("real_oracle", "DOA4_SUITCONV_ORACLE040_DIR");
+  const char* dir = Env("DOA4_SUITCONV_ORACLE042_DIR");
+  if (!dir) return SkipGroup("real_oracle", "DOA4_SUITCONV_ORACLE042_DIR");
   Group("real_oracle");
   std::printf("oracle: %s\n", dir);
   const fs::path oracle(dir);
-  const std::map<std::string, std::string> sums = ReadSums(oracle, kOracle040Sums);
+  const std::map<std::string, std::string> sums = ReadSums(oracle, kOracle042Sums);
   const auto sum_of = [&](const std::string& name) {
     const auto it = sums.find(name);
     return it == sums.end() ? std::string() : it->second;
@@ -1085,7 +1196,7 @@ static void TestRealOracle() {
   CK(line == "doax2-suits 1");
   std::getline(in, line);
   // The converter line is the one line not compared with the importer (Task 6c): the word is a build marker, not converter
-  // output, and the oracle's word (x040-oracle) is not kConverterWord. It must still be one well-formed
+  // output, and the oracle's word (x042-oracle) is not kConverterWord. It must still be one well-formed
   // "converter <word>" line; every suit line below is compared field by field.
   CKF(line.rfind("converter ", 0) == 0 && line.size() > 10 && line.find_first_of(" \t\r", 10) == std::string::npos,
       "oracle converter line '%s'", line.c_str());
@@ -1120,6 +1231,7 @@ int main() {
   bool made = false;
   try {
     TestRecipeMatchesPicks();
+    TestSuitsFitTheGameBudgets();
     TestEntryTablesComplete();
     const Synth s;
     fs::create_directories(f.root);
@@ -1153,6 +1265,164 @@ int main() {
     TestCancel(s);
     TestReadAfterChangeThrows(s, f);
     TestEightThreads(s, f);
+    {
+      using namespace doa4::suitconv;
+      const auto check = [&](bool cond, const char* msg) {
+        ++g_checks;
+        if (!cond) {
+          ++g_failures;
+          std::printf("FAIL optional_itm: %s\n", msg);
+        }
+      };
+      const auto write_bin = [&](const fs::path& p, const std::vector<uint8_t>& data) {
+        fs::create_directories(p.parent_path());
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        check(static_cast<bool>(out), "open temp archive");
+        if (!data.empty()) {
+          out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        }
+        out.flush();
+        check(static_cast<bool>(out), "flush temp archive");
+      };
+      const auto put32 = [](std::vector<uint8_t>& dst, size_t off, uint32_t v) {
+        for (size_t i = 0; i < 4; ++i) dst[off + i] = static_cast<uint8_t>((v >> (8 * i)) & 0xFFu);
+      };
+      const auto make_single_afs = [&](const std::string& payload) {
+        const size_t data_off = 0x800;
+        const size_t padded = ((payload.size() + 2047u) / 2048u) * 2048u;
+        const size_t names_off = data_off + (padded == 0 ? 2048u : padded);
+        const size_t total = ((names_off + 48u + 2047u) / 2048u) * 2048u;
+        std::vector<uint8_t> buf(total, 0);
+        buf[0] = 'A';
+        buf[1] = 'F';
+        buf[2] = 'S';
+        buf[3] = 0;
+        put32(buf, 4, 1u);
+        put32(buf, 8, static_cast<uint32_t>(data_off));
+        put32(buf, 12, static_cast<uint32_t>(payload.size()));
+        for (size_t i = 0; i < payload.size(); ++i) buf[data_off + i] = static_cast<uint8_t>(payload[i]);
+        put32(buf, 16, static_cast<uint32_t>(names_off));
+        put32(buf, 20, 48u);
+        buf[names_off] = 'e';
+        buf[names_off + 1] = '0';
+        return buf;
+      };
+
+      const fs::path opt_root = fs::temp_directory_path() / "doa4_suitconv_inputs_optional_itm";
+      std::error_code opt_ec;
+      fs::remove_all(opt_root, opt_ec);
+
+      const std::string kPayload = "DOAX2_OPT_ITM";
+      constexpr const char* kPayloadSha1 = "7abcaad64808ca223343c8d6d744d09b8f855273";
+      const std::vector<uint8_t> afs_bytes = make_single_afs(kPayload);
+      const std::vector<EntryRef> disc_refs{
+          EntryRef{ArcId::kChr, 0, kPayload.size(), kPayloadSha1},
+          EntryRef{ArcId::kWerone, 0, kPayload.size(), kPayloadSha1},
+          EntryRef{ArcId::kWertwo, 0, kPayload.size(), kPayloadSha1},
+      };
+      const std::vector<EntryRef> game_refs{
+          EntryRef{ArcId::kChrone, 0, kPayload.size(), kPayloadSha1},
+      };
+      const std::vector<EntryRef> itm_refs{
+          EntryRef{ArcId::kItm, 0, kPayload.size(), kPayloadSha1},
+      };
+      const fs::path game_dir = opt_root / "game";
+      write_bin(game_dir / "chrone.afs", afs_bytes);
+
+      // 1) Absent itm.afs: CheckDisc succeeds, HasArchive(kItm) is false, CheckOptionalArchive is kNoArchives.
+      {
+        const fs::path d = opt_root / "absent";
+        write_bin(d / "chr.afs", afs_bytes);
+        write_bin(d / "werone.afs", afs_bytes);
+        write_bin(d / "wertwo.afs", afs_bytes);
+        std::string open_err;
+        auto opt_set = InputSet::Open(d, game_dir, disc_refs, game_refs, &open_err);
+        check(opt_set != nullptr, open_err.c_str());
+        if (opt_set) {
+          check(opt_set->HasArchive(ArcId::kChr), "absent: has chr");
+          check(!opt_set->HasArchive(ArcId::kItm), "absent: !has itm");
+          CancelToken cancel;
+          check(opt_set->CheckDisc(cancel, {}).status == InputStatus::kOk, "absent: CheckDisc ok");
+          const InputCheck ic = opt_set->CheckOptionalArchive(ArcId::kItm, itm_refs, cancel, {});
+          check(ic.status == InputStatus::kNoArchives, "absent: CheckOptionalArchive kNoArchives");
+        }
+      }
+
+      // 2) Present valid itm.afs + bad-arc check.
+      {
+        const fs::path d = opt_root / "present";
+        write_bin(d / "chr.afs", afs_bytes);
+        write_bin(d / "werone.afs", afs_bytes);
+        write_bin(d / "wertwo.afs", afs_bytes);
+        write_bin(d / "itm.afs", afs_bytes);
+        std::string open_err;
+        auto opt_set = InputSet::Open(d, game_dir, disc_refs, game_refs, &open_err);
+        check(opt_set != nullptr, open_err.c_str());
+        if (opt_set) {
+          check(opt_set->HasArchive(ArcId::kItm), "present: has itm");
+          CancelToken cancel;
+          uint64_t last_bytes = 0;
+          const InputCheck ic = opt_set->CheckOptionalArchive(
+              ArcId::kItm, itm_refs, cancel, [&](uint64_t b) {
+                check(b >= last_bytes, "present: monotonic");
+                last_bytes = b;
+              });
+          check(ic.status == InputStatus::kOk, "present: CheckOptionalArchive ok");
+          check(ic.bytes_checked == kPayload.size(), "present: bytes_checked");
+
+          const std::vector<EntryRef> bad_arc{EntryRef{ArcId::kChr, 0, kPayload.size(), kPayloadSha1}};
+          const InputCheck bad = opt_set->CheckOptionalArchive(ArcId::kItm, bad_arc, cancel, {});
+          check(bad.status == InputStatus::kMismatch, "bad-arc: kMismatch");
+          check(!bad.mismatched.empty(), "bad-arc: mismatched populated");
+          check(bad.detail.find("does not belong to") != std::string::npos, "bad-arc: detail");
+        }
+      }
+
+      // 3) Corrupt entry bytes inside itm.afs: CheckDisc still kOk, CheckOptionalArchive is kMismatch.
+      {
+        const fs::path d = opt_root / "corrupt";
+        write_bin(d / "chr.afs", afs_bytes);
+        write_bin(d / "werone.afs", afs_bytes);
+        write_bin(d / "wertwo.afs", afs_bytes);
+        std::vector<uint8_t> corrupt_itm = afs_bytes;
+        corrupt_itm[0x800] ^= 0x42u;
+        write_bin(d / "itm.afs", corrupt_itm);
+        std::string open_err;
+        auto opt_set = InputSet::Open(d, game_dir, disc_refs, game_refs, &open_err);
+        check(opt_set != nullptr, open_err.c_str());
+        if (opt_set) {
+          check(opt_set->HasArchive(ArcId::kItm), "corrupt: has itm");
+          CancelToken cancel;
+          check(opt_set->CheckDisc(cancel, {}).status == InputStatus::kOk, "corrupt: CheckDisc ok");
+          const InputCheck ic = opt_set->CheckOptionalArchive(ArcId::kItm, itm_refs, cancel, {});
+          check(ic.status == InputStatus::kMismatch, "corrupt: CheckOptionalArchive kMismatch");
+          check(!ic.mismatched.empty(), "corrupt: mismatched non-empty");
+        }
+      }
+
+      // 4) Malformed/truncated itm.afs: CheckDisc still kOk, CheckOptionalArchive reports TOC kMismatch.
+      {
+        const fs::path d = opt_root / "malformed";
+        write_bin(d / "chr.afs", afs_bytes);
+        write_bin(d / "werone.afs", afs_bytes);
+        write_bin(d / "wertwo.afs", afs_bytes);
+        write_bin(d / "itm.afs", std::vector<uint8_t>{'N', 'O', 'T', 'A'});
+        std::string open_err;
+        auto opt_set = InputSet::Open(d, game_dir, disc_refs, game_refs, &open_err);
+        check(opt_set != nullptr, open_err.c_str());
+        if (opt_set) {
+          check(opt_set->HasArchive(ArcId::kItm), "malformed: has itm");
+          CancelToken cancel;
+          check(opt_set->CheckDisc(cancel, {}).status == InputStatus::kOk, "malformed: CheckDisc ok");
+          const InputCheck ic = opt_set->CheckOptionalArchive(ArcId::kItm, itm_refs, cancel, {});
+          check(ic.status == InputStatus::kMismatch, "malformed: CheckOptionalArchive kMismatch");
+          check(!ic.mismatched.empty(), "malformed: mismatched non-empty");
+          check(ic.detail.find("table of contents") != std::string::npos, "malformed: TOC detail");
+        }
+      }
+
+      fs::remove_all(opt_root, opt_ec);
+    }
     TestRealDisc();
     TestRealGame();
     TestRealOracle();

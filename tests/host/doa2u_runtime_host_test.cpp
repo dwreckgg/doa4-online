@@ -792,6 +792,7 @@ DOA2U_TEST_IMP(sub_82525848)
 extern "C" void doa4_rpo_commit_line(uint8_t*, int) {}  // doa4_suits_hooks.cpp's log line, not linked here
 extern "C" bool doa4_rpo_remote_commit_slot(PPCContext&, uint8_t*, uint32_t, int, uint8_t*, uint8_t*) { return false; }
 extern "C" void doa4_rpo_preserve_remote_variant(uint8_t*, int, int, int, uint8_t, uint8_t, int) {}
+extern "C" bool doa4_rpo_acc_blocked() { return false; }
 extern "C" bool doa4_random_costume_is_cursor(const uint8_t*, uint32_t, int, int) { return false; }
 extern "C" bool doa4_random_costume_prepare_commit(PPCContext&, uint8_t*, uint32_t, int, int, int, uint32_t, int,
                                                    uint8_t*, uint8_t*, uint8_t*, uint8_t*, bool*) {
@@ -805,9 +806,21 @@ extern "C" bool doa4_costume_filter_random_blocked(PPCContext&, uint8_t*, uint32
 extern "C" bool doa4_costume_filter_costume_confirmed_by_opponent(PPCContext&, uint8_t*, uint32_t, int, int, uint8_t) {
   return false;
 }
+extern "C" uint32_t doa4_taken_mirror_rows(const uint8_t*, uint32_t, int, int, int, int) { return 0; }
 DOA2U_TEST_IMP(sub_82526B78)
 DOA2U_TEST_IMP(sub_825249A0)  // Task 8's reset hooks (no case drives them either)
 DOA2U_TEST_IMP(sub_82524D78)
+DOA2U_TEST_IMP(sub_8252BC40)  // DOAX2 accessory Level 3 preview skip guard (no case drives it here)
+namespace doa4::acc {
+struct AccessorySelection {
+  uint8_t head = 0, eyes = 0, feet = 0;
+};
+bool RuntimeActive() { return false; }
+bool RuntimeLoaded() { return false; }
+void SetPreviewSelection(int, uint8_t, uint16_t, uint16_t, AccessorySelection) {}
+void SetMatchSelection(int, uint8_t, uint16_t, uint16_t, AccessorySelection) {}
+void ClearAllSelections() {}
+}  // namespace doa4::acc
 DOA2U_TEST_IMP(sub_82354DB0)  // DOA2U fix 4's draw window: APPLY runs before this body
 DOA2U_TEST_IMP(sub_824F4878)  // and RESTORE after this one (cases neck_*)
 DOA2U_TEST_IMP(sub_82474818)  // DOA2U/DOA3 reflection VS hook (shader type 2 -> reflection VS mode 1)

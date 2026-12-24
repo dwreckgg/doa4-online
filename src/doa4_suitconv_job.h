@@ -1,4 +1,4 @@
-// Suit converter (Plan 2): the import job. Checks the player's DOAX2 disc and DOA4's game files, converts the 58 swimsuits
+// Suit converter (Plan 2): the import job. Checks the player's DOAX2 disc and DOA4's game files, converts the 367 swimsuits
 // on worker threads, writes them into <user data>/doax2_suits.new, and swaps that folder in as <user data>/doax2_suits only
 // when it is complete and verified. Progress, cancel and the swap states are described below. Nothing in the game calls this
 // yet; plain C++ plus Win32 (threads, files, CancelSynchronousIo), no SDK.
@@ -18,7 +18,8 @@
 // (InputChanged), ends the whole import: kReadError, or kCancelled after Cancel; .new is deleted, the current import stays.
 // The manifest lists the converted suits in picks order, whatever order they finish in.
 //
-// Cancel. Cancel() sets the token; the token is looked at between entries, 4 MiB hash chunks and suits. A read that is
+// Cancel. Cancel() sets the token; the token is looked at between entries, 4 MiB hash chunks, suits and the 16 MiB
+// parts of the pack while Windows compresses them (a part takes a fraction of a second and nothing interrupts it). A read that is
 // blocked inside the file system (a OneDrive placeholder being fetched, a sleeping disc) is not interrupted by the token, so
 // the job also calls CancelSynchronousIo on every job thread that is inside a read (the checking thread, each worker), again
 // every 10 ms until it has left it. A read that fails after Cancel gives kCancelled, never kReadError. Cancel never reaches
@@ -77,18 +78,22 @@
 #include <string_view>
 #include <vector>
 
+#include "doa4_accconv_job.h"
 #include "doa4_suitconv.h"
 #include "doa4_suitconv_inputs.h"
 #include "doa4_suitconv_recipe.h"
 
 namespace doa4::suitconv {
 
-// The level the import converts at: every m1 stage plus the 0.4.0 fixes (X040).
-inline constexpr Level kImportLevel = Level::kX040;
+// The level the import converts at: every m1 and 0.4.0 fix stage plus Stage 1 (X041), Stage 2 (X042), seamless
+// reflection/shadow copies (X043 / CopyMode::kSlimV2), X044 (core-joint SelectCopy fallback), X045 (DOAX2 suit mesh
+// mat+0x34 sentinel 0xFE501701u preventing body .cat 0x01000400 overrides such as Kasumi's 0x00FFFFFF spec=0), and X046
+// (waist colliders at the waist, hanging cloth by the leg scales, DOAX2's own skirt sheets, specular map means).
+inline constexpr Level kImportLevel = Level::kX046;
 
 struct ImportRequest {
   std::filesystem::path doax2, game_root, user_data;
-  int workers = 0;  // 0: clamp(hardware_concurrency - 1, 1, 4)
+  int workers = 0;  // 0: clamp(hardware_concurrency - 1, 1, 8)
   std::function<void(std::string_view)> log;  // may be empty; called from worker threads (calls are serialised); may throw
 };
 
@@ -99,6 +104,8 @@ struct Progress {
   int suits_done = 0, suits_total = 0;  // suits converted and written, or skipped
   uint64_t bytes_done = 0, bytes_total = 0;  // input bytes hashed by the two checks, and the checks' total
   double fraction = 0;  // never decreases: checks 15%, conversion 80%, writing and the swap 5%
+  int acc_done = 0, acc_total = 0;      // accessories converted (when itm.afs is present)
+  bool accessories_only = false;        // true on the accessories-only fast path
 };
 
 enum class Outcome {
@@ -117,6 +124,8 @@ struct ImportResult {
   std::vector<std::string> mismatched_inputs;       // entry labels from the failed check
   uint64_t bytes_needed = 0, bytes_free = 0;
   std::string detail;
+  bool suits_reconverted = true;                    // false when verified proto-4a suits were kept via fast path
+  std::optional<acc::AccJobResult> accessories;
 };
 
 // What a test can replace. Every member is defaulted, and the default is production: an empty function means the
@@ -128,8 +137,8 @@ struct Hooks {
   std::function<std::optional<SuitOutput>(const SuitRecipe&, const GirlRecipe&, const SuitInputs&, const CancelToken&,
                                           ConvertFailure*)>
       convert;
-  // The tables: the 58 suits in picks order (reference sizes and SHA-1s), the girls (budgets), the entries the two
-  // checks verify (the recipe entries plus the 0.4.0 fixes' entries: 138 disc, 25 game).
+  // The tables: the 367 suits in picks order (reference sizes and SHA-1s), the girls (budgets), the entries the two
+  // checks verify (the recipe entries plus the 0.4.0 / 0.4.2 fixes' entries: 700 disc, 30 game).
   std::span<const SuitRecipe> suits = Suits();
   std::span<const GirlRecipe> girls = Girls();
   std::span<const EntryRef> disc = CheckedDiscEntries();
@@ -155,6 +164,10 @@ struct Hooks {
   std::function<void()> between_renames;
   // The Nth file write writes half of its bytes and the job ends at once, leaving the disk as a crash would; 0 = none.
   int crash_at_write = 0;
+  // Optional overrides for the accessory conversion pass (default: AllAccessories() + ConvertAccessory).
+  std::optional<acc::AccJobOptions> acc_options;
+  // Test seam: called after the fast-path preflight check with the number of doax2_suits chunk files SHA-1 hashed.
+  std::function<void(size_t)> on_fast_path_suit_hashes;
 };
 
 class ImportJob {
@@ -178,7 +191,8 @@ class ImportJob {
   std::shared_ptr<Impl> impl_;  // shared with the job's threads, which outlive the object when it is destroyed from a callback
 };
 
-// The free space an import needs: the 116 reference sizes, the reference manifest's length, and 64 MiB.
+// The free space an import needs: a quarter of the reference sizes (shared blocks are stored once, doa4_suit_pack.h), the
+// reference manifest's length, and 64 MiB.
 uint64_t BytesNeeded();
 uint64_t BytesNeeded(std::span<const SuitRecipe> suits);
 

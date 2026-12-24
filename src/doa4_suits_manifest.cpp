@@ -4,6 +4,7 @@
 
 #include <charconv>
 #include <set>
+#include <tuple>
 
 namespace doa4::suits {
 
@@ -81,6 +82,20 @@ bool SafeFileName(std::string_view name) {
 
 std::string Suit::Label() const { return design + " c" + std::to_string(colour); }
 
+std::string Suit::Key() const {
+  const std::string base = design + "_" + std::to_string(colour);
+  if (tpr.name == base + ".tpr") return Label();
+  const std::string prefix = base + "_";
+  constexpr std::string_view suffix = ".tpr";
+  if (tpr.name.size() > prefix.size() + suffix.size() &&
+      tpr.name.compare(0, prefix.size(), prefix) == 0 &&
+      tpr.name.compare(tpr.name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+    return Label() + " (" +
+           tpr.name.substr(prefix.size(), tpr.name.size() - prefix.size() - suffix.size()) + ")";
+  }
+  return Label();
+}
+
 ParseResult ParseManifest(std::string_view text) {
   ParseResult result;
   if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
@@ -89,7 +104,7 @@ ParseResult ParseManifest(std::string_view text) {
   bool converter = false;
   std::set<uint32_t> files;
   std::set<std::string> names;
-  std::set<std::string> labels;
+  std::set<std::tuple<uint8_t, std::string, int>> labels;
   size_t line_no = 0;
   auto fail = [&](const std::string& why) {
     result.error = why;
@@ -173,7 +188,7 @@ ParseResult ParseManifest(std::string_view text) {
         return fail(At(line_no, "placeholder file " + std::to_string(f) + " used twice"));
       }
     }
-    if (!labels.insert(s.Label()).second) {
+    if (!labels.emplace(s.character, s.design, s.colour).second) {
       return fail(At(line_no, "suit " + s.Label() + " listed twice"));
     }
     manifest.suits.push_back(std::move(s));
