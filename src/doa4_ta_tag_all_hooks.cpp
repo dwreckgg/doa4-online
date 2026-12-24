@@ -560,10 +560,13 @@ bool HandleWorldRankingY(PPCContext& ctx, uint8_t* base) {
 
 // ---- 1. Offline Menu Lifecycle & Time Attack (Tag) Prompt ----
 
+// MODE SELECT's init: doa4_mode_select_copies.cpp runs it, with QUIT GAME's item table when that is installed.
+void doa4_mode_select_init(PPCContext& __restrict ctx, uint8_t* base);
+
 REX_HOOK_RAW(sub_8252DAB8) {
   g_prompt.Close();
   ta::OnMainMenuEnter();
-  __imp__sub_8252DAB8(ctx, base);
+  doa4_mode_select_init(ctx, base);
 }
 
 REX_HOOK_RAW(sub_8252E4B8) {

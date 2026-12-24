@@ -89,6 +89,12 @@ src/doa4_texture_guard_hooks.cpp
     src/doa4_music_mute_hooks.cpp
     src/doa4_audio_guard_hooks.cpp
     src/doa4_title_word.cpp
+    src/doa4_mode_select.cpp
+    src/doa4_mode_select_hooks.cpp
+    src/doa4_mode_select_copies.cpp
+    src/doa4_pc_settings.cpp
+    src/doa4_pc_settings_hooks.cpp
+    src/doa4_pc_settings_copies.cpp
     src/doa4_button_prompts.cpp
     src/doa4_intro_skip.cpp
     src/doa4_discord.cpp

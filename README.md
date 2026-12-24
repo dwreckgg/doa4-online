@@ -245,10 +245,16 @@ Press **Esc** (or the **Xbox / PS** controller button) anytime to open the overl
 
 > During a private online session, settings that affect simulation parity (Extras, language, restart-required options, game folder) are locked, while your personal Controls changes are kept and other presentation tweaks revert when the session ends.
 
+### PC SETTINGS and QUIT GAME in the game's own menus
+
+- **PC SETTINGS** is a row of the game's own OPTIONS screen, between WARNING and EXIT, with the most-used settings in four groups: **Display** (display mode, VSync, FPS counter), **Graphics** (render scale, frame rate, anti-aliasing, texture filtering, GPU uploads), **Audio** (volume, follow game speed, speakers) and **Game** (skip intro, Discord status). Pick a group with **A**, change a value with left / right, and go back with **B**. The last row, **More Settings**, opens the Esc menu for everything else. The page's texts are English only for now.
+- **QUIT GAME** is on the main menu (MODE SELECT), between DOA ONLINE and STORY. It asks first with the game's own prompt (**A** Yes, **B** No) and does nothing during an online match.
+
 ### Controller navigation
 
 - Press the **Xbox / PS button** (or Series **Share** / PS **touchpad**) to open and close the menu (requires default `input_backend = sdl`; disable with `guide_button = false` in `dead_or_alive_4.toml`).
 - Navigate with **D-pad / Left stick**, **A** to confirm, **B** to cancel/back, **LB / RB** to switch tabs, and **Right** from the Online tab header to reach **Quit Game**.
+- **Back** (**View**, **Share** / **Create**, **Minus**) also closes the menu. It never opens it, and it's ignored while a row waits for a button or the stick calibration is running.
 - If Windows Xbox Game Bar or Steam overlay intercepts the Guide button, turn off its controller shortcut in Windows/Steam settings.
 
 ### Hotkeys
@@ -394,6 +400,7 @@ Please report bugs on the [GitHub Issues page](https://github.com/Dwreckgg/doa4-
 - **cambion0685 (Discord)**: the DOA2U model editor and conversion engine that powers the DOA2U costume import and in-game rendering (used with permission).
 - **ryu_highabusa** ([xenia-canary/game-patches](https://github.com/xenia-canary/game-patches)): author of the Xenia Rev 1 game patches (`544307D1 - DEAD OR ALIVE 4 (Rev1).patch.toml`) behind **All stages in Tag battle**, **Alpha-152 playable**, **Hidden characters in multiplayer select**, and the unlockable cutscene costumes.
 - [GekkoNet](https://github.com/HeatXD/GekkoNet) by HeatXD (input exchange) and [miniupnpc](https://github.com/miniupnp/miniupnp) by Thomas Bernard (router port mapping); licenses in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- [NoRain211/doa2u-re](https://github.com/NoRain211/doa2u-re): the idea and reference for the PC SETTINGS options and the main menu's QUIT GAME item (no code taken).
 - Rollback research references (no code taken): [Project Slippi](https://github.com/project-slippi/Ishiiruka) (and Arte / [JulienBernard3383279](https://github.com/JulienBernard3383279), whose input-suggestion concept led to our 1-frame pad lag fix), [Flycast](https://github.com/flyinghead/flycast), [Xenia Canary netplay](https://github.com/AdrianCassar/xenia-canary) (AdrianCassar), [RMG-K](https://github.com/Jay-Day/RMG-K), [3SX](https://github.com/crowded-street/3sx), and [Giuroll](https://github.com/Hagb/giuroll).
 - [sheikproject](https://github.com/sheikproject): heavily modified XeNTaX Blender DOA4 import script that informed the DOAX2 swimsuit converter recipe.
 - Everyone who playtested online, downloaded the port, and reported bugs.
