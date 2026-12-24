@@ -45,6 +45,7 @@ audio_guard | tests/host/audio_guard_host_test.cpp | -D_GLIBCXX_ASSERTIONS
 backup | tests/host/backup_host_test.cpp src/doa4_backup.cpp |
 button_prompts | tests/host/button_prompts_host_test.cpp src/doa4_button_prompts.cpp src/doa4_afs_overlay.cpp |
 cloth_fast | tests/host/cloth_fast_host_test.cpp | -march=x86-64-v2 -mno-fma -ffp-contract=off -fno-fast-math -fno-math-errno
+costume_art_texture | tests/host/costume_art_texture_host_test.cpp src/doa4_costume_art_texture.cpp src/doa4_colourgen_dxt.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp | -D_GLIBCXX_ASSERTIONS
 costume_filter | tests/host/costume_filter_host_test.cpp src/doa4_costume_filter.cpp src/doa4_library_layout.cpp src/doa4_library.cpp src/doa4_suits.cpp src/doa4_afs_overlay.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp src/doa4_gamefiles.cpp src/doa4_xdvdfs.cpp src/doa4_random_costume_slot.cpp | -D_GLIBCXX_ASSERTIONS
 costumes | tests/host/costumes_host_test.cpp src/doa4_costumes.cpp src/doa4_file_rows.cpp src/doa4_suits_manifest.cpp src/doa4_tweaks.cpp |
 cpu_costumes | tests/host/cpu_costumes_host_test.cpp | -D_GLIBCXX_ASSERTIONS
