@@ -10,7 +10,7 @@ set "PATH=%DOA4_LLVM_BIN%;%PATH%"
 set "OUT=%TEMP%\doa4_costume_looks_test"
 if not exist "%OUT%" mkdir "%OUT%"
 if exist "%OUT%\costume_looks_host_test.exe" del /q "%OUT%\costume_looks_host_test.exe"
-clang-cl /nologo /std:c++latest /EHsc /O2 /D_MSVC_STL_HARDENING=1 "%~dp0costume_looks_host_test.cpp" "%~dp0..\..\src\doa4_colour_costumes.cpp" "%~dp0..\..\src\doa4_library.cpp" "%~dp0..\..\src\doa4_suits.cpp" "%~dp0..\..\src\doa4_suits_manifest.cpp" "%~dp0..\..\src\doa4_tweaks.cpp" "%~dp0..\..\src\doa4_afs_overlay.cpp" "%~dp0..\..\src\doa4_costumes.cpp" "%~dp0..\..\src\doa4_file_rows.cpp" "%~dp0..\..\src\doa4_gamefiles.cpp" "%~dp0..\..\src\doa4_xdvdfs.cpp" /Fo"%OUT%\\" /Fe"%OUT%\costume_looks_host_test.exe"
+clang-cl /nologo /std:c++latest /EHsc /O2 /D_MSVC_STL_HARDENING=1 "%~dp0costume_looks_host_test.cpp" "%~dp0..\..\src\doa4_colour_costumes.cpp" "%~dp0..\..\src\doa4_library.cpp" "%~dp0..\..\src\doa4_suit_pack.cpp" "%~dp0..\..\src\doa4_suits.cpp" "%~dp0..\..\src\doa4_suits_manifest.cpp" "%~dp0..\..\src\doa4_tweaks.cpp" "%~dp0..\..\src\doa4_afs_overlay.cpp" "%~dp0..\..\src\doa4_costumes.cpp" "%~dp0..\..\src\doa4_file_rows.cpp" "%~dp0..\..\src\doa4_gamefiles.cpp" "%~dp0..\..\src\doa4_xdvdfs.cpp" /Fo"%OUT%\\" /Fe"%OUT%\costume_looks_host_test.exe"
 if errorlevel 1 (
   echo BUILD FAILED
   exit /b 1
