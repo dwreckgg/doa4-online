@@ -688,7 +688,8 @@ const Opened& OpenOnce(const std::filesystem::path& folder, const File& f, OpenC
 
 // Every file CheckOutfit can ask OpenOnce for, opened and checked at once on several threads (suits::OpenCheckedAll), so that
 // OpenOnce finds it there. An outfit's refusal stays CheckOutfit's own: a file at or above the size limit is not opened here
-// (the outfit naming it is refused before any open), and what an outfit refused earlier names is read for nothing.
+// (a model file that size refuses its outfit before any open, a package role file is left to OpenOnce), and what an outfit
+// refused earlier names is read for nothing.
 void OpenAhead(const std::filesystem::path& folder, const std::vector<Outfit>& outfits, OpenCache* cache) {
   std::vector<suits::SuitFile> files;
   std::set<std::string> named;
