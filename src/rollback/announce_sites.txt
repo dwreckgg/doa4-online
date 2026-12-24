@@ -701,6 +701,12 @@ src/doa4_costume_moves_hooks.cpp|REX_STORE_U8(item, nth < release.ready ? 5 : 0)
 src/doa4_costume_moves_hooks.cpp|REX_STORE_U8(item + 4, StrengthOf(release, nth));|1|store-check|REX_STORE_* reaches the patched init.h's store check
 src/doa4_costume_moves_hooks.cpp|if (kept[s]) REX_STORE_U8(kTaunt + s * kTauntEach + 1, 0);|1|store-check|REX_STORE_* reaches the patched init.h's store check
 src/doa4_costume_moves_hooks.cpp|if (CloakToPutBack(guest, s, kept[s])) REX_STORE_U8(kTaunt + s * kTauntEach + 1, kept[s]);|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|REX_STORE_U32(anim + 16, picture);|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|REX_STORE_U32(anim, costume_looks::PictureAt(guest, FileIn(guest, slot), picture));|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|for (uint32_t at : {16u, 24u, 28u}) REX_STORE_U32(anim + at, REX_LOAD_U32(anim + at) + move);|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|for (uint32_t k = 0; k < 3; ++k) REX_STORE_U32(device + kBodyColour + k * 4, colour[k]);|1|store-check|REX_STORE_* reaches the patched init.h's store check (the nose's colour, and hers again)
+src/doa4_costume_moves_hooks.cpp|REX_STORE_U64(device + kChanged, REX_LOAD_U64(device + kChanged) | uint64_t{1} << 56);|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|for (uint32_t k = 0; k < 4; ++k) REX_STORE_U32(At(k), words[k]);|1|store-check|REX_STORE_* reaches the patched init.h's store check (the outline's zoom, and the game's own again)
 src/doa4_suitconv_bust.cpp|void Put32(std::vector<uint8_t>& b, size_t at, uint64_t v) {|1|not-a-write|helper definition (host-only suitconv vector buffer)
 src/doa4_suitconv_bust.cpp|void Put32F(std::vector<uint8_t>& b, size_t at, double x) { Put32(b, at, std::bit_cast<uint32_t>(num::PackF32(x))); }|1|host-buffer|host-only suitconv vector buffer
 src/doa4_suitconv_bust.cpp|Put32(b, b.size() - 4, v);|1|host-buffer|host-only suitconv vector buffer

@@ -5545,7 +5545,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       }
       suits_status_.suits = std::move(kept);
       if (rows.colour_rows) {  // Alpha's colour rows per model, as InstallSuitsAndColours, and what moves on the costumes
-        const doa4::alpha_colours::RowMap alpha = doa4::alpha_colours::RowsByModel(applied.applied);
+        const doa4::alpha_colours::RowMap alpha = doa4::alpha_colours::RowsByModel(applied.applied, &colours);
         doa4::alpha_colours::Install(alpha);
         std::string named;
         for (uint32_t model = 0; model < alpha.by_model.size(); ++model) {

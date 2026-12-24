@@ -8,6 +8,7 @@
 #include <atomic>
 #include <fstream>
 
+#include "doa4_costume_looks.h"
 #include "doa4_gamefiles.h"
 #include "doa4_suits_manifest.h"
 #include "doa4_utf8.h"
@@ -447,22 +448,12 @@ std::optional<AlphaRow> AlphaRowFor(Slot slot) {
       return AlphaRow{{0.55f, 1.25f, 2.35f, 0.4f}, {0.14f, 0.30f, 0.48f, 10.0f}};
     case Slot::kAlphaFallenAngel:
       return AlphaRow{{0.18f, 0.03f, 0.32f, 0.4f}, {0.32f, 0.16f, 0.55f, 10.0f}};
-    // The Christmas costumes, as the user settled them in the try-out. The tree lights change colour: this is the first.
-    case Slot::kAlphaSanta:
-      return AlphaRow{{1.10f, 0.16f, 0.18f, 0.4f}, {0.80f, 0.78f, 0.80f, 10.0f}};
-    case Slot::kAlphaCandyCane:
-      return AlphaRow{{2.05f, 1.75f, 1.80f, 0.4f}, {0.95f, 0.05f, 0.09f, 10.0f}};
-    case Slot::kAlphaEvergreen:
-      return AlphaRow{{0.15f, 0.82f, 0.28f, 0.4f}, {0.90f, 0.50f, 0.05f, 10.0f}};
-    case Slot::kAlphaSnowQueen:
-      return AlphaRow{{1.10f, 1.75f, 2.45f, 0.4f}, {0.42f, 0.58f, 0.78f, 10.0f}};
-    case Slot::kAlphaTreeLights:
-      return AlphaRow{{1.15f, 0.15f, 0.17f, 0.4f}, {0.90f, 0.12f, 0.12f, 10.0f}};
-    case Slot::kAlphaRudolph:
-      return AlphaRow{{0.50f, 0.29f, 0.14f, 0.4f}, {0.95f, 0.64f, 0.30f, 10.0f}};
     default:
-      return std::nullopt;
+      break;
   }
+  // The Christmas costumes: the first colour of each look (the tree lights change theirs, doa4_alpha_colours.h).
+  if (const costume_looks::Look* look = costume_looks::LookFor(slot)) return look->rows[0];
+  return std::nullopt;
 }
 
 const char* LightSlotFor(Slot slot) {

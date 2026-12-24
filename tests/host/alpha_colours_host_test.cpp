@@ -25,6 +25,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -232,6 +233,62 @@ static void TestTwoFighters() {
       ac::EndFighterDraw(f.g, s1);
       CHECK_NINE(f, kPattern);
     }
+  }
+}
+
+// The Christmas looks that change colour: worked out at each draw from the frame counter in the game's memory.
+static constexpr uint8_t kSanta = 21, kTree = 22, kRudolph = 23;
+static constexpr uint32_t kCounter = 0x831013E4;
+static ac::RowMap LobbyRows(bool lobby, bool tree_stands_in) {
+  const std::vector<costumes::Applied> applied = {{16, kRed, 1, "colour alpha_red", true},
+                                                  {16, kSanta, 6, "colour alpha_santa", false},
+                                                  {16, kTree, 10, "colour alpha_tree_lights", false},
+                                                  {16, kRudolph, 11, "colour alpha_rudolph", false}};
+  cc::Status status;
+  status.slots.push_back({});  // one that was never loaded
+  for (const cc::SlotDef& d : cc::Slots()) status.slots.push_back({&d, nullptr, tree_stands_in && d.slot == cc::Slot::kAlphaTreeLights});
+  return ac::RowsByModel(applied, lobby ? &status : nullptr);
+}
+static void TestLooksChange() {
+  Fake f;
+  f.SetNine(kPattern);
+  SetPlayer(f, 0, 0, 1, 16);
+  const auto drawn = [&f](const ac::RowMap& map, uint8_t model, uint32_t frame) {  // body red and outline red, as the game reads them
+    ac::Rows rows;
+    static_cast<ac::RowMap&>(rows) = map;
+    rows.installed = true;
+    SetLoadRow(f, 0, 16, model);
+    f.Put32(kCounter, frame);
+    const ac::Saved s = ac::BeginFighterDraw(f.g, 0, rows);
+    CHECK(s.valid && s.model == model);
+    const std::array<uint32_t, 9> nine = f.Nine();
+    CHECK(nine[3] == 0x3ECCCCCD && nine[8] == 0x41200000);  // 0.4 and 10 whatever the colour
+    CHECK(f.Get32(kCounter) == frame);
+    ac::EndFighterDraw(f.g, s);
+    CHECK_NINE(f, kPattern);
+    return std::array<float, 2>{std::bit_cast<float>(nine[0]), std::bit_cast<float>(nine[5])};
+  };
+  const auto is = [](std::array<float, 2> got, float body, float outline) {
+    return std::abs(got[0] - body) < 1e-5f && std::abs(got[1] - outline) < 1e-5f;
+  };
+  const ac::RowMap lobby = LobbyRows(true, false);
+  CHECK(lobby.changing[kTree] && lobby.changing[kRudolph] && !lobby.changing[kRed] && !lobby.changing[kVanilla]);
+  CHECK(is(drawn(lobby, kTree, 0), 1.15f, 0.90f));
+  CHECK(is(drawn(lobby, kTree, 61), 1.268946f, 0.873568f));  // on the way to the second colour
+  CHECK(is(drawn(lobby, kTree, 96), 1.60f, 0.80f));
+  CHECK(is(drawn(lobby, kTree, 192), 0.16f, 0.10f));
+  CHECK(is(drawn(lobby, kTree, 61), 1.268946f, 0.873568f));  // back at a frame: the same again
+  for (uint32_t frame : {0u, 96u, 200u}) {
+    CHECK(is(drawn(lobby, kRudolph, frame), 0.50f, 0.95f));
+    CHECK(is(drawn(lobby, kSanta, frame), 1.10f, 0.80f));
+    CHECK(is(drawn(lobby, kRed, frame), 1.4f, 0.4f));
+  }
+  // Not the lobby's list (a private match), or another file on her: the first colour, still.
+  const ac::RowMap match = LobbyRows(false, false), stands_in = LobbyRows(true, true);
+  CHECK(!match.changing[kTree] && !match.changing[kRudolph] && !stands_in.changing[kTree] && stands_in.changing[kRudolph]);
+  for (uint32_t frame : {0u, 96u, 200u}) {
+    CHECK(is(drawn(match, kTree, frame), 1.15f, 0.90f));
+    CHECK(is(drawn(stands_in, kTree, frame), 1.15f, 0.90f));
   }
 }
 
@@ -814,6 +871,7 @@ int main() {
   TestGlobalNotInstalled();
   TestBeginEndRestores();
   TestTwoFighters();
+  TestLooksChange();
   TestNotInstalledNoWrite();
   TestBeginGuards();
   TestModelForPlayer();

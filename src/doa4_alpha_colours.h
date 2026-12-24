@@ -9,6 +9,9 @@
 // it gives each fighter her own body colour and outline (BeginFighterDraw / EndFighterDraw). The row is chosen by the MODEL
 // her load slot has loaded (plan D3): each colour costume has its own model record. A model with no row (her COS. 1, a
 // swimsuit, anything not installed) gets nothing written: the game's own words, as in retail (ruling T7-R3).
+// Two of the Christmas looks change colour (doa4_costume_looks.h): their row is worked out at each draw from the game's
+// own frame counter, so a rewind or a replayed frame has the same one. Only where the lobby's costume list is used, and
+// only on a costume that shows its own file; everywhere else they keep their first row.
 //
 // The trail: the queued draw sub_8234C2B8(r3, packed = b << 8 | slot << 4 | player) keeps four single words (kTrailWords:
 // the slot it last drew, a phase, a type, a fade); a call whose slot differs from the slot word zeroes the phase and the
@@ -40,6 +43,7 @@
 
 #include "doa4_alpha_trail_state.h"
 #include "doa4_colour_costumes.h"
+#include "doa4_costume_looks.h"
 #include "doa4_costumes.h"
 #include "doa4_guest.h"
 
@@ -72,15 +76,24 @@ struct RowMap {
   std::array<std::string, 256> names{};   // the slot's own name, as the log prints it
   std::array<std::string, 256> lights{};  // the slot whose teleport light it uses (colour_costumes::LightSlotFor), or ""
   std::array<std::optional<colour_costumes::Slot>, 256> slots{};
+  std::array<bool, 256> changing{};  // its row follows the slot's look (costume_looks::LookFor) from frame to frame
 };
 struct Rows : RowMap {
   bool installed = false;
 };
 
 // The models of Alpha's applied colour extras (character 16, label "colour <slot name>" of one of her slots) -> their rows
-// (colour_costumes::AlphaRowFor); every other model has none (ruling T7-R3).
-inline RowMap RowsByModel(const std::vector<costumes::Applied>& applied) {
+// (colour_costumes::AlphaRowFor); every other model has none (ruling T7-R3). lobby: what the slots hold, given only where
+// the lobby's costume list is used; a look then changes colour, unless its slot shows another file than its own.
+inline RowMap RowsByModel(const std::vector<costumes::Applied>& applied, const colour_costumes::Status* lobby = nullptr) {
   RowMap m;
+  const auto shows_own_file = [lobby](colour_costumes::Slot slot) {
+    if (!lobby) return false;
+    for (const colour_costumes::LoadedSlot& s : lobby->slots) {
+      if (s.def && s.def->slot == slot) return !s.stand_in;
+    }
+    return false;
+  };
   for (const costumes::Applied& a : applied) {
     if (a.character != kAlphaCharacter || a.model >= 256) continue;
     for (const colour_costumes::SlotDef& d : colour_costumes::Slots()) {
@@ -92,6 +105,7 @@ inline RowMap RowsByModel(const std::vector<costumes::Applied>& applied) {
       const char* light = colour_costumes::LightSlotFor(d.slot);
       m.lights[a.model] = light ? light : "";
       m.slots[a.model] = d.slot;
+      m.changing[a.model] = costume_looks::LookFor(d.slot) && shows_own_file(d.slot);
     }
   }
   return m;
@@ -178,7 +192,10 @@ inline Saved BeginFighterDraw(const GuestBytes& g, uint32_t player, const Rows& 
   s.model = ModelForPlayer(g, player);
   if (!rows.installed || s.model >= 256 || !rows.by_model[s.model]) return s;
   if (g.Read(costumes::kLoadSlots + costumes::kLoadSlotBytes * s.slot + kRowCharacter) != kAlphaCharacter) return s;
-  const colour_costumes::AlphaRow& row = *rows.by_model[s.model];
+  const costume_looks::Look* const look =
+      rows.changing[s.model] && rows.slots[s.model] ? costume_looks::LookFor(*rows.slots[s.model]) : nullptr;
+  const colour_costumes::AlphaRow row =
+      look ? costume_looks::RowAt(*look, g.ReadBe32(costume_looks::kFrameCounter)) : *rows.by_model[s.model];
   for (uint32_t i = 0; i < 5; ++i) s.refract[i] = g.ReadBe32(kRefract + 4 * i);
   for (uint32_t i = 0; i < 4; ++i) s.outline[i] = g.ReadBe32(kOutline + 4 * i);
   for (uint32_t i = 0; i < 4; ++i) detail::Put32(g, kRefract + 4 * i, std::bit_cast<uint32_t>(row.refract[i]));
