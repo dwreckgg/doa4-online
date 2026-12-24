@@ -3551,6 +3551,21 @@ def test_runner_exit_code_and_vacuous_pass(root):
     check(line_for(text, "ok") == "ok: passed 12", f"run_host_tests: the last summary line counts: {line_for(text, 'ok')!r}\n{text}")
 
 
+def test_runner_shows_what_it_skipped(root):
+    # a group that did not run (its game folder is not set) says SKIPPED: a passing runner's such lines are shown after its
+    # own line, so it does not read as "everything ran"; its other lines stay hidden
+    d = os.path.join(root, "host")
+    write_bat(d, "half", ["echo real files: SKIPPED (DOA4_SUITS_GAME_DIR unset)", "echo skipped sections: 0", "echo a line of its own",
+                          "echo real make missing: SKIPPED (DOA4_SUITS_GAME_DIR unset)", "echo PASSED: 3 checks, 0 failures", "exit /b 0"])
+    write_bat(d, "whole", ["echo a line of its own", "echo PASSED: 4 checks, 0 failures", "exit /b 0"])
+    code, text = host_run("--dir", d)
+    check(code == 0, f"run_host_tests, a runner that skipped a group still passes: exit {code}\n{text}")
+    check(text.splitlines() == ["half: passed 3", "    | real files: SKIPPED (DOA4_SUITS_GAME_DIR unset)",
+                                "    | real make missing: SKIPPED (DOA4_SUITS_GAME_DIR unset)", "whole: passed 4",
+                                "run_host_tests: 2 runners: 2 passed, 0 failed, 0 did not run"],
+          f"run_host_tests: a passing runner's SKIPPED lines follow its line, and nothing else of its output\n{text}")
+
+
 def test_runner_older_shapes(root):
     # runners whose tests print an older summary line (the table in run_host_tests.py), under their real names
     d = os.path.join(root, "host")

@@ -19,8 +19,9 @@ The submit_snapshot entry is the SDK's test, not this repository's: it is pinned
 test_table_matches_sources.
 Prints one line per runner, "<name>: passed N" (N = its check count; a summary without a count prints
 "<name>: passed"), "<name>: FAILED (<summary line>; exit N)" or "<name>: did not run (no summary line; exit N)",
-then, for a runner that did not pass, the last 40 lines of its output; at the end a count line. Exit 0 only if every
-runner passed. The environment passes through to the runners (REXSDK_DIR, DOA4_VSDEVCMD, DOA4_LLVM_BIN, DOA4_CI,
+then, for a runner that did not pass, the last 40 lines of its output, and for one that passed, its lines that say
+SKIPPED (a group that did not run, such as one whose game folder is not set); at the end a count line. Exit 0 only if
+every runner passed. The environment passes through to the runners (REXSDK_DIR, DOA4_VSDEVCMD, DOA4_LLVM_BIN, DOA4_CI,
 DOA4_NP_GAME_DIR ...).
 """
 import argparse
@@ -244,7 +245,11 @@ def main(argv=None):
             with lock:
                 tally[verdict] += 1
                 if verdict == "passed":
-                    print(f"{name}: passed" + (f" {count}" if count is not None else ""), flush=True)
+                    print(f"{name}: passed" + (f" {count}" if count is not None else ""))
+                    for line in output.splitlines():
+                        if "SKIPPED" in line:
+                            print(f"    | {line.rstrip()}")
+                    sys.stdout.flush()
                 else:
                     print(f"{name}: {verdict} ({why})", flush=True)
                     lines = output.splitlines()
