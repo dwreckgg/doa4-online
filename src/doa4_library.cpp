@@ -668,7 +668,8 @@ std::string CheckCostume(const std::filesystem::path& folder, const Costume& cos
   return {};
 }
 
-// Format 2: each file of a source opened and checked (suits::OpenChecked: size and SHA-1) once, at its first use.
+// Format 2: each file of a source opened and checked (suits::OpenChecked: size and SHA-1) once: by OpenAhead, else at its
+// first use.
 struct Opened {
   std::shared_ptr<const afs::Source> source;  // null when the check failed
   std::string why;
@@ -683,6 +684,35 @@ const Opened& OpenOnce(const std::filesystem::path& folder, const File& f, OpenC
     it = cache->emplace(f.name, std::move(o)).first;
   }
   return it->second;
+}
+
+// Every file CheckOutfit can ask OpenOnce for, opened and checked at once on several threads (suits::OpenCheckedAll), so that
+// OpenOnce finds it there. An outfit's refusal stays CheckOutfit's own: a file at or above the size limit is not opened here
+// (the outfit naming it is refused before any open), and what an outfit refused earlier names is read for nothing.
+void OpenAhead(const std::filesystem::path& folder, const std::vector<Outfit>& outfits, OpenCache* cache) {
+  std::vector<suits::SuitFile> files;
+  std::set<std::string> named;
+  const auto add = [&](const File& f) {
+    if (f.size < afs::kEntryLimit && named.insert(f.name).second) files.push_back(suits::SuitFile{f.name, f.size, f.sha1});
+  };
+  for (const Outfit& o : outfits) {
+    for (const FilePair& b : o.bodies) {
+      add(b.tpr);
+      add(b.cat);
+    }
+    for (const PartRef& p : o.parts) {
+      if (p.kind != PartRef::Kind::kPart && p.kind != PartRef::Kind::kWhole) continue;
+      add(p.files.tpr);
+      add(p.files.cat);
+    }
+    for (const PackageRef& p : o.packages) {
+      for (const auto& role : p.roles) add(role.second);
+    }
+  }
+  std::vector<suits::CheckedFile> opened = suits::OpenCheckedAll(folder, files);
+  for (size_t i = 0; i < files.size(); ++i) {
+    cache->emplace(files[i].name, Opened{std::move(opened[i].source), std::move(opened[i].why)});
+  }
 }
 
 // A format 2 outfit's checks in their order, the first failure naming it: character (22 and 23 take none), each retail
@@ -786,7 +816,21 @@ Loaded Load(const std::filesystem::path& user_data, const std::function<std::vec
         std::vector<SuitGroup> groups;
         std::map<std::pair<uint8_t, std::string>, size_t> group_index;
 
+        // Every file the checks below can come to, opened and checked at once on several threads: tpr and cat of each suit
+        // that is still offered and whose files are below the size limit. A suit refused before its files keeps its reason.
+        std::vector<suits::SuitFile> ahead;
+        std::vector<size_t> ahead_at;  // for each suit, where its tpr is in `ahead` (its cat follows)
         for (const suits::Suit& s : parsed.manifest->suits) {
+          ahead_at.push_back(ahead.size());
+          if (suits::picks::IsRetired(s.character, s.design, s.colour)) continue;
+          if (s.tpr.size >= afs::kEntryLimit || s.cat.size >= afs::kEntryLimit) continue;
+          ahead.push_back(s.tpr);
+          ahead.push_back(s.cat);
+        }
+        std::vector<suits::CheckedFile> opened = suits::OpenCheckedAll(legacy, ahead, pack.get());
+
+        for (size_t suit_index = 0; suit_index < parsed.manifest->suits.size(); ++suit_index) {
+          const suits::Suit& s = parsed.manifest->suits[suit_index];
           const std::string key = s.Key();
           if (suits::picks::IsRetired(s.character, s.design, s.colour)) {
             loaded.skipped.push_back(legacy_name + "/" + key + ": another girl's suit, no longer offered");
@@ -827,20 +871,20 @@ Loaded Load(const std::filesystem::path& user_data, const std::function<std::vec
                                      std::to_string(afs::kEntryLimit - 1) + " bytes");
             continue;
           }
-          std::string file_err;
-          std::shared_ptr<const afs::Source> held_tpr = suits::OpenChecked(legacy, s.tpr, &file_err, pack.get());
+          suits::CheckedFile &open_tpr = opened[ahead_at[suit_index]], &open_cat = opened[ahead_at[suit_index] + 1];
+          std::shared_ptr<const afs::Source> held_tpr = std::move(open_tpr.source);
           if (!held_tpr) {
-            loaded.skipped.push_back(legacy_name + "/" + key + ": " + file_err);
+            loaded.skipped.push_back(legacy_name + "/" + key + ": " + open_tpr.why);
             continue;
           }
-          file_err = ModelBytes(tpr, *held_tpr);
+          std::string file_err = ModelBytes(tpr, *held_tpr);
           if (!file_err.empty()) {
             loaded.skipped.push_back(legacy_name + "/" + key + ": " + file_err);
             continue;
           }
-          std::shared_ptr<const afs::Source> held_cat = suits::OpenChecked(legacy, s.cat, &file_err, pack.get());
+          std::shared_ptr<const afs::Source> held_cat = std::move(open_cat.source);
           if (!held_cat) {
-            loaded.skipped.push_back(legacy_name + "/" + key + ": " + file_err);
+            loaded.skipped.push_back(legacy_name + "/" + key + ": " + open_cat.why);
             continue;
           }
           file_err = ModelBytes(cat, *held_cat);
@@ -929,6 +973,7 @@ Loaded Load(const std::filesystem::path& user_data, const std::function<std::vec
         check(folder, costume);
       }
       OpenCache opened;  // format 2: this source's files, each checked once
+      OpenAhead(folder, parsed.outfits, &opened);
       for (Outfit outfit : parsed.outfits) {
         outfit.source = name;
         CheckedOutfit checked;

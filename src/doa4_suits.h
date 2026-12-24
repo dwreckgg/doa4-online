@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -50,6 +51,19 @@ std::string HashSource(const afs::Source& source);
 // "<name> is N bytes, the manifest says M", "<name> does not match its checksum".
 std::shared_ptr<const afs::Source> OpenChecked(const std::filesystem::path& folder, const SuitFile& f,
                                                std::string* why, const SuitPack* pack = nullptr);
+// RunAll: fn(0) .. fn(n - 1), each once, on up to `workers` threads, the caller's own among them (0: one for each processor
+// less one, at least 1 and at most 8; 1: the caller's thread alone, in order). It returns when every fn has returned. The
+// first exception of an fn comes out of it, after the running ones have ended; the ones not yet started are left out. A thread
+// the system refuses is done without.
+void RunAll(size_t n, const std::function<void(size_t)>& fn, int workers = 0);
+// OpenCheckedAll: OpenChecked for each of `files`, the answers in their order, the work on several threads (RunAll). A full
+// import is 3.6 GiB to hash, which takes one thread 5 to 10 seconds, at every start and once for each of its two readers.
+struct CheckedFile {
+  std::shared_ptr<const afs::Source> source;  // null when the check failed
+  std::string why;                            // then the reason, else empty
+};
+std::vector<CheckedFile> OpenCheckedAll(const std::filesystem::path& folder, const std::vector<SuitFile>& files,
+                                        const SuitPack* pack = nullptr);
 
 // What an entry of a game archive is, for a suit that wants to replace it.
 enum class Slot {

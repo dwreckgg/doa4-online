@@ -207,7 +207,7 @@ std::string SourceName(const std::filesystem::path& name);
 // identity (D5), which must not be all zero. Every file of a kept costume stays open in its Checked.
 // A format 2 source's outfits go to Loaded::outfits, each refused whole by its first failing check (in order: character,
 // retail rows against heads(character), model file sizes, model files as above, package role files by size and SHA-1,
-// identity), "<source>/<label>: <why>". Each file of a source is opened and checked once, at its first use, and that
+// identity), "<source>/<label>: <why>". Each file of a source is opened and checked once, before its outfits, and that
 // one held source serves every outfit naming it (a failed file refuses each outfit naming it, with the same reason).
 Loaded Load(const std::filesystem::path& user_data, const std::function<std::vector<HeadPair>(uint32_t)>& heads);
 

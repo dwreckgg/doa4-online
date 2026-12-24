@@ -591,6 +591,8 @@ static void TestNotAPlaceholder() {
   CHECK(s.skipped.size() == 1 &&
         SkippedAt(s, 0) ==
             "vks_ch_d c0: file 270 (entry 66 of chrone.afs) is not an empty costume slot (100 bytes)");
+  // The suit after a refused one holds its own files.
+  CHECK(s.suits.size() == 1 && SourceHolds(s.suits[0].tpr, w.files["ay.tpr"]) && SourceHolds(s.suits[0].cat, w.files["ay.cat"]));
 }
 
 // The placeholder rule is "exactly 16 bytes", on BOTH files of the pair, and the first bad file

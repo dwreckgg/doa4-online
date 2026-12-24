@@ -3,8 +3,12 @@
 #include "doa4_suits.h"
 
 #include <algorithm>
+#include <atomic>
+#include <exception>
 #include <fstream>
+#include <mutex>
 #include <optional>
+#include <thread>
 
 #include "doa4_costumes.h"
 #include "doa4_gamefiles.h"
@@ -56,6 +60,44 @@ std::shared_ptr<const afs::Source> OpenChecked(const std::filesystem::path& fold
     return nullptr;
   }
   return source;
+}
+
+void RunAll(size_t n, const std::function<void(size_t)>& fn, int workers) {
+  if (workers <= 0) workers = std::clamp(int(std::thread::hardware_concurrency()) - 1, 1, 8);
+  std::atomic<size_t> next{0};
+  std::atomic<bool> stop{false};
+  std::mutex mu;
+  std::exception_ptr first;
+  const auto work = [&] {
+    while (!stop) {
+      const size_t i = next++;
+      if (i >= n) return;
+      try {
+        fn(i);
+      } catch (...) {
+        const std::lock_guard<std::mutex> lock(mu);
+        if (!first) first = std::current_exception();
+        stop = true;
+      }
+    }
+  };
+  const size_t helpers = std::min(size_t(workers), n) - (n ? 1 : 0);
+  std::vector<std::thread> threads;
+  threads.reserve(helpers);
+  try {
+    for (size_t t = 0; t < helpers; ++t) threads.emplace_back(work);
+  } catch (...) {  // no more threads (or no memory for one): the ones there are, and this one, do it all
+  }
+  work();
+  for (std::thread& t : threads) t.join();
+  if (first) std::rethrow_exception(first);
+}
+
+std::vector<CheckedFile> OpenCheckedAll(const std::filesystem::path& folder, const std::vector<SuitFile>& files,
+                                        const SuitPack* pack) {
+  std::vector<CheckedFile> out(files.size());
+  RunAll(files.size(), [&](size_t i) { out[i].source = OpenChecked(folder, files[i], &out[i].why, pack); });
+  return out;
 }
 
 Slot ClassifySlot(const afs::Source& archive, const afs::Toc& toc, uint32_t entry) {
@@ -142,7 +184,11 @@ ImportStatus LoadImport(const std::filesystem::path& folder, const std::filesyst
     return it->second.toc ? &it->second : nullptr;
   };
 
-  for (const Suit& s : parsed.manifest->suits) {
+  // The tables and the slots first, suit by suit; then the files of the suits that passed, all at once.
+  const std::vector<Suit>& all = parsed.manifest->suits;
+  std::vector<std::string> reasons;  // one for each suit, empty: passed so far
+  std::vector<SuitFile> files;       // tpr, cat of each suit that passed, in order
+  for (const Suit& s : all) {
     std::string why = costumes::CheckSuit(guest, s, suit_split_override);
     // An extra suit's files are no entries of the game's archives: no slot to check.
     const bool extra_suit = extra::IsExtraPair(s.body_tpr, s.body_cat);
@@ -173,11 +219,26 @@ ImportStatus LoadImport(const std::filesystem::path& folder, const std::filesyst
         }
       }
     }
-    LoadedSuit loaded{s, nullptr, nullptr};
-    if (why.empty()) loaded.tpr = OpenChecked(folder, s.tpr, &why, pack.get());
-    if (why.empty()) loaded.cat = OpenChecked(folder, s.cat, &why, pack.get());
+    if (why.empty()) {
+      files.push_back(s.tpr);
+      files.push_back(s.cat);
+    }
+    reasons.push_back(std::move(why));
+  }
+  std::vector<CheckedFile> opened = OpenCheckedAll(folder, files, pack.get());
+  size_t at = 0;
+  for (size_t i = 0; i < all.size(); ++i) {
+    std::string why = std::move(reasons[i]);
+    LoadedSuit loaded{all[i], nullptr, nullptr};
+    if (why.empty()) {
+      CheckedFile &tpr = opened[at], &cat = opened[at + 1];
+      at += 2;
+      why = !tpr.why.empty() ? tpr.why : cat.why;  // the tpr's reason first
+      loaded.tpr = std::move(tpr.source);
+      loaded.cat = std::move(cat.source);
+    }
     if (!why.empty()) {
-      status.skipped.push_back(s.Label() + ": " + why);
+      status.skipped.push_back(all[i].Label() + ": " + why);
       continue;
     }
     status.suits.push_back(std::move(loaded));

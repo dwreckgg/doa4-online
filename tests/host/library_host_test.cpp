@@ -16,15 +16,20 @@
 // - load: always runs, in a folder of its own under the temp directory (named with the process id; removed at the end).
 //   Synthetic sources only: D3's order, every source and costume refusal by its exact "<source>[/<label>]: <why>" line,
 //   C46's identity, and (Windows) that a held file cannot be opened for writing while the Loaded lives; a format 2
-//   source's outfits (each refused whole by its first failing check, each file checked once and held once).
+//   source's outfits (each refused whole by its first failing check, each file checked once and held once); many files
+//   opened and checked at once give what one after another gives.
 // An unset variable prints a SKIPPED line and counts nothing; a variable that is set but cannot be used FAILS.
 // Built and run by run_library_test.bat.
 #include "../../src/doa4_library.h"
 #include "../../src/doa4_costumes.h"
 #include "../../src/doa4_suit_pack.h"
+#include "../../src/doa4_suits.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -34,8 +39,11 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -1603,6 +1611,122 @@ static void TestColourRowsMaxCap() {
   }
 }
 
+// ---- Many files at once (suits::RunAll, suits::OpenCheckedAll): the answers of one after another, in the files' order.
+static void TestRunAll() {
+  using doa4::suits::RunAll;
+  int calls = 0;
+  RunAll(0, [&](size_t) { ++calls; }, 4);
+  CHECK(calls == 0);
+  for (int workers : {0, 1, 4, 64}) {
+    std::vector<std::atomic<int>> seen(500);
+    RunAll(seen.size(), [&](size_t i) { ++seen[i]; }, workers);
+    CHECK(std::all_of(seen.begin(), seen.end(), [](const std::atomic<int>& n) { return n == 1; }));
+  }
+  // One worker is the caller's own thread, in order.
+  std::vector<size_t> order;
+  bool own = true;
+  const std::thread::id me = std::this_thread::get_id();
+  RunAll(5, [&](size_t i) { order.push_back(i); own = own && std::this_thread::get_id() == me; }, 1);
+  CHECK(own && order == (std::vector<size_t>{0, 1, 2, 3, 4}));
+  // At least two run at the same time: each waits for the other (10 s at most, so a one-thread version ends as a failure).
+  std::mutex mu;
+  std::condition_variable cv;
+  int inside = 0;
+  std::atomic<int> met{0};
+  RunAll(2, [&](size_t) {
+    std::unique_lock<std::mutex> lock(mu);
+    ++inside;
+    cv.notify_all();
+    if (cv.wait_for(lock, std::chrono::seconds(10), [&] { return inside == 2; })) ++met;
+  }, 2);
+  CHECK(met == 2);
+  // An exception comes out of RunAll on the caller's thread, after every running fn has ended.
+  std::atomic<int> running{0}, started{0};
+  std::string caught;
+  try {
+    RunAll(1000, [&](size_t i) {
+      ++started;
+      ++running;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      --running;
+      if (i == 3) throw std::runtime_error("three");
+    }, 4);
+  } catch (const std::runtime_error& e) {
+    caught = e.what();
+  }
+  CHECK(caught == "three" && running == 0);
+  CHECK(started < 1000);  // the rest is left out
+}
+
+static void TestOpenCheckedAll() {
+  namespace ds = doa4::suits;
+  const fs::path folder = g_root / "openall";
+  fs::create_directories(folder);
+  ds::SuitPackWriter writer;
+  std::string why;
+  CHECK(writer.Create(folder, &why));
+  std::vector<ds::SuitFile> files;
+  for (int i = 0; i < 60; ++i) {
+    const std::string name = "f" + std::to_string(i) + ".bin";
+    const std::vector<uint8_t> bytes = Content(name, 100 + 9001 * size_t(i % 7) + size_t(i));
+    ds::SuitFile f{name, bytes.size(), ShaOf(bytes)};
+    const int kind = i % 10;                          // odd ones go into the pack, even ones lie loose
+    if (kind == 3 || kind == 4) f.sha1 = Sha('e');  // its bytes do not match
+    if (kind == 5 || kind == 6) f.size += 1;        // another size
+    if (kind == 7 || kind == 8) {                   // written nowhere
+    } else if (i % 2) {
+      CHECK(writer.Add(name, bytes.data(), bytes.size(), &why));
+    } else {
+      WriteBytes(folder / name, bytes);
+    }
+    files.push_back(f);
+  }
+  CHECK(writer.Close(&why));
+  WriteBytes(folder / ds::kPackIndexName, writer.Index());
+  {
+    const std::shared_ptr<const ds::SuitPack> pack = ds::SuitPack::Open(folder, &why);
+    CHECK(pack && why.empty());
+    CHECK(ds::OpenCheckedAll(folder, {}, pack.get()).empty());
+    for (const ds::SuitPack* p : {pack.get(), static_cast<const ds::SuitPack*>(nullptr)}) {
+      const std::vector<ds::CheckedFile> all = ds::OpenCheckedAll(folder, files, p);
+      CHECK(all.size() == files.size());
+      size_t good = 0, same = 0;
+      for (size_t i = 0; i < files.size() && i < all.size(); ++i) {
+        std::string one_why;
+        const std::shared_ptr<const doa4::afs::Source> one = ds::OpenChecked(folder, files[i], &one_why, p);
+        bool equal = bool(one) == bool(all[i].source) && one_why == all[i].why;
+        if (one && all[i].source) {
+          std::vector<uint8_t> a(size_t(one->size())), b(size_t(all[i].source->size()));
+          equal = equal && a.size() == b.size() && one->Read(0, a.data(), a.size()) && all[i].source->Read(0, b.data(), b.size()) &&
+                  a == b && a == Content(files[i].name, a.size());
+          ++good;
+        }
+        same += equal ? 1 : 0;
+      }
+      CHECK(same == files.size());
+      CHECK(good == (p ? 24u : 12u));  // four good ones of each ten; without the pack the odd ones are missing
+    }
+  }
+}
+
+// Two sources hold a file of one name with other bytes: each outfit gets its own source's file.
+static void TestLoadOutfitsSameNameTwoSources() {
+  const fs::path user = g_root / "twosources";
+  for (const char* source : {"s1", "s2"}) {
+    const fs::path x = user / "costumes" / source;
+    std::string m = "doa4-costumes 2\n";
+    m += FileLine(x, "a.tpr", Content(std::string("a") + source, 40)) + FileLine(x, "a.cat", Content("a.cat", 50));
+    m += "outfit 22 refused 1 none\nbody a.tpr a.cat\noutfit 5 good 1 none\nbody a.tpr a.cat\n";
+    WriteText(x / "manifest.txt", m);
+  }
+  const Loaded l = Load(user, TestHeads);
+  CheckLines("load outfits, one name in two sources: kept", OutfitNames(l), {"s1/good", "s2/good"});
+  if (l.outfits.size() != 2) return;
+  uint8_t one = 0, two = 0;
+  CHECK(l.outfits[0].bodies[0].tpr->Read(1, &one, 1) && l.outfits[1].bodies[0].tpr->Read(1, &two, 1));
+  CHECK(one == Content("as1", 40)[1] && two == Content("as2", 40)[1]);
+}
+
 static void TestLoad() {
 #if defined(_WIN32)
   const std::string pid = std::to_string(GetCurrentProcessId());
@@ -1630,6 +1754,9 @@ static void TestLoad() {
   TestLoadNames();
   TestLoadHolds();
   TestLoadOutfits();
+  TestLoadOutfitsSameNameTwoSources();
+  TestRunAll();
+  TestOpenCheckedAll();
   fs::remove_all(g_root, ec);
   CHECK(!ec);  // every Loaded is gone, so nothing is held
 }
