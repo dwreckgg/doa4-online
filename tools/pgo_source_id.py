@@ -22,8 +22,9 @@ import re
 import subprocess
 import sys
 
-# The release workflow's paths: list minus 'pgo/**' and 'netplay_sdk.txt' (the SDK is the sdk= line). The test
-# paths_list_agrees reads the workflow file and compares, so the two cannot drift.
+# The release workflow's paths: list minus 'pgo/**', 'netplay_sdk.txt' (the SDK is the sdk= line) and
+# 'assets/costume_art/**' (the art pack is data in the exe: the profile goes by functions, and none depends on what the
+# pack holds). The test paths_list_agrees reads the workflow file and compares, so the two cannot drift.
 ID_PATHS = ("src", "generated", "third_party", "CMakeLists.txt", "CMakePresets.json", "hints.toml",
             "dead_or_alive_4_manifest.toml", "doa2u_importer_pin.txt")
 LLVM = "23.1.4"  # the release workflow's pinned LLVM (its 'LLVM 23.1.4' step); the local install is the same version

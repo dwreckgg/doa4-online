@@ -3949,6 +3949,10 @@ def workflow_paths(text):
     return re.findall(r"'([^']+)'", m.group(1)) if m else []
 
 
+def publish_rule(text):
+    return text.split("# PUBLISH RULE", 1)[-1].split("\non:", 1)[0] if "# PUBLISH RULE" in text else ""
+
+
 def configure_step(text):
     m = re.search(r"- name: Configure and build\n(.*?)(?=\n      - name: |\Z)", text, re.S)
     return [l.strip() for l in m.group(1).split("\n")] if m else []
@@ -3958,7 +3962,7 @@ def test_pgo_workflow_wiring(root):
     text = workflow_text()
     check("pgo/**" in workflow_paths(text), f"workflow: paths: has 'pgo/**': {workflow_paths(text)}")
     check("docs/PGO.md" in text, "workflow: a comment names docs/PGO.md")
-    rule = text.split("# PUBLISH RULE", 1)[-1].split("\non:", 1)[0] if "# PUBLISH RULE" in text else ""
+    rule = publish_rule(text)
     check("pgo/" in rule, f"workflow: the PUBLISH RULE comment lists pgo/ among the game's inputs: {rule!r}")
     lines = configure_step(text)
     i_check = next((i for i, l in enumerate(lines) if "tools/pgo_source_id.py check --sdk-from pin" in l), None)
@@ -4000,8 +4004,13 @@ def test_rpo_release_workflow_option(root):
 def test_pgo_paths_list_agrees(root):
     ids = load("pgo_source_id")
     listed = workflow_paths(workflow_text())
-    want = sorted(p[:-3] if p.endswith("/**") else p for p in listed if p not in ("pgo/**", "netplay_sdk.txt"))
+    # the art pack is data in the exe, not a function: it starts a release run, and the profile fits whatever it holds
+    not_in_id = ("pgo/**", "netplay_sdk.txt", "assets/costume_art/**")
+    want = sorted(p[:-3] if p.endswith("/**") else p for p in listed if p not in not_in_id)
     check(len(listed) >= 9 and "netplay_sdk.txt" in listed, f"paths agree: the workflow's paths: list was read: {listed}")
+    # src/doa4_costume_art_data.cpp compiles the pack in (#embed), so a new pack is a new game
+    check("assets/costume_art/**" in listed and "costume art" in publish_rule(workflow_text()),
+          f"paths agree: a new costume art pack starts a release run, and the PUBLISH RULE names it: {listed}")
     check(sorted(ids.ID_PATHS) == want, f"paths agree: pgo_source_id.ID_PATHS {sorted(ids.ID_PATHS)} == the workflow's {want}")
     for p in ids.ID_PATHS:
         check(os.path.exists(os.path.join(REPO, p)), f"paths agree: {p} exists in this repository")
