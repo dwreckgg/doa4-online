@@ -118,6 +118,8 @@ void tiled_index16() {
     CHECK_PIN(std::to_string(pin.bw) + " x " + std::to_string(pin.bh), words, pin.sha1);
     for (const TiledRow& row : kTiledRow[i]) CHECK(TiledIndex16(row.bx, row.by, row.bw) == row.index);
   }
+  // Four squares of 32 x 32 blocks a row, and the first block of the second row.
+  CHECK(TiledIndex16(0, 32, 128) == 4096);
 }
 
 void decode_dxt5() {
@@ -189,6 +191,31 @@ void paint() {
       Paint(t, row.base, row.colour, &pin.wear, &pin.soft, texel.data(), 1);
       CHECK_ROW(name, texel, row.out);
     }
+  }
+}
+
+// Every row in one call, each texel with its own wear and soft.
+void paint_mixed() {
+  g_group = "paint_mixed";
+  Bytes base, colour, wear, soft, want;
+  for (size_t i = 0; i < std::size(kPaintPin); ++i) {
+    for (const PaintRow& row : kPaintRow[i]) {
+      base.insert(base.end(), row.base, row.base + 3);
+      colour.insert(colour.end(), row.colour, row.colour + 3);
+      want.insert(want.end(), row.out, row.out + 3);
+      wear.push_back(kPaintPin[i].wear);
+      soft.push_back(kPaintPin[i].soft);
+    }
+  }
+  CHECK(wear.size() == 48);
+  Bytes out(want.size());
+  Paint(SyntheticTables(), base.data(), colour.data(), wear.data(), soft.data(), out.data(), wear.size());
+  for (size_t k = 0; k < wear.size(); ++k) {
+    const auto got = out.begin() + 3 * k, expected = want.begin() + 3 * k;
+    Check(std::equal(got, got + 3, expected),
+          "texel " + std::to_string(k) + ": " + Hex(Bytes(got, got + 3)) + ", the row is " +
+              Hex(Bytes(expected, expected + 3)),
+          __LINE__);
   }
 }
 
@@ -420,6 +447,7 @@ int main() {
   decode_dxt5();
   palette_as_dxt1();
   paint();
+  paint_mixed();
   smoke();
   trail();
   encode_colour();

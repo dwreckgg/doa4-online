@@ -44,7 +44,8 @@ void Paint(const PaintTables& t, const uint8_t* base_rgb, const uint8_t* colour_
            const uint8_t* soft, uint8_t* out_rgb, size_t pixels);
 
 // One frame of Alpha's smoke, 128 x 128: the old cloud blurred and tinted, with our shapes over it. t: how much of the
-// cloud shows through a shape; c_rgb: the shape's colour, added; m: the least alpha.
+// cloud shows through a shape; c_rgb: the shape's colour, added; m: the least alpha. Smoke allocates (about 460 KB) and
+// can throw std::bad_alloc; no other function here does.
 struct SmokeLayer {
   const uint8_t* c_rgb;
   const uint8_t* t;
