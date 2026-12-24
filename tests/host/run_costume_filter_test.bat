@@ -10,7 +10,7 @@ set "PATH=%DOA4_LLVM_BIN%;%PATH%"
 set "OUT=%TEMP%\doa4_costume_filter_test"
 if not exist "%OUT%" mkdir "%OUT%"
 if exist "%OUT%\costume_filter_host_test.exe" del "%OUT%\costume_filter_host_test.exe"
-clang-cl /nologo /std:c++latest /EHsc /O2 /D_MSVC_STL_HARDENING=1 "%~dp0costume_filter_host_test.cpp" "%~dp0..\..\src\doa4_costume_filter.cpp" "%~dp0..\..\src\doa4_library_layout.cpp" "%~dp0..\..\src\doa4_library.cpp" "%~dp0..\..\src\doa4_suits.cpp" "%~dp0..\..\src\doa4_afs_overlay.cpp" "%~dp0..\..\src\doa4_costumes.cpp" "%~dp0..\..\src\doa4_file_rows.cpp" "%~dp0..\..\src\doa4_suits_manifest.cpp" "%~dp0..\..\src\doa4_tweaks.cpp" "%~dp0..\..\src\doa4_gamefiles.cpp" "%~dp0..\..\src\doa4_xdvdfs.cpp" "%~dp0..\..\src\doa4_random_costume_slot.cpp" /Fo"%OUT%\\" /Fe"%OUT%\costume_filter_host_test.exe"
+clang-cl /nologo /std:c++latest /EHsc /O2 /D_MSVC_STL_HARDENING=1 "%~dp0costume_filter_host_test.cpp" "%~dp0..\..\src\doa4_costume_filter.cpp" "%~dp0..\..\src\doa4_library_layout.cpp" "%~dp0..\..\src\doa4_library.cpp" "%~dp0..\..\src\doa4_suit_pack.cpp" "%~dp0..\..\src\doa4_suits.cpp" "%~dp0..\..\src\doa4_afs_overlay.cpp" "%~dp0..\..\src\doa4_costumes.cpp" "%~dp0..\..\src\doa4_file_rows.cpp" "%~dp0..\..\src\doa4_suits_manifest.cpp" "%~dp0..\..\src\doa4_tweaks.cpp" "%~dp0..\..\src\doa4_gamefiles.cpp" "%~dp0..\..\src\doa4_xdvdfs.cpp" "%~dp0..\..\src\doa4_random_costume_slot.cpp" /Fo"%OUT%\\" /Fe"%OUT%\costume_filter_host_test.exe"
 if errorlevel 1 (
   echo BUILD FAILED
   exit /b 1

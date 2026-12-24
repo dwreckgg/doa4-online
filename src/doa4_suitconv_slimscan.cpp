@@ -907,6 +907,7 @@ std::set<int64_t> EyeballObjects(const Suit& suit, const std::map<uint32_t, int6
   return out;
 }
 
+
 }  // namespace
 
 ScanV2 ScanKindV2(const Suit& suit, const core::Model& ref, const Layout& lay, int kind) {
@@ -951,6 +952,7 @@ ScanV2 ScanKindV2(const Suit& suit, const core::Model& ref, const Layout& lay, i
     if (inherited != 0) id2chan.emplace(nd.id, inherited);
   }
 
+
   const size_t walk_limit = suit.nodes.size() + 1;
   const auto target = [&](int64_t d) -> int64_t {
     std::optional<int64_t> cur = d;
@@ -970,7 +972,6 @@ ScanV2 ScanKindV2(const Suit& suit, const core::Model& ref, const Layout& lay, i
     }
     return root_node;
   };
-
   // Generalized Rule T1: match wrist-T1 forearm objects (0x9120/0x9121) even when pal[1] is an unmapped upper-arm pivot
   // node that resolves to 0x9008/0x900e via target().
   std::vector<int64_t> t1 = T1Objects(suit);

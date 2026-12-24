@@ -609,6 +609,53 @@ int main() {
     }
   }
 
+  // 7. TestRandomCharRollGate: IsRandomCharacterLookupSite & RollRandomCharacterVariant.
+  {
+    CHECK(IsRandomCharacterLookupSite(0x82523604u));
+    CHECK(!IsRandomCharacterLookupSite(0x825231DCu));
+    CHECK(!IsRandomCharacterLookupSite(0x82526D90u));
+    CHECK(!IsRandomCharacterLookupSite(0x82525914u));
+    CHECK(!IsRandomCharacterLookupSite(0u));
+
+    // Uniform rolling across 0..R-1 for PartsKind::kHairstyle (rows = 5, underwear = 1).
+    {
+      SplitMix31 rng;
+      const std::optional<PartsPolicy> pol = PartsPolicy{PartsKind::kHairstyle, 5, 1, 0};
+      std::array<uint32_t, 5> hits{};
+      for (int i = 0; i < 500; ++i) {
+        const uint8_t v = RollRandomCharacterVariant(pol, std::ref(rng));
+        CHECK(v < 5u);
+        ++hits[v];
+      }
+      for (uint32_t r = 0; r < 5u; ++r) CHECK(hits[r] > 50u);
+    }
+    // DOA2U outfit with underwear > 1 (rows = 4, underwear = 4) rolls hairstyle rows {0, 4, 8, 12}.
+    {
+      SplitMix31 rng;
+      const std::optional<PartsPolicy> pol = PartsPolicy{PartsKind::kHairstyle, 4, 4, 0};
+      std::array<uint32_t, 4> hits{};
+      for (int i = 0; i < 400; ++i) {
+        const uint8_t v = RollRandomCharacterVariant(pol, std::ref(rng));
+        CHECK(v < 16u && v % 4u == 0u);
+        ++hits[v / 4u];
+      }
+      for (uint32_t r = 0; r < 4u; ++r) CHECK(hits[r] > 50u);
+    }
+    // PartsKind::kAccessory (Leon glasses), rows == 1, kNone, and std::nullopt -> always 0 with 0 RNG draws.
+    {
+      uint32_t draws = 0;
+      auto draw = [&]() -> uint32_t {
+        ++draws;
+        return 3u;
+      };
+      CHECK(RollRandomCharacterVariant(PartsPolicy{PartsKind::kAccessory, 4, 1, 2}, draw) == 0u);
+      CHECK(RollRandomCharacterVariant(PartsPolicy{PartsKind::kHairstyle, 1, 1, 0}, draw) == 0u);
+      CHECK(RollRandomCharacterVariant(PartsPolicy{PartsKind::kNone, 5, 1, 0}, draw) == 0u);
+      CHECK(RollRandomCharacterVariant(std::nullopt, draw) == 0u);
+      CHECK(draws == 0u);
+    }
+  }
+
   if (g_failures == 0) {
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);
     return 0;

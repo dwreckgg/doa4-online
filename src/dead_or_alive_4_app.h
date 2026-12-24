@@ -149,6 +149,8 @@
 #include "doa4_colour_make.h"
 #include "doa4_display.h"
 #include "doa4_extras_copies.h"
+#include "doa4_acc_overlay.h"
+#include "doa4_acc_runtime.h"
 #include "doa4_suitconv_job.h"
 #include "doa4_suits.h"
 #include "doa4_suits_hooks.h"
@@ -1351,6 +1353,10 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     frame_data_overlay_.Reset();
     doa4::costume_filter::SetOverlayVisibilityCallback(nullptr);
     costume_filter_overlay_.Reset();
+    doa4::rpo::gate::SetRoomEnterCallback(nullptr);
+    doa4::acc_overlay::SetOverlayVisibilityCallback(nullptr);
+    doa4::acc_overlay::ClearAllPanels();
+    acc_overlay_.Reset();
     doa4::freecam::runtime::Shutdown();
     freecam_overlay_.Reset();
     CloseOnlineChatTyping();
@@ -4129,6 +4135,18 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     }
   }
 
+  void SetAccOverlay(bool enabled) {
+    if (!enabled) {
+      acc_overlay_.Reset();
+      return;
+    }
+    if (!guest_ready_ || !HasUIWindow()) return;
+    if (!acc_overlay_) {
+      rex::ui::IUISystem* ui = FindUI();
+      acc_overlay_.Attach(ui, std::make_unique<doa4::acc_overlay::AccOverlayDialog>(ui));
+    }
+  }
+
   void SetHitboxOverlay(bool enabled) {
     if (!enabled) {
       if (hitbox_overlay_) {
@@ -4330,6 +4348,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
   ManagedDialog<doa4::HitboxOverlayDialog> hitbox_overlay_;
   ManagedDialog<doa4::FrameDataOverlayDialog> frame_data_overlay_;
   ManagedDialog<doa4::CostumeFilterOverlayDialog> costume_filter_overlay_;
+  ManagedDialog<doa4::acc_overlay::AccOverlayDialog> acc_overlay_;
   ManagedDialog<doa4::FreeCamOverlayDialog> freecam_overlay_;
   ManagedDialog<doa4::ChatOverlayDialog> chat_overlay_;
   ManagedDialog<doa4::ChatInputGuardDialog> chat_input_guard_;
@@ -4630,8 +4649,31 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     if (session) {
       REXLOG_INFO("[doa4][SUITS] session: the hand-off says swimsuits {}", doa4::np::rules::SuitSessionName(suit_state));
     }
+    if (doa4::costumes::ShouldWriteSuitSplits(session, doa4::vanilla::Running(),
+                                              suit_state != SuitSession::kNone)) {
+      doa4::costumes::WriteSuitSplits(guest_);
+    }
     if (!session || suit_state != SuitSession::kNone) {
-      suits_status_ = doa4::suits::LoadImport(UserData() / "doax2_suits", game_root, guest_);
+      suits_status_ = doa4::suits::LoadImport(UserData() / "doax2_suits", game_root, guest_,
+                                              /*suit_split_override=*/true);
+    }
+    // Phase 1 has no online accessory sync; only initialize runtime accessories in interactive lobby launches
+    // so DOA4_RP=online record/replay runs never diverge from un-synced accessory folders/overlay sizing.
+    if (kind_ == doa4::colour_costumes::ProcessKind::kLobby && !session && !doa4::vanilla::Running()) {
+      doa4::acc::SetAccessoriesEnabled(rex::cvar::Query<bool>("doa4_doax2_accessories"));
+      std::string acc_note;
+      if (doa4::acc::InitializeRuntime(UserData(), &acc_note)) {
+        if (doa4::acc::RuntimeLoaded()) {
+          REXLOG_INFO("[doa4][ACC] {}: {}; guest .tpr slot buffer ceiling bumped {:#x} -> {:#x} (+{:#x})",
+                      doa4::acc::AccessoriesEnabled() ? "active" : "loaded (disabled via Extras toggle)",
+                      acc_note, doa4::costumes::kWholeTpr, doa4::acc::kDynamicSlotMaxTpr,
+                      doa4::acc::kDynamicSlotMaxTpr - doa4::costumes::kWholeTpr);
+        } else {
+          REXLOG_INFO("[doa4][ACC] {}", acc_note);
+        }
+      } else {
+        REXLOG_WARN("[doa4][ACC] disabled: {}", acc_note);
+      }
     }
     if (session) suits_status_.suits = doa4::suits::SessionFiles(suits_status_);
     // The costume library (costume limit plan Task 10): a LOBBY process takes it from here; a match process (an online
@@ -4872,21 +4914,38 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     // that is not overlaid (Installed: the gate TestNotInstalledNoExtras pins, M5-1), and only where this process has the
     // rows on (RowsOn: everywhere, except a lobby process in vanilla mode). ChooseTableRows above.
     const bool colour_rows = rows.colour_rows;
-    std::vector<doa4::costumes::Extra> extras;
-    if (colour_rows) extras = doa4::colour_costumes::TableExtras(colours);
-    if (!table_suits.empty() || !extras.empty()) {
+    std::vector<doa4::costumes::Extra> colour_extras;
+    if (colour_rows) colour_extras = doa4::colour_costumes::TableExtras(colours);
+    const std::vector<doa4::costumes::Extra> suit_extras = doa4::costumes::GroupSuitsAsExtras(table_suits);
+    doa4::doa2u_select::ClearOutfits();
+    doa4::random_costume_slot::ClearLocalPolicies();
+    if (!suit_extras.empty() || !colour_extras.empty()) {
+      std::vector<doa4::costumes::Extra> all_extras;
+      all_extras.reserve(colour_extras.size() + suit_extras.size());
+      all_extras.insert(all_extras.end(), colour_extras.begin(), colour_extras.end());
+      all_extras.insert(all_extras.end(), suit_extras.begin(), suit_extras.end());
       const auto alloc = [memory](uint32_t size) { return memory->SystemHeapAlloc(size); };
-      // The tables as they stand: the Extras boxes (SetUpExtras) went first. Per character her colour rows, then her suits.
-      const doa4::costumes::ApplyResult applied = doa4::costumes::Apply(guest_, alloc, extras, table_suits);
+      // The tables as they stand: the Extras boxes (SetUpExtras) went first. Per character her colour rows, then her
+      // design-grouped swimsuits.
+      const doa4::costumes::ApplyResult applied =
+          doa4::costumes::Apply(guest_, alloc, all_extras, {}, doa4::costumes::kMaxCostumesLimit);
       std::vector<doa4::suits::LoadedSuit> kept;
       for (const doa4::suits::LoadedSuit& l : suits_status_.suits) {
+        const std::string group_key = doa4::library::Doax2GroupKey(l.suit.character, l.suit.design);
         bool in = false;
-        for (const auto& a : applied.applied) in = in || a.label == l.suit.Label();
+        for (const auto& a : applied.applied) {
+          if (a.character == l.suit.character && a.label == l.suit.design && a.key == group_key) {
+            in = true;
+            break;
+          }
+        }
         if (in) {
           kept.push_back(l);
+        } else if (doa4::suits::picks::IsRetired(l.suit.character, l.suit.design, l.suit.colour)) {
+          continue;  // an old import's copy of another girl's suit: no longer offered, nothing to report
         } else {
-          const auto refused = applied.refused.find(l.suit.Label());
-          suits_status_.skipped.push_back(l.suit.Label() + ": " +
+          const auto refused = applied.refused.find(group_key);
+          suits_status_.skipped.push_back(l.suit.Key() + ": " +
                                           (refused != applied.refused.end() ? refused->second
                                                                             : "its character's tables were not changed"));
         }
@@ -4894,19 +4953,33 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       suits_status_.suits = std::move(kept);
       for (const std::string& e : applied.errors) REXLOG_ERROR("[doa4][SUITS] {}", e);
       std::set<std::string> colour_labels;
-      for (const doa4::costumes::Extra& e : extras) {
+      for (const doa4::costumes::Extra& e : colour_extras) {
         colour_labels.insert(e.label);
-        const auto refused = applied.refused.find(e.label);
+        const auto refused = applied.refused.find(doa4::costumes::KeyOf(e));
         if (refused != applied.refused.end()) REXLOG_ERROR("[doa4][COLOURS] {} refused: {}", e.label, refused->second);
       }
+      std::set<std::string> suit_keys;
+      for (const doa4::costumes::Extra& e : suit_extras) suit_keys.insert(doa4::costumes::KeyOf(e));
+      std::map<int, std::vector<std::pair<int, doa4::doa2u_select::Dims>>> dims_by_char;
+      std::map<int, std::vector<std::pair<int, doa4::random_costume_slot::PartsPolicy>>> policies_by_char;
       for (const auto& a : applied.applied) {
-        if (colour_labels.count(a.label)) {
+        if (!suit_keys.count(a.key) && colour_labels.count(a.label)) {
           REXLOG_INFO("[doa4][COLOURS] {}: charId {:#x} costume #{} = model {}{}", a.label, a.character, a.costume, a.model,
                       a.replaced ? " (takes over that costume's list entry)" : "");
         } else {
-          REXLOG_INFO("[doa4][SUITS] {}: charId {:#x} costume #{} = model {}", a.label, a.character,
-                      a.costume, a.model);
+          REXLOG_INFO("[doa4][SUITS] {}: charId {:#x} costume #{} = model {} ({} colour{})", a.label, a.character,
+                      a.costume, a.model, a.variants, a.variants == 1 ? "" : "s");
+          if (suit_keys.count(a.key) && a.variants > 1) {
+            dims_by_char[int(a.character)].push_back({int(a.model), doa4::doa2u_select::Dims{1, int(a.variants), 0, true}});
+            policies_by_char[int(a.character)].push_back(
+                {int(a.model), doa4::random_costume_slot::PartsPolicy{doa4::random_costume_slot::PartsKind::kHairstyle,
+                                                                     uint8_t(a.variants), 1, 0}});
+          }
         }
+      }
+      for (auto& [character, dims] : dims_by_char) doa4::doa2u_select::SetOutfits(character, std::move(dims));
+      for (auto& [character, policies] : policies_by_char) {
+        doa4::random_costume_slot::SetLocalPolicies(character, std::move(policies));
       }
       // Alpha's colour rows per model (doa4_alpha_colours.h): only her applied colour extras get one (ruling T7-R3), and
       // only when the colour entries are installed and their rows are on; her draws then write each fighter's own row
@@ -4953,7 +5026,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     // Read back from the installed state (not from the local), so a state that was never installed shows.
     REXLOG_INFO("[doa4][SUITS] load-request guard: {} costume records point at empty slots",
                 doa4::suits::InstalledEmptySlots());
-    if (any_applied) SetUpLabels(title, memory, game_root, false);  // the match path: COS. 11-17 only (ruling C1)
+    if (any_applied) SetUpLabels(title, memory, game_root, /*select_window=*/true, /*random_slot=*/false);
     REXLOG_INFO("[doa4][SUITS] {}{}", suits_status_.Summary(),
                 suits_status_.fingerprint.empty() ? std::string()
                                                   : " (manifest " + suits_status_.fingerprint + ")");
@@ -5052,6 +5125,53 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
                 entry_count, encoded_bytes, facts.helena_opera_copies, facts.kokoro_kimonos_copies);
   }
 
+  doa4::acc::BaseFileResolver MakeAccBaseFileResolver(
+      const std::filesystem::path& game_root,
+      std::map<std::string, std::shared_ptr<const doa4::afs::Overlay>> installed) {
+    struct AccArchiveCache {
+      std::mutex mu;
+      std::map<std::string, std::pair<std::shared_ptr<const doa4::afs::Source>, doa4::afs::Toc>> disk;
+    };
+    auto acc_cache = std::make_shared<AccArchiveCache>();
+    return [this, game_root, installed = std::move(installed), acc_cache](
+               uint16_t tpr_file, uint16_t cat_file,
+               std::vector<uint8_t>* out_tpr, std::vector<uint8_t>* out_cat) -> bool {
+      auto read_one = [&](uint16_t file_id, std::vector<uint8_t>* out) -> bool {
+        const std::optional<doa4::costumes::FileLoc> loc = doa4::costumes::FileLocation(guest_, file_id);
+        if (!loc) return false;
+        if (const auto it = installed.find(loc->archive); it != installed.end() && it->second) {
+          const auto& ov = *it->second;
+          if (loc->entry >= ov.entry_count()) return false;
+          const uint64_t sz = ov.entry_size(loc->entry);
+          if (sz == 0 || sz > doa4::acc::kDynamicSlotMaxTpr) return false;
+          out->resize(static_cast<size_t>(sz));
+          return ov.Read(ov.entry_offset(loc->entry), out->data(), out->size());
+        }
+        std::shared_ptr<const doa4::afs::Source> src;
+        uint32_t off = 0, sz = 0;
+        {
+          std::lock_guard<std::mutex> lk(acc_cache->mu);
+          auto it = acc_cache->disk.find(loc->archive);
+          if (it == acc_cache->disk.end()) {
+            auto fs_src = doa4::afs::FileSource::Open(game_root / loc->archive);
+            std::string err;
+            auto toc = fs_src ? doa4::afs::ReadToc(*fs_src, &err) : std::nullopt;
+            if (!fs_src || !toc) return false;
+            it = acc_cache->disk.emplace(loc->archive, std::make_pair(std::move(fs_src), std::move(*toc))).first;
+          }
+          if (loc->entry >= it->second.second.count) return false;
+          src = it->second.first;
+          off = it->second.second.offsets[loc->entry];
+          sz = it->second.second.sizes[loc->entry];
+        }
+        if (sz == 0 || sz > doa4::acc::kDynamicSlotMaxTpr) return false;
+        out->resize(sz);
+        return src->Read(off, out->data(), out->size());
+      };
+      return read_one(tpr_file, out_tpr) && read_one(cat_file, out_cat);
+    };
+  }
+
   void InstallLobbyCostumes(rex::kernel::TitleRuntime& title, ColourSetup* colour,
                             const doa4::colour_costumes::Status& colours,
                             const std::filesystem::path& game_root, doa4::costumes::GuardState guard) {
@@ -5120,6 +5240,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     const auto is_slot = [](const lib::Costume& c) { return c.source.empty(); };
     const auto name_of = [](const lib::Costume& c) { return c.source.empty() ? c.label : c.source + "/" + c.label; };
     lib::Loaded loaded;
+    std::vector<std::string> hidden_duplicates;  // "<source>/<label>" left out by the Extras tab's box
     lib::Layout layout;
     std::vector<lib::Entry> builtin;  // the colour slots given to Order (ruling C91)
     std::vector<lib::Checked> held;   // the sources AppendedEntries pairs by identity: the slots', then the library's
@@ -5129,14 +5250,11 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       loaded = lib::Load(UserData(), heads);
       for (const std::string& s : loaded.skipped) REXLOG_WARN("[doa4][LIBRARY] skipped {}", s);
       if (doa4::duplicate_costumes::Running()) {
-        const std::vector<std::string> hidden = doa4::duplicate_costumes::FilterOutfits(loaded.outfits);
+        hidden_duplicates = doa4::duplicate_costumes::FilterOutfits(loaded.outfits);
         std::string names;
-        for (size_t i = 0; i < hidden.size(); ++i) {
-          if (i) names += ", ";
-          names += hidden[i];
-        }
-        REXLOG_INFO("[doa4][DUPES] hidden {} duplicate imported outfits (DOA4 > DOA2U > DOA3){}{}",
-                    hidden.size(), names.empty() ? "" : ": ", names);
+        for (const std::string& s : hidden_duplicates) names += (names.empty() ? "" : ", ") + s;
+        REXLOG_INFO("[doa4][DUPES] hidden {} duplicate imported outfits (DOA4 > DOAX2 > DOA2U > DOA3): {}",
+                    hidden_duplicates.size(), names.empty() ? std::string("none") : names);
       }
       if (colours.usable && !colour->test_unequal) {
         builtin = cc::LibraryEntries(colours);
@@ -5177,17 +5295,21 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     std::vector<doa4::doa2u::PropSidecar> prop_sidecars;
     doa4::archive_grow::Grown moved;
     bool grew = false;
-    if (listed) {
+    const bool acc_dyn = doa4::acc::RuntimeLoaded() && !vanilla;
+    const bool need_grow = listed || acc_dyn;
+    uint32_t acc_first_file = 0;  // for the log line below
+    if (need_grow) {
       std::string why;
       const std::shared_ptr<doa4::afs::FileSource> chrone = doa4::afs::FileSource::Open(game_root / "chrone.afs");
       const std::optional<doa4::afs::Toc> toc = chrone ? doa4::afs::ReadToc(*chrone, &why) : std::nullopt;
       std::vector<uint8_t> table_rows;
+      const uint32_t static_count = uint32_t(layout.NumberCount());
       if (!toc) {
         fail("the archive cannot be grown", "chrone.afs: " + (chrone ? why : std::string("cannot be opened in the game folder")));
       } else {
         chrone_count = toc->count;
         table_rows = layout.SecondTable(kChroneArchive, chrone_count);
-        if (table_rows.empty()) {
+        if (static_count > 0 && table_rows.empty()) {
           fail("the archive cannot be grown", layout.GrowRefusal(chrone_count));  // its count: NumberCount() (Task 4 N4)
         }
       }
@@ -5265,8 +5387,38 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
                         sidecar->ib_count, tpr_sz, cat_sz);
           }
         }
-        grown = doa4::afs::Overlay::Build(chrone, chrone_replaced, std::move(appended), &why);
-        if (!grown) fail("the archive cannot be grown", "chrone.afs: " + why);
+        if (acc_dyn) {
+          // Behind everything appended so far: the library's files AND the prop sidecars above.
+          const uint32_t static_count = uint32_t(appended.size());
+          const uint32_t total_added = static_count + uint32_t(doa4::acc::kDynamicSlotCount * 2u);
+          if (uint64_t(chrone_count) + total_added > doa4::afs::kCountLimit ||
+              doa4::file_rows::kRetailCount + total_added > 65536u) {
+            fail("the archive cannot be grown", "chrone.afs: not enough entries for dynamic accessory slots");
+          } else {
+            const uint16_t dyn_first_file = static_cast<uint16_t>(doa4::file_rows::kRetailCount + static_count);
+            const uint32_t dyn_first_entry = chrone_count + static_count;
+            doa4::acc::ConfigureDynamicBase(dyn_first_file, dyn_first_entry, kChroneArchive);
+            acc_first_file = dyn_first_file;
+            const auto dyn_sources = doa4::acc::DynamicSources();
+            for (size_t i = 0; i < dyn_sources.size(); ++i) {
+              const bool is_tpr = (i % 2u == 0u);
+              const uint64_t reserved = is_tpr ? doa4::acc::kDynamicSlotMaxTpr : doa4::acc::kDynamicSlotMaxCat;
+              appended.push_back(doa4::afs::Appended{dyn_sources[i], reserved});
+              ++holding;
+              const uint32_t entry_id = dyn_first_entry + uint32_t(i);
+              appended_labels[entry_id] =
+                  std::string(i < doa4::acc::kPreviewSlotCount * 2u ? "acc_preview_" : "acc_match_") +
+                  std::to_string((i / 2u) % 4u) + (is_tpr ? ".tpr" : ".cat");
+              const std::vector<uint8_t> dyn_row =
+                  doa4::file_rows::RowBytes(kChroneArchive, static_cast<uint16_t>(entry_id));
+              table_rows.insert(table_rows.end(), dyn_row.begin(), dyn_row.end());
+            }
+          }
+        }
+        if (fail_step.empty()) {
+          grown = doa4::afs::Overlay::Build(chrone, chrone_replaced, std::move(appended), &why);
+          if (!grown) fail("the archive cannot be grown", "chrone.afs: " + why);
+        }
       }
       if (fail_step.empty()) {
         // Ruling C13: a stray file number loads file 952 (file_rows::kSafeFile); it must be an empty slot as served,
@@ -5325,7 +5477,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
         }
       }
     }
-    const bool library_ready = listed && fail_step.empty();
+    const bool library_ready = need_grow && fail_step.empty();
     // Step 3. Each attempt builds its overlays (none from the swimsuit import) and installs them together;
     // InstallOverlays checks every target before it replaces any, so a failed attempt left nothing behind.
     const doa4::suits::ImportStatus no_suits;
@@ -5422,11 +5574,23 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
                   chrone_count, grown->entry_count(), grown->entry_count() - chrone_count, holding, second.count,
                   second.table, 1640 + second.count - 1, moved.row_a, moved.old_a, moved.new_a, moved.row_b, moved.old_b,
                   moved.new_b, moved.bytes, chrone_replaced.size());
+      if (acc_dyn && installed.count("chrone.afs")) {
+        doa4::acc::SetChroneOverlay(installed.at("chrone.afs"));
+        doa4::acc::SetBaseFileResolver(MakeAccBaseFileResolver(game_root, installed));
+        REXLOG_INFO("[doa4][ACC] reserved 8 dynamic (tpr, cat) slots in chrone.afs starting at file {}",
+                    acc_first_file);
+      }
     }
     if (!fail_step.empty()) {
-      REXLOG_WARN("[doa4][LIBRARY] not installed: {}: {}; this start runs without the costume library{}", fail_step,
-                  fail_why, grew ? " (the moved ptinfo blocks stay, unused)" : "");
-      suits_status_.Fail("the costume library is not installed this start (" + fail_step + ": " + fail_why + ")");
+      if (acc_dyn) {
+        REXLOG_WARN("[doa4][ACC] dynamic overlay setup failed ({}: {}); accessory runtime disabled", fail_step, fail_why);
+        doa4::acc::ClearRuntime();
+      }
+      if (listed) {
+        REXLOG_WARN("[doa4][LIBRARY] not installed: {}: {}; this start runs without the costume library{}", fail_step,
+                    fail_why, grew ? " (the moved ptinfo blocks stay, unused)" : "");
+        suits_status_.Fail("the costume library is not installed this start (" + fail_step + ": " + fail_why + ")");
+      }
     }
     // The rows: one per list entry (Layout::TableRows: per character her colour slots, then her library costumes, D1),
     // only where this process has them on. cc::TableExtras is a match process's (ruling C93).
@@ -5480,13 +5644,17 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       for (const std::string& e : applied.errors) REXLOG_ERROR("[doa4][LIBRARY] {}", e);
       // Every refused row by name: a colour slot with 0.3.8's own line, a library costume with its source and label.
       for (size_t k = 0; k < extras.size(); ++k) {
-        const auto refused = applied.refused.find(doa4::costumes::KeyOf(extras[k]));  // by source/label (ruling Q4.8)
+        const auto refused = applied.refused.find(doa4::costumes::KeyOf(extras[k]));  // by source/label or doax2_suits/c<char>/<design>
         if (refused == applied.refused.end()) continue;
         if (slot_row(k)) {
           REXLOG_ERROR("[doa4][COLOURS] {} refused: {}", extras[k].label, refused->second);
         } else {
           const lib::Costume& c = layout.list[k].costume;
-          REXLOG_ERROR("[doa4][LIBRARY] {}/{} refused: {}", c.source, c.label, refused->second);
+          if (layout.list[k].outfit && layout.list[k].outfit->colour_rows) {
+            REXLOG_ERROR("[doa4][LIBRARY] {} refused: {}", doa4::costumes::KeyOf(extras[k]), refused->second);
+          } else {
+            REXLOG_ERROR("[doa4][LIBRARY] {}/{} refused: {}", c.source, c.label, refused->second);
+          }
         }
       }
       // Each Applied back to its row (cc::AppliedRows), so its line and counts follow its list entry.
@@ -5501,6 +5669,16 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
         if (doa4::costume_filter::AnyFilteredCharacters()) {
           doa4::costume_filter::SetOverlayVisibilityCallback([this](bool want) {
             PostToUI([this, want] { SetCostumeFilterOverlay(want); });
+          });
+        }
+        if (doa4::acc::RuntimeLoaded()) {
+          doa4::acc_overlay::SetOverlayVisibilityCallback([this](bool) {
+            PostToUI([this] { SetAccOverlay(doa4::acc_overlay::AnyPanelVisible()); });
+          });
+          doa4::rpo::gate::SetRoomEnterCallback([] {
+            doa4::acc_select::ClearAllPlayers(doa4::acc_select::LivePlayers());
+            doa4::acc_overlay::ClearAllPanels();
+            doa4::acc::ClearAllSelections();
           });
         }
       }
@@ -5530,17 +5708,29 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
           REXLOG_INFO("[doa4][LIBRARY] {}: charId {:#x} costume #{} = model {}", a.label, a.character, a.costume, a.model);
         }
       }
-      // The swimsuit status for the Extras tab: the import's suits that went in (as library costumes, same labels).
+      // The swimsuit status for the Extras tab: the import's suits that went in (grouped by (character, design)).
       std::vector<doa4::suits::LoadedSuit> kept;
       for (const doa4::suits::LoadedSuit& l : suits_status_.suits) {
+        const std::string group_key = lib::Doax2GroupKey(l.suit.character, l.suit.design);
         bool in = false;
-        for (const auto& a : applied.applied) in = in || a.label == l.suit.Label();
+        for (const auto& a : applied.applied) {
+          if (a.character == l.suit.character && a.label == l.suit.design && a.key == group_key) {
+            in = true;
+            break;
+          }
+        }
         if (in) {
           kept.push_back(l);
+        } else if (std::find(hidden_duplicates.begin(), hidden_duplicates.end(), "doax2_suits/" + l.suit.design) !=
+                       hidden_duplicates.end() ||
+                   doa4::suits::picks::IsRetired(l.suit.character, l.suit.design, l.suit.colour)) {
+          continue;  // the player's own choice, or a copy of another girl's suit (both logged above): nothing to report
         } else {
-          const std::string* refused = doa4::costumes::RefusedLabel(applied, extras, l.suit.Label());
-          suits_status_.skipped.push_back(l.suit.Label() + ": " +
-                                          (refused ? *refused : std::string("not in the tables as a library costume")));
+          const auto refused = applied.refused.find(group_key);
+          suits_status_.skipped.push_back(
+              l.suit.Key() + ": " +
+              (refused != applied.refused.end() ? refused->second
+                                                : std::string("not in the tables as a library costume")));
         }
       }
       suits_status_.suits = std::move(kept);
@@ -5639,7 +5829,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
                 doa4::suits::InstalledEmptySlots());
     // Every lobby / DOA ONLINE process gets record 204 (blank button plate), digit cells & the 13-row select window
     // (ruling C100) even with zero custom costumes installed, so vanilla players render the RANDOM row cleanly.
-    SetUpLabels(title, memory, game_root, true);
+    SetUpLabels(title, memory, game_root, /*select_window=*/true, /*random_slot=*/!doa4::np::Online());
     LogSafeFileAsServed(title);  // after the last overlay install of a lobby start (SetUpLabels' spr.afs)
     REXLOG_INFO("[doa4][SUITS] {}{}", suits_status_.Summary(),
                 suits_status_.fingerprint.empty() ? std::string() : " (manifest " + suits_status_.fingerprint + ")");
@@ -5684,8 +5874,8 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
   }
 
   void SetUpLabels(rex::kernel::TitleRuntime& title, rex::kernel::GuestAddressSpace* memory,
-                   const std::filesystem::path& game_root, bool lobby) {
-    doa4::labels::LabelArt art = doa4::labels::BuildLabelArt(game_root, lobby, title_spr_);
+                   const std::filesystem::path& game_root, bool select_window, bool random_slot) {
+    doa4::labels::LabelArt art = doa4::labels::BuildLabelArt(game_root, select_window, title_spr_);
     if (art.overlay) {
       const std::string parts = doa4::labels::OverlayParts(art);
       const std::string installed = doa4::afs::InstallOverlays(
@@ -5703,7 +5893,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
                   "blank label",
                   art.labels_error);
     }
-    if (lobby) {
+    if (select_window) {
       if (art.digits_error.empty() && art.ink) {
         REXLOG_INFO("[doa4][SUITS] costume labels: digit cells composed into spr.afs entries 8 (spChrN.xpr) and 9 "
                     "(spChrW.xpr): the blank COS. button and the digits 0-9 (ink columns {})",
@@ -5713,23 +5903,23 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
                     art.digits_error);
       }
     }
-    // Task 13 (ruling C112): a lobby draws the costume list as a 13-row window from here on, whatever happens to the
+    // Task 13 (ruling C112): draw the costume list as a 13-row window from here on, whatever happens to the
     // table below; the digit ink only when the digit cells composed and were installed (NotInstalled drops it).
-    const doa4::labels::DigitInk* ink = lobby && art.digits_error.empty() && art.ink ? &*art.ink : nullptr;
-    if (lobby) doa4::suits::InstallSelectWindow(ink);
+    const doa4::labels::DigitInk* ink = select_window && art.digits_error.empty() && art.ink ? &*art.ink : nullptr;
+    if (select_window) doa4::suits::InstallSelectWindow(ink, random_slot);
     const doa4::labels::Extended extended = doa4::labels::ExtendTableFor(
-        guest_, [memory](uint32_t size) { return memory->SystemHeapAlloc(size); }, lobby, art);
+        guest_, [memory](uint32_t size) { return memory->SystemHeapAlloc(size); }, select_window, art);
     if (extended.table == 0) {
       REXLOG_WARN("[doa4][SUITS] costume labels: {}; costumes past COS. 10 keep the game's own sprites",
                   extended.note);
-      if (lobby) {
+      if (select_window) {
         REXLOG_INFO("[doa4][SUITS] costume list: {}",
                     doa4::select_window::ModeText(doa4::suits::WindowMode(guest_.ReadBe32(doa4::labels::kSheetPointer))));
       }
       return;
     }
     doa4::suits::InstallLabelTable(extended.table, extended.records);
-    if (lobby) {  // read back from the installed state and the pointer word, as the drawer reads them
+    if (select_window) {  // read back from the installed state and the pointer word, as the drawer reads them
       REXLOG_INFO("[doa4][SUITS] costume list: {}",
                   doa4::select_window::ModeText(doa4::suits::WindowMode(guest_.ReadBe32(doa4::labels::kSheetPointer))));
     }
@@ -5742,7 +5932,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     // Read back from guest memory and the installed hook state (not from the locals), so a table or
     // a hook that was never installed shows.
     REXLOG_INFO("[doa4][SUITS] costume labels: {}; ids 133-139 of the costume list {}",
-                doa4::labels::DescribeInstalled(guest_, extended.original, lobby, ink),
+                doa4::labels::DescribeInstalled(guest_, extended.original, select_window, ink),
                 doa4::suits::InstalledLabelTable() == guest_.ReadBe32(doa4::labels::kSheetPointer)
                     ? "are steered to 197-203"
                     : "are NOT steered (the hooks have no table)");

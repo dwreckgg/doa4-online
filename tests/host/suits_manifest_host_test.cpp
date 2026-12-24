@@ -125,7 +125,7 @@ static void TestRejects() {
   ExpectError(kHead + Swap("suit 5 ", "suit +5 ") + "\n", "line 3: bad character '+5'");
   ExpectError(kHead + Swap("own:7", "own:x") + "\n", "line 3: model must be own:N or append, not 'own:x'");
   ExpectError(kHead + Swap("own:7", "own:256") + "\n", "not 'own:256'");
-  ExpectError(kHead + Swap(" 269 270 ", " 1688 270 ") + "\n", "line 3: bad body file number '1688'");
+  ExpectError(kHead + Swap(" 269 270 ", " 2320 270 ") + "\n", "line 3: bad body file number '2320'");
   ExpectError(kHead + Swap(" 509 510 ", " - 510 ") + "\n", "line 3: head part must be two file numbers or - -");
   ExpectError(kHead + Swap("vks_ch_d", "VKS_CH_D") + "\n", "line 3: bad design name 'VKS_CH_D'");
   ExpectError(kHead + Swap(" vks_ch_d 0 ", " vks_ch_d 10 ") + "\n", "line 3: bad colour '10'");
@@ -271,9 +271,9 @@ static void TestDuplicateLabel() {
   // kGood is vks_ch_d c0. The second line differs from it in its files and placeholder numbers only.
   ExpectError(kHead + kGood + "\n" + SecondSuit("5", "vks_ch_d", "0") + "\n",
               "line 4: suit vks_ch_d c0 listed twice");
-  // The label has no character in it: another character's suit with the same label is refused too.
-  ExpectError(kHead + kGood + "\n" + SecondSuit("0", "vks_ch_d", "0") + "\n",
-              "line 4: suit vks_ch_d c0 listed twice");
+  // Duplicate check is per (character, design, colour): another character's suit with the same label parses.
+  const ParseResult other_char = ParseManifest(kHead + kGood + "\n" + SecondSuit("0", "vks_ch_d", "0") + "\n");
+  CHECK(other_char.manifest && other_char.manifest->suits.size() == 2);
   // Controls: the same line with another colour, or another design, is a different label and parses
   // (which also shows that two suits may share a head part).
   const ParseResult other_colour = ParseManifest(kHead + kGood + "\n" + SecondSuit("5", "vks_ch_d", "1") + "\n");
@@ -293,7 +293,7 @@ static std::string WithBody(const std::string& pair) {
   return kHead + Swap("own:7 269 270 ", "append " + pair + " ") + "\n";
 }
 
-// manifest_extra_numbers: the extra swimsuits' block (files 1640-1687, doa4_suits_extra.h) is accepted as body numbers and
+// manifest_extra_numbers: the extra swimsuits' block (files 1640-2319, doa4_suits_extra.h) is accepted as body numbers and
 // one past it is not; part numbers stay below 1640; a block number is used once. Numbers are checked one at a time here, so
 // a pair CheckSuit refuses (1639/1640) parses.
 static void TestManifestExtraNumbers() {
@@ -301,13 +301,15 @@ static void TestManifestExtraNumbers() {
   CHECK(OnlySuit(first) && OnlySuit(first)->body_tpr == 1640 && OnlySuit(first)->body_cat == 1641);
   CHECK(OnlySuit(first) && OnlySuit(first)->own_model == -1);
   CHECK(first.manifest && ParseManifest(FormatManifest(*first.manifest)).manifest == first.manifest);
-  const ParseResult last = ParseManifest(WithBody("1686 1687"));
-  CHECK(OnlySuit(last) && OnlySuit(last)->body_tpr == 1686 && OnlySuit(last)->body_cat == 1687);
+  const ParseResult mid = ParseManifest(WithBody("1688 1689"));
+  CHECK(OnlySuit(mid) && OnlySuit(mid)->body_tpr == 1688 && OnlySuit(mid)->body_cat == 1689);
+  const ParseResult last = ParseManifest(WithBody("2318 2319"));
+  CHECK(OnlySuit(last) && OnlySuit(last)->body_tpr == 2318 && OnlySuit(last)->body_cat == 2319);
   const ParseResult across = ParseManifest(WithBody("1639 1640"));
   CHECK(OnlySuit(across) && OnlySuit(across)->body_tpr == 1639 && OnlySuit(across)->body_cat == 1640);
   // One past the block, in either place.
-  CHECK(ErrorOf(WithBody("1688 1689")) == "line 3: bad body file number '1688'");
-  CHECK(ErrorOf(WithBody("1686 1688")) == "line 3: bad body file number '1688'");
+  CHECK(ErrorOf(WithBody("2320 2321")) == "line 3: bad body file number '2320'");
+  CHECK(ErrorOf(WithBody("2318 2320")) == "line 3: bad body file number '2320'");
   // The head part's bound does not move: 1639 is its last number, 1640 is refused in either place.
   const ParseResult part = ParseManifest(kHead + Swap(" 509 510 ", " 1639 1638 ") + "\n");
   CHECK(OnlySuit(part) && OnlySuit(part)->part_tpr == 1639 && OnlySuit(part)->part_cat == 1638);
@@ -325,6 +327,55 @@ static void TestManifestExtraNumbers() {
   CHECK(two.manifest && two.manifest->suits.size() == 2);
 }
 
+static void TestManifestAllowsSameDesignColourOnTwoCharacters() {
+  const std::string hitomi =
+      "suit 21 append 245 246 559 560 vks_wi_b 0 vks_wi_b_0.tpr 10 0123456789abcdef0123456789abcdef01234567 "
+      "vks_wi_b_0.cat 10 0123456789abcdef0123456789abcdef01234567\n";
+  const std::string kasumi =
+      "suit 5 append 1640 1641 509 510 vks_wi_b 0 vks_wi_b_0_vks.tpr 10 0123456789abcdef0123456789abcdef01234567 "
+      "vks_wi_b_0_vks.cat 10 0123456789abcdef0123456789abcdef01234567\n";
+  const ParseResult ok = ParseManifest(kHead + hitomi + kasumi);
+  CHECK(ok.manifest.has_value() && ok.manifest->suits.size() == 2);
+  if (ok.manifest && ok.manifest->suits.size() == 2) {
+    CHECK(ok.manifest->suits[0].character == 21 && ok.manifest->suits[0].tpr.name == "vks_wi_b_0.tpr");
+    CHECK(ok.manifest->suits[1].character == 5 && ok.manifest->suits[1].tpr.name == "vks_wi_b_0_vks.tpr");
+  }
+  // Identical (character, design, colour) on the same character is still rejected even with distinct files/slots.
+  const std::string kasumi_dup =
+      "suit 5 append 1642 1643 509 510 vks_wi_b 0 vks_wi_b_0_dup.tpr 10 0123456789abcdef0123456789abcdef01234567 "
+      "vks_wi_b_0_dup.cat 10 0123456789abcdef0123456789abcdef01234567\n";
+  ExpectError(kHead + kasumi + kasumi_dup, "line 4: suit vks_wi_b c0 listed twice");
+}
+
+static void TestKeyCrossGirlPure() {
+  Suit plain;
+  plain.character = 21;
+  plain.design = "vks_wi_b";
+  plain.colour = 0;
+  plain.tpr.name = "vks_wi_b_0.tpr";
+  CHECK(plain.Label() == "vks_wi_b c0");
+  CHECK(plain.Key() == "vks_wi_b c0");
+
+  Suit tagged;
+  tagged.character = 5;
+  tagged.design = "vks_wi_b";
+  tagged.colour = 0;
+  tagged.tpr.name = "vks_wi_b_0_vks.tpr";
+  CHECK(tagged.Label() == "vks_wi_b c0");
+  CHECK(tagged.Key() == "vks_wi_b c0 (vks)");
+
+  // Fallback for non-tagged or empty file names returns Label().
+  Suit other;
+  other.design = "vks_wi_b";
+  other.colour = 0;
+  other.tpr.name = "custom.tpr";
+  CHECK(other.Key() == "vks_wi_b c0");
+  other.tpr.name = "";
+  CHECK(other.Key() == "vks_wi_b c0");
+  other.tpr.name = "vks_wi_b_0_.tpr";
+  CHECK(other.Key() == "vks_wi_b c0");
+}
+
 int main() {
   TestParsesFields();
   TestFormatIsCanonical();
@@ -339,6 +390,8 @@ int main() {
   TestTabsSeparateWords();
   TestDuplicateLabel();
   TestManifestExtraNumbers();
+  TestManifestAllowsSameDesignColourOnTwoCharacters();
+  TestKeyCrossGirlPure();
   if (g_failures) {
     std::printf("%d check(s) failed\n", g_failures);
     return 1;

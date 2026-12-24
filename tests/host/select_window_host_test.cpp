@@ -708,9 +708,22 @@ static void TestRandomRow() {
   }
 }
 
+static void TestSelectWindowRandomSlotFlag() {
+  std::printf("group select_window_random_slot_flag\n");
+  for (uint32_t count : {2u, 13u, 14u, 25u, 255u}) {
+    // random_slot == false (Direct-IP match/record/replay): last row is NEVER treated as RANDOM.
+    CHECK(!sw::IsRandomRow(false, false, count - 1u, count));
+    CHECK(!sw::IsRandomRow(false, true, count - 1u, count));
+    // random_slot == true (lobby/offline): last row IS RANDOM when second list is closed, never when open.
+    CHECK(sw::IsRandomRow(true, false, count - 1u, count));
+    CHECK(!sw::IsRandomRow(true, true, count - 1u, count));
+  }
+}
+
 int main() {
   TestSecondList();
   TestRandomRow();
+  TestSelectWindowRandomSlotFlag();
   TestWalks();
   TestFirstEdges();
   TestEnd();

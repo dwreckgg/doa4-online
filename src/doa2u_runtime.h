@@ -51,6 +51,11 @@ bool Active();
 // DOA4 Online: keeps same-fighter DOA2U/DOA3 paired two-layer hair drawing after that fighter's nearby body Pass-8
 // sheer clothing (matching DOA2U's FIFO Queue A body-before-head order) without disturbing stage or P1-vs-P2 sorting.
 void AdjustPass8SortKeys(const uint8_t* base, std::vector<std::pair<float, uint32_t>>& items);
+// Host-test only: overrides the SHA-256 digests used to identify Ayane's DOA2U C20 visor placeholder textures
+// (Beach render-target placeholder + dummy depth buffer) so unit tests can exercise the full bind/paint/2-stage/sh12
+// path on synthetic XPR2 buffers without embedding retail texture bytes.
+void SetAyaneC20VisorHashesForTest(const std::array<uint8_t, 32>& base_hash,
+                                   const std::array<uint8_t, 32>& env_hash);
 }  // namespace doa4::doa2u
 namespace doa4 {
 void ReportDoa2uSurface();

@@ -33,7 +33,7 @@ set MINIZFLAGS=/DMINIZ_NO_STDIO /DMINIZ_NO_ARCHIVE_WRITING_APIS /DMINIZ_NO_TIME 
 set "LOG=%OUT%\colourgen_build.log"
 for %%f in (doa4_suitconv_num doa4_suitconv_tpr) do if exist "%OUT%\obj\%%f.obj" del /q "%OUT%\obj\%%f.obj"
 if exist "%OUT%\obj\doa4_colourgen_*.obj" del /q "%OUT%\obj\doa4_colourgen_*.obj"
-for %%f in (doa4_gamefiles doa4_xdvdfs doa4_colour_costumes doa4_colour_make doa4_library doa4_suits doa4_suits_manifest doa4_tweaks doa4_afs_overlay doa4_costumes doa4_file_rows doa4_costume_art doa4_costume_art_data doa4_costume_art_texture doa4_achievements miniz colourgen_host_test) do if exist "%OUT%\testobj\%%f.obj" del /q "%OUT%\testobj\%%f.obj"
+for %%f in (doa4_gamefiles doa4_xdvdfs doa4_colour_costumes doa4_colour_make doa4_library doa4_suit_pack doa4_suits doa4_suits_manifest doa4_tweaks doa4_afs_overlay doa4_costumes doa4_file_rows doa4_costume_art doa4_costume_art_data doa4_costume_art_texture doa4_achievements miniz colourgen_host_test) do if exist "%OUT%\testobj\%%f.obj" del /q "%OUT%\testobj\%%f.obj"
 if exist "%OUT%\colourgen_host_test.exe" del /q "%OUT%\colourgen_host_test.exe"
 type nul > "%LOG%"
 for %%f in (doa4_suitconv_num doa4_suitconv_tpr doa4_colourgen_alpha doa4_colourgen_spartan doa4_colourgen_dxt doa4_colourgen_light) do (
@@ -43,7 +43,7 @@ clang-cl %CXXFLAGS% /c "%SRC%\doa4_gamefiles.cpp" /Fo"%OUT%\testobj\doa4_gamefil
 if errorlevel 1 goto failed
 clang-cl %CXXFLAGS% /c "%SRC%\doa4_xdvdfs.cpp" /Fo"%OUT%\testobj\doa4_xdvdfs.obj" >> "%LOG%" 2>&1
 if errorlevel 1 goto failed
-for %%f in (doa4_colour_costumes doa4_colour_make doa4_library doa4_suits doa4_suits_manifest doa4_tweaks doa4_afs_overlay doa4_costumes doa4_file_rows) do (
+for %%f in (doa4_colour_costumes doa4_colour_make doa4_library doa4_suit_pack doa4_suits doa4_suits_manifest doa4_tweaks doa4_afs_overlay doa4_costumes doa4_file_rows) do (
   clang-cl %CXXFLAGS% /c "%SRC%\%%f.cpp" /Fo"%OUT%\testobj\%%f.obj" >> "%LOG%" 2>&1 || goto failed
 )
 for %%f in (doa4_costume_art doa4_costume_art_data doa4_costume_art_texture doa4_achievements) do (
@@ -56,7 +56,7 @@ if errorlevel 1 goto failed
 rem every generator object in obj\ (all of them were compiled above), linked and scanned by name
 set "CGOBJS="
 for %%o in ("%OUT%\obj\doa4_colourgen_*.obj") do call :addobj "%%~fo"
-clang-cl /nologo "%OUT%\testobj\colourgen_host_test.obj" "%OUT%\obj\doa4_suitconv_num.obj" "%OUT%\obj\doa4_suitconv_tpr.obj" %CGOBJS% "%OUT%\testobj\doa4_gamefiles.obj" "%OUT%\testobj\doa4_xdvdfs.obj" "%OUT%\testobj\doa4_colour_costumes.obj" "%OUT%\testobj\doa4_colour_make.obj" "%OUT%\testobj\doa4_library.obj" "%OUT%\testobj\doa4_suits.obj" "%OUT%\testobj\doa4_suits_manifest.obj" "%OUT%\testobj\doa4_tweaks.obj" "%OUT%\testobj\doa4_afs_overlay.obj" "%OUT%\testobj\doa4_costumes.obj" "%OUT%\testobj\doa4_file_rows.obj" "%OUT%\testobj\doa4_costume_art.obj" "%OUT%\testobj\doa4_costume_art_data.obj" "%OUT%\testobj\doa4_costume_art_texture.obj" "%OUT%\testobj\doa4_achievements.obj" "%OUT%\testobj\miniz.obj" bcrypt.lib /Fe"%OUT%\colourgen_host_test.exe" >> "%LOG%" 2>&1
+clang-cl /nologo "%OUT%\testobj\colourgen_host_test.obj" "%OUT%\obj\doa4_suitconv_num.obj" "%OUT%\obj\doa4_suitconv_tpr.obj" %CGOBJS% "%OUT%\testobj\doa4_gamefiles.obj" "%OUT%\testobj\doa4_xdvdfs.obj" "%OUT%\testobj\doa4_colour_costumes.obj" "%OUT%\testobj\doa4_colour_make.obj" "%OUT%\testobj\doa4_library.obj" "%OUT%\testobj\doa4_suit_pack.obj" "%OUT%\testobj\doa4_suits.obj" "%OUT%\testobj\doa4_suits_manifest.obj" "%OUT%\testobj\doa4_tweaks.obj" "%OUT%\testobj\doa4_afs_overlay.obj" "%OUT%\testobj\doa4_costumes.obj" "%OUT%\testobj\doa4_file_rows.obj" "%OUT%\testobj\doa4_costume_art.obj" "%OUT%\testobj\doa4_costume_art_data.obj" "%OUT%\testobj\doa4_costume_art_texture.obj" "%OUT%\testobj\doa4_achievements.obj" "%OUT%\testobj\miniz.obj" bcrypt.lib /Fe"%OUT%\colourgen_host_test.exe" >> "%LOG%" 2>&1
 if errorlevel 1 goto failed
 rem The FP scan of every generator and converter object comes first: any FMA instruction or C runtime math call (or a
 rem scan that cannot run) fails the runner with the default summary shape, as one failed check, and the test does not run.

@@ -44,9 +44,11 @@ bool Contains(const std::vector<doa4::library::CheckedOutfit>& v, const char* so
 
 void TestTableIntegrity() {
   const auto rules = doa4::duplicate_costumes::Rules();
-  CHECK(rules.size() == 68);
+  CHECK(rules.size() == 71);
 
-  int doa2u_count = 0;
+  int doax2_count = 0;
+  int doa2u_doa4_owned = 0;
+  int doa2u_doax2_owned = 0;
   int doa3_doa4_owned = 0;
   int doa3_doa2u_owned = 0;
   std::set<std::tuple<std::string, int, std::string>> seen;
@@ -54,15 +56,24 @@ void TestTableIntegrity() {
   for (const auto& r : rules) {
     const std::string src(r.source);
     const std::string lbl(r.label);
-    const std::string own(r.owner_doa2u_label);
-    CHECK(src == "doa2u" || src == "doa3");
+    const std::string own_src(r.owner_source);
+    const std::string own(r.owner_label);
+    CHECK(src == "doax2_suits" || src == "doa2u" || src == "doa3");
+    CHECK(own.empty() == own_src.empty());
+    // An owner is always of higher priority (so no two outfits can hide each other), and never the outfit itself.
+    CHECK(doa4::duplicate_costumes::Priority(own_src) >= 0);
+    CHECK(doa4::duplicate_costumes::Priority(own_src) < doa4::duplicate_costumes::Priority(src));
     CHECK(r.character >= 0 && r.character < 25);
     CHECK(!lbl.empty());
     CHECK(seen.insert({src, r.character, lbl}).second);
-    if (src == "doa2u") {
-      ++doa2u_count;
+    if (src == "doax2_suits") {
+      ++doax2_count;
       CHECK(own.empty());
+    } else if (src == "doa2u") {
+      ++(own.empty() ? doa2u_doa4_owned : doa2u_doax2_owned);
+      CHECK(own.empty() || own_src == "doax2_suits");
     } else {
+      CHECK(own.empty() || own_src == "doa2u");
       if (own.empty()) {
         ++doa3_doa4_owned;
       } else {
@@ -70,7 +81,9 @@ void TestTableIntegrity() {
       }
     }
   }
-  CHECK(doa2u_count == 34);
+  CHECK(doax2_count == 1);
+  CHECK(doa2u_doa4_owned == 34);
+  CHECK(doa2u_doax2_owned == 2);
   CHECK(doa3_doa4_owned == 20);
   CHECK(doa3_doa2u_owned == 14);
 
@@ -78,6 +91,80 @@ void TestTableIntegrity() {
   CHECK(!seen.count({"doa3", 4, "ryu00"}));
   CHECK(!seen.count({"doa2u", 7, "hel09"}));
   CHECK(!seen.count({"doa3", 8, "bay01"}));
+  CHECK(!seen.count({"doax2_suits", 5, "vks_sk_f"}));   // Kasumi's sailor uniform differs a little from DOA4's (the user)
+  CHECK(!seen.count({"doax2_suits", 12, "vle_on_i"}));  // Lei Fang's dress
+  // Nor any girl's Chinese dress or sailor uniform (the shared files included): none is a costume DOA4 has.
+  for (const char* design : {"vks_on_p", "vle_on_i", "vhe_on_r", "vcr_on_u", "vtn_on_s", "vks_sk_f", "vht_sk_k",
+                             "vhe_sk_i", "vcr_sk_l", "vtn_sk_j"}) {
+    for (int character = 0; character < 25; ++character) CHECK(!seen.count({"doax2_suits", character, design}));
+  }
+}
+
+void TestPriorityOrder() {
+  using doa4::duplicate_costumes::Priority;
+  CHECK(Priority("") == 0);  // DOA4 retail
+  CHECK(Priority("doax2_suits") == 1);
+  CHECK(Priority("doa2u") == 2);
+  CHECK(Priority("doa3") == 3);
+  CHECK(Priority("custom") == -1);
+}
+
+// Kokoro's vco_cs_j is DOA4's own COS. 6 and 7 (hak10, hak11): always hidden. The two DOAX2 suits the user wants kept stay,
+// as does the design the DOA2U rules name as owner.
+void TestDoax2Rules() {
+  namespace dc = doa4::duplicate_costumes;
+  {
+    std::vector<doa4::library::CheckedOutfit> outfits;
+    outfits.push_back(MakeOutfit("doax2_suits", 10, "vco_cs_i"));
+    outfits.push_back(MakeOutfit("doax2_suits", 10, "vco_cs_j"));
+    outfits.push_back(MakeOutfit("doax2_suits", 5, "vks_sk_f"));
+    outfits.push_back(MakeOutfit("doax2_suits", 12, "vle_on_i"));
+    const std::vector<std::string> hidden = dc::FilterOutfits(outfits);
+    CHECK(hidden == std::vector<std::string>{"doax2_suits/vco_cs_j"});
+    CHECK(outfits.size() == 3);
+    CHECK(Contains(outfits, "doax2_suits", 10, "vco_cs_i"));
+    CHECK(Contains(outfits, "doax2_suits", 5, "vks_sk_f"));
+    CHECK(Contains(outfits, "doax2_suits", 12, "vle_on_i"));
+  }
+  {  // the eight shared costumes stay, beside DOA2U's and DOA3's own outfits of the same girls
+    std::vector<doa4::library::CheckedOutfit> outfits;
+    for (const auto& [character, design] : std::vector<std::pair<uint8_t, const char*>>{
+             {13, "vks_on_p"}, {13, "vks_sk_f"}, {21, "vle_on_i"}, {10, "vle_on_i"}, {10, "vht_sk_k"}, {15, "vhe_on_r"},
+             {15, "vhe_sk_i"}, {12, "vht_sk_k"}}) {
+      outfits.push_back(MakeOutfit("doax2_suits", character, design));
+    }
+    outfits.push_back(MakeOutfit("doax2_suits", 10, "vco_cs_j"));  // the control: the filter does run
+    CHECK(dc::FilterOutfits(outfits) == std::vector<std::string>{"doax2_suits/vco_cs_j"});
+    CHECK(outfits.size() == 8);
+  }
+  {  // both imports: DOAX2's Hitomi outfit is kept and hides DOA2U's two
+    std::vector<doa4::library::CheckedOutfit> outfits;
+    outfits.push_back(MakeOutfit("doa2u", 21, "kor13"));
+    outfits.push_back(MakeOutfit("doa2u", 21, "kor14"));
+    outfits.push_back(MakeOutfit("doa2u", 21, "kor15"));
+    outfits.push_back(MakeOutfit("doax2_suits", 21, "vht_sk_g"));
+    const std::vector<std::string> hidden = dc::FilterOutfits(outfits);
+    CHECK((hidden == std::vector<std::string>{"doa2u/kor14", "doa2u/kor15"}));
+    CHECK(outfits.size() == 2);
+    CHECK(Contains(outfits, "doa2u", 21, "kor13"));
+    CHECK(Contains(outfits, "doax2_suits", 21, "vht_sk_g"));
+  }
+  {  // no DOAX2 import (the owner's label under another source or another girl is not the owner): DOA2U's two stay
+    std::vector<doa4::library::CheckedOutfit> outfits;
+    outfits.push_back(MakeOutfit("doa2u", 21, "kor14"));
+    outfits.push_back(MakeOutfit("doa2u", 21, "kor15"));
+    outfits.push_back(MakeOutfit("custom", 21, "vht_sk_g"));
+    outfits.push_back(MakeOutfit("doax2_suits", 5, "vht_sk_g"));
+    outfits.push_back(MakeOutfit("doax2_suits", 21, "vht_sk_k"));
+    CHECK(dc::FilterOutfits(outfits).empty());
+    CHECK(outfits.size() == 5);
+  }
+  {  // an owner's label under the wrong source owns nothing for a DOA3 rule either
+    std::vector<doa4::library::CheckedOutfit> outfits;
+    outfits.push_back(MakeOutfit("doax2_suits", 7, "hel01"));
+    outfits.push_back(MakeOutfit("doa3", 7, "hik00"));
+    CHECK(dc::FilterOutfits(outfits).empty());
+  }
 }
 
 void TestLatchSemantics() {
@@ -119,25 +206,25 @@ void TestFilterFullDoa2uAndDoa3() {
   outfits.push_back(MakeOutfit("doa3", 5, "kas06"));
   outfits.push_back(MakeOutfit("doa3", 8, "bay01"));   // explicitly kept borderline
 
-  // Add all 14 owning DOA2U outfits required by DOA2U-owned DOA3 duplicates.
-  std::set<std::pair<int, std::string>> owners_added;
+  // Add the 15 owning outfits (14 DOA2U for DOA3, 1 DOAX2 for DOA2U).
+  std::set<std::tuple<std::string, int, std::string>> owners_added;
   for (const auto& r : dc::Rules()) {
-    if (r.owner_doa2u_label[0] != '\0') {
-      if (owners_added.insert({r.character, r.owner_doa2u_label}).second) {
-        outfits.push_back(MakeOutfit("doa2u", r.character, r.owner_doa2u_label));
+    if (r.owner_label[0] != '\0') {
+      if (owners_added.insert({r.owner_source, r.character, r.owner_label}).second) {
+        outfits.push_back(MakeOutfit(r.owner_source, r.character, r.owner_label));
       }
     }
   }
-  CHECK(owners_added.size() == 14);
+  CHECK(owners_added.size() == 15);
 
-  // Add all 68 duplicate outfits.
+  // Add all 71 duplicate outfits.
   for (const auto& r : dc::Rules()) {
     outfits.push_back(MakeOutfit(r.source, r.character, r.label));
   }
 
-  const size_t expected_kept = 7 + 14;
+  const size_t expected_kept = 7 + 15;
   const std::vector<std::string> hidden = dc::FilterOutfits(outfits);
-  CHECK(hidden.size() == 68);
+  CHECK(hidden.size() == 71);
   CHECK(outfits.size() == expected_kept);
 
   // Verify order of the first 7 kept outfits is preserved intact.
@@ -149,13 +236,13 @@ void TestFilterFullDoa2uAndDoa3() {
   CHECK(outfits[5].outfit.source == "doa3" && outfits[5].outfit.label == "kas06");
   CHECK(outfits[6].outfit.source == "doa3" && outfits[6].outfit.label == "bay01");
 
-  // None of the 68 duplicate outfits remain.
+  // None of the 71 duplicate outfits remain.
   for (const auto& r : dc::Rules()) {
     CHECK(!Contains(outfits, r.source, r.character, r.label));
   }
-  // All 14 owning DOA2U outfits remain.
-  for (const auto& [ch, lbl] : owners_added) {
-    CHECK(Contains(outfits, "doa2u", ch, lbl.c_str()));
+  // All 15 owning outfits remain.
+  for (const auto& [src, ch, lbl] : owners_added) {
+    CHECK(Contains(outfits, src.c_str(), ch, lbl.c_str()));
   }
 }
 
@@ -219,24 +306,24 @@ void TestOtherSourcesAndCharMismatchUntouched() {
 }
 
 void TestRealLoadOrderBeforeOwners() {
-  // Regression test for real lib::Load() ordering: removed DOA2U duplicates (e.g. doa2u/zac02)
-  // appear BEFORE all 14 DOA2U owner outfits, followed by all DOA3 outfits. Moving owners leftward
-  // during compaction must NEVER invalidate the DOA2U-present lookup set (SSO or heap labels).
+  // Regression test for real lib::Load() ordering: removed duplicates (e.g. doax2_suits/vco_cs_j, doa2u/zac02)
+  // appear BEFORE all 15 owner outfits, followed by all DOA3 outfits. Moving owners leftward
+  // during compaction must NEVER invalidate the lookup set of loaded outfits (SSO or heap labels).
   namespace dc = doa4::duplicate_costumes;
   std::vector<doa4::library::CheckedOutfit> outfits;
 
-  // All 34 DOA2U duplicates FIRST (matching char 0 zac02 preceding char 1..21 owners).
+  // All 37 DOAX2 and DOA2U duplicates FIRST (matching char 0 zac02 preceding char 1..21 owners).
   for (const auto& r : dc::Rules()) {
-    if (std::string(r.source) == "doa2u") {
+    if (std::string(r.source) != "doa3") {
       outfits.push_back(MakeOutfit(r.source, r.character, r.label));
     }
   }
-  // Then all 14 owning DOA2U outfits (every single one shifts leftward during compaction).
-  std::set<std::pair<int, std::string>> owners;
+  // Then all 15 owning outfits (every single one shifts leftward during compaction).
+  std::set<std::tuple<std::string, int, std::string>> owners;
   for (const auto& r : dc::Rules()) {
-    if (r.owner_doa2u_label[0] != '\0') {
-      if (owners.insert({r.character, r.owner_doa2u_label}).second) {
-        outfits.push_back(MakeOutfit("doa2u", r.character, r.owner_doa2u_label));
+    if (r.owner_label[0] != '\0') {
+      if (owners.insert({r.owner_source, r.character, r.owner_label}).second) {
+        outfits.push_back(MakeOutfit(r.owner_source, r.character, r.owner_label));
       }
     }
   }
@@ -250,8 +337,8 @@ void TestRealLoadOrderBeforeOwners() {
   }
 
   const std::vector<std::string> hidden = dc::FilterOutfits(outfits);
-  CHECK(hidden.size() == 68);
-  CHECK(outfits.size() == 15);  // 14 owners + 1 long kept outfit
+  CHECK(hidden.size() == 71);
+  CHECK(outfits.size() == 16);  // 15 owners + 1 long kept outfit
   CHECK(Contains(outfits, "doa2u", 5, "very_long_custom_label_beyond_sso"));
   for (const auto& r : dc::Rules()) {
     CHECK(!Contains(outfits, r.source, r.character, r.label));
@@ -329,6 +416,8 @@ void TestOnlineCatalogFillIn() {
 
 int main() {
   TestTableIntegrity();
+  TestPriorityOrder();
+  TestDoax2Rules();
   TestLatchSemantics();
   TestFilterFullDoa2uAndDoa3();
   TestDoa3OnlyKeepsDoa2uOwned();

@@ -286,4 +286,104 @@ std::vector<uint8_t> RebuildSpares(std::span<const uint8_t> spare, std::span<con
   return out;
 }
 
+std::vector<uint8_t> ExpandSailorBackSpares(std::span<const uint8_t> spare) {
+  const be::Reader sp(spare);
+  const auto magic = sp.Slice(0, 11);
+  if (magic.size() != 11 || std::memcmp(magic.data(), "SPARE_CHUNK", 11) != 0) throw ConvertError("AssertionError");
+  const int64_t count = sp.U32(0x1C), table = sp.U32(0x20);
+  const int64_t first = sp.U32(table);
+  std::vector<std::vector<uint8_t>> blocks;
+  blocks.reserve(static_cast<size_t>(count));
+  for (int64_t i = 0; i < count; ++i) {
+    const int64_t b = sp.U32(table + 4 * i);
+    c::Assert(sp.U32(b + 0x10) == 0x90 && sp.U32(b + 0x28) == 0x90, "hair port: block header layout");
+    const int64_t end = i + 1 < count ? static_cast<int64_t>(sp.U32(table + 4 * (i + 1))) : static_cast<int64_t>(spare.size());
+    c::Assert(b + 0x90 + static_cast<int64_t>(sp.U32(b + 0x24)) == end, "hair port: blocks are not back to back");
+    std::vector<std::vector<uint8_t>> recs = Chain(spare, b + 0x90);
+    if (!recs.empty() && I32(recs[0], 0) == 8 && I32(recs[0], 4) == 0 && U32(recs[0], 0x14) == 1) {
+      // Enlarge the bone-0 bounding sphere so collar and lower-back colliders are never culled in forward-lean stances.
+      Put3F(recs[0], 0x30, {0.0, 0.14, 0.0});
+      PutF(recs[0], 0x60, 0.25);
+    }
+    std::optional<std::vector<uint8_t>> lower_back;
+    for (size_t k = 1; k < recs.size(); ++k) {
+      // The one on the spine only: Kokoro's and Lei Fang's shoulder ellipsoids lie behind the chest joint too and stay.
+      const auto at_x = F3(recs[k], 0x30)[0];
+      if (!lower_back && I32(recs[k], 0) == 4 && I32(recs[k], 4) == 0 && !U32(recs[k], 0x14) &&
+          F3(recs[k], 0x30)[2] < 0.0 && at_x > -0.01 && at_x < 0.01) {
+        // Upper-back bone-0 ellipsoid: expand to clear the sailor collar flap with margin.
+        Put3F(recs[k], 0x30, {0.0, 0.192, -0.035});
+        Put3F(recs[k], 0x40, {0.168, 0.148, 0.105});
+        // Clone for lower-back torso ellipsoid (matching retail kas01's appended 5th bone-0 ellipsoid).
+        std::vector<uint8_t> lb = recs[k];
+        be::PackIntoU32(lb, 0x14, 0);
+        be::PackIntoU32(lb, 0x18, 0);
+        Put3F(lb, 0x30, {0.0, 0.030, -0.020});
+        Put3F(lb, 0x40, {0.145, 0.135, 0.100});
+        lower_back = std::move(lb);
+      }
+    }
+    if (lower_back) recs.push_back(std::move(*lower_back));
+    // Relink next (+0x08), ordinal (+0x1C), and head group link (+0x18 -> first arm record, matching retail kas01).
+    std::vector<int64_t> roffs(recs.size(), 0);
+    int64_t at = 0;
+    int64_t first_arm = 0;
+    for (size_t k = 0; k < recs.size(); ++k) {
+      roffs[k] = at;
+      if (k > 0 && first_arm == 0 && IsArm(I32(recs[k], 4))) first_arm = at;
+      at += static_cast<int64_t>(recs[k].size());
+    }
+    std::vector<uint8_t> chain;
+    chain.reserve(static_cast<size_t>(at));
+    for (size_t k = 0; k < recs.size(); ++k) {
+      std::vector<uint8_t>& r = recs[k];
+      be::PackIntoU32(r, 8, k + 1 < recs.size() ? roffs[k + 1] : 0);
+      be::PackIntoU32(r, 0x1C, static_cast<int64_t>(k));
+      if (k == 0 && I32(r, 0) == 8 && U32(r, 0x14) == 1) be::PackIntoU32(r, 0x18, first_arm);
+      chain.insert(chain.end(), r.begin(), r.end());
+    }
+    std::vector<uint8_t> blk = Bytes(sp.Slice(static_cast<uint64_t>(b), static_cast<uint64_t>(b + 0x90)));
+    be::PackIntoU32(blk, 0x24, chain.size());
+    blk.insert(blk.end(), chain.begin(), chain.end());
+    blocks.push_back(std::move(blk));
+  }
+  std::vector<uint8_t> out = Bytes(sp.Slice(0, static_cast<uint64_t>(first)));
+  std::vector<int64_t> offs;
+  for (const auto& blk : blocks) {
+    offs.push_back(static_cast<int64_t>(out.size()));
+    out.insert(out.end(), blk.begin(), blk.end());
+  }
+  for (size_t i = 0; i < offs.size(); ++i) be::PackIntoU32(out, table + 4 * static_cast<int64_t>(i), offs[i]);
+  return out;
+}
+
+std::vector<uint8_t> ExpandFrontChestSpares(std::span<const uint8_t> spare) {
+  const be::Reader sp(spare);
+  const auto magic = sp.Slice(0, 11);
+  if (magic.size() != 11 || std::memcmp(magic.data(), "SPARE_CHUNK", 11) != 0) throw ConvertError("AssertionError");
+  std::vector<uint8_t> out = Bytes(spare);
+  const int64_t count = sp.U32(0x1C), table = sp.U32(0x20);
+  for (int64_t i = 0; i < count; ++i) {
+    const int64_t b = sp.U32(table + 4 * i);
+    const int64_t base = b + 0x90;
+    int64_t at = base;
+    for (int k = 0; k < 200; ++k) {
+      const int32_t t = I32(out, at), bone = I32(out, at + 4);
+      const uint32_t bound = U32(out, at + 0x14);
+      if (t == 4 && bone == 0 && !bound) {
+        const Vec3 cc = F3(out, at + 0x30);
+        const Vec3 hh = F3(out, at + 0x40);
+        if (std::fabs(cc[0]) < 1e-4 && cc[1] >= 0.20 && cc[1] <= 0.26 && cc[2] < -0.01 && hh[0] >= 0.13) {
+          Put3F(out, at + 0x30, {cc[0], cc[1], -0.008});
+          Put3F(out, at + 0x40, {hh[0], std::max(hh[1], 0.072), std::max(hh[2], 0.106)});
+        }
+      }
+      const int64_t nxt = U32(out, at + 8);
+      if (!nxt) break;
+      at = base + nxt;
+    }
+  }
+  return out;
+}
+
 }  // namespace doa4::suitconv::hair

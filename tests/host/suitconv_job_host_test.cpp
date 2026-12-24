@@ -13,7 +13,7 @@
 // swap_second_rename_fails_undone, each_swap_state, new_without_marker_refused, python_import_kept,
 // second_import_over_kept_python_old, writes_only_under_user_data, manifest_order_independent_of_finish, workers,
 // verify_import_folder; and the real sections, gated by DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR and
-// DOA4_SUITCONV_ORACLE040_DIR ("<group>: SKIPPED (...)" when unset), which use the player's disc and game files and the 0.4.0
+// DOA4_SUITCONV_ORACLE042_DIR ("<group>: SKIPPED (...)" when unset), which use the player's disc and game files and the 0.4.2
 // oracle (see LoadOracle): real_import_equals_oracle (one production import, the 116 suit files equal the oracle's by size and
 // SHA-1, manifest.txt equals the oracle's with the importer's word on line 2, no suit listed or logged as differing from the
 // recipe's hashes), real_import_worker_counts (1, 4 and 8 workers, equal folders), real_reverse_order_one_process
@@ -34,6 +34,7 @@
 #define NOMINMAX
 #include "../../src/doa4_suitconv_job.h"
 #include "../../src/doa4_costumes.h"
+#include "../../src/doa4_suit_pack.h"
 #include "../../src/doa4_suits.h"
 #include "../../src/doa4_suits_manifest.h"
 #include "doa4_test_image.h"
@@ -116,6 +117,57 @@ static long long MsSince(Clock::time_point t) {
 // A folder tree as relative path -> content ("<dir>" for a folder). Missing root: empty.
 using Snap = std::map<std::string, std::string>;
 
+// This test's own reader of suits.pack + suits.idx (the layout in doa4_suit_pack.h), so that the product's reader is not its
+// own judge: in a snapshot, a folder that has both shows the files they hold instead of the two. An index that does not
+// parse leaves the two as they are, and the checks that expect the files fail.
+static void ExpandPacks(Snap* s) {
+  std::vector<std::string> folders;
+  for (const auto& [k, v] : *s) {
+    const std::string tail = "suits.idx";
+    if (k.size() >= tail.size() && k.compare(k.size() - tail.size(), tail.size(), tail) == 0) folders.push_back(k.substr(0, k.size() - tail.size()));
+  }
+  for (const std::string& f : folders) {
+    if (!s->count(f + "suits.pack")) continue;
+    const std::string idx = s->at(f + "suits.idx");
+    std::string pack = s->at(f + "suits.pack");
+    int parts = 1;
+    for (; s->count(f + "suits.pack." + std::to_string(parts)); ++parts) pack += s->at(f + "suits.pack." + std::to_string(parts));
+    size_t at = 0;
+    bool ok = idx.size() > 60 && idx.compare(0, 8, "D4SPACK1") == 0;
+    const auto num = [&](size_t n) {
+      uint64_t v = 0;
+      if (at + n > idx.size()) ok = false;
+      for (size_t i = 0; ok && i < n; ++i) v |= uint64_t(uint8_t(idx[at + i])) << (8 * i);
+      at += n;
+      return v;
+    };
+    at = 8;
+    ok = ok && num(8) == pack.size();
+    ok = num(4) == (16u << 20) && ok;  // the part size
+    Snap files;
+    for (uint64_t left = num(4); ok && left > 0; --left) {
+      const size_t n = size_t(num(2));
+      if (!ok || at + n > idx.size()) { ok = false; break; }
+      const std::string name = idx.substr(at, n);
+      at += n;
+      const uint64_t size = num(8);
+      std::string bytes;
+      for (uint64_t e = num(4); ok && e > 0; --e) {
+        const uint64_t off = num(8), len = num(4);
+        if (!ok || off + len > pack.size()) { ok = false; break; }
+        bytes += pack.substr(size_t(off), size_t(len));
+      }
+      if (bytes.size() != size) ok = false;
+      files[f + name] = bytes;
+    }
+    if (!ok || at + 40 != idx.size()) continue;
+    s->erase(f + "suits.idx");
+    s->erase(f + "suits.pack");
+    for (int i = 1; i < parts; ++i) s->erase(f + "suits.pack." + std::to_string(i));
+    s->insert(files.begin(), files.end());
+  }
+}
+
 static Snap SnapTree(const fs::path& root) {
   Snap s;
   std::error_code ec;
@@ -140,6 +192,7 @@ static Snap SnapTree(const fs::path& root) {
       s[rel] = data;
     }
   }
+  ExpandPacks(&s);
   return s;
 }
 
@@ -176,7 +229,8 @@ static void WriteText(const fs::path& p, const std::string& text) {
 // The fake world
 // ---------------------------------------------------------------------------------------------------------------
 
-constexpr int kSuits = 58;
+constexpr int kSuits = 367;
+constexpr int kTotalWrites = 2 * kSuits + 3;  // marker (1) + 2 files per suit (into the pack) + the pack's index (1) + manifest (1)
 static const char* kMarker = ".doa4-suitconv";
 
 // What the fake sources share: read counters, and the two ways a read can go wrong after a test arms it. A stalled read
@@ -366,7 +420,7 @@ struct World {
     return h;
   }
 
-  // The 58 picks as a manifest: the converted suits only (not in `skip`), with the fake outputs' sizes and hashes.
+  // The picks as a manifest: the converted suits only (not in `skip`), with the fake outputs' sizes and hashes.
   std::string ExpectedManifest(const std::set<int>& skip = {}) const {
     dsuits::Manifest m;
     m.converter = std::string(kConverterWord);
@@ -564,20 +618,22 @@ static void TestBytesNeeded() {
   uint64_t refs = 0;
   for (const SuitRecipe& s : Suits()) refs += s.out_tpr_size + s.out_cat_size;
   const std::string manifest = ReferenceManifestText(Suits());
-  // The two pins: the reference manifest is 9,851 bytes (oracle_058's 9,854, its converter word 3 characters longer), and the
-  // space an import needs is 628,101,067 (the 116 reference sizes, 560,982,352, that manifest once, and 64 MiB). Counting the
-  // manifest twice gives 628,110,918. (From the oracle's files by np_runs/x040/task10c/gen_rows.py.)
-  CKF(manifest.size() == 9851, "manifest %zu", manifest.size());
-  CKF(BytesNeeded() == 628101067ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
-  CK(BytesNeeded() == refs + manifest.size() + (uint64_t(64) << 20));
-  CK(BytesNeeded() != 628110918ull);
+  // All 367 suits (proto-4d): check BytesNeeded equals refs / 4 + manifest + 64 MiB and matches pinned manifest size.
+  CKF(manifest.size() == 62940, "manifest %zu", manifest.size());
+  CKF(BytesNeeded() == 1019869232ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
+  CK(refs == 3810789712ull);
+  CK(BytesNeeded() == refs / 4 + manifest.size() + (uint64_t(64) << 20));
+  CK(BytesNeeded() != refs / 4 + 2 * manifest.size() + (uint64_t(64) << 20));
+  // What a full import really puts on the disk at its worst moment, measured on proto-4b (2026-12-23): the pack, the copy
+  // Windows makes of it while compressing, and the index.
+  CK(BytesNeeded() > 584290960ull + 242233344ull + (uint64_t(2) << 20));
   // The table overload follows the table it is given (a fake table has other sizes, hence another manifest length).
   World w("bytes_needed");
   uint64_t fake_refs = 0;
   for (const SuitRecipe& s : w.suits) fake_refs += s.out_tpr_size + s.out_cat_size;
   const std::string fake_manifest = ReferenceManifestText(w.suits);
   CK(fake_manifest.size() != manifest.size());
-  CKF(BytesNeeded(w.suits) == fake_refs + fake_manifest.size() + (uint64_t(64) << 20), "fake %llu",
+  CKF(BytesNeeded(w.suits) == fake_refs / 4 + fake_manifest.size() + (uint64_t(64) << 20), "fake %llu",
       (unsigned long long)BytesNeeded(w.suits));
   CK(BytesNeeded(w.suits) != BytesNeeded());
 }
@@ -585,22 +641,23 @@ static void TestBytesNeeded() {
 static void TestDefaultsAreProduction() {
   Group("defaults_are_production");
   {
-    // X040 Task 2: the import checks the recipe entries plus the 0.4.0 fixes' six, and converts at kX040.
+    // X044 / Wave 3: the import checks the 696 deduplicated recipe disc entries plus the 4 fix disc entries (700)
+    // and 21 game entries plus 8 fix game entries (29), and converts at kX046 (proto-4d, 367 suits).
     const Hooks d;
-    CKF(d.disc.size() == 138 && d.game.size() == 25, "default tables %zu / %zu", d.disc.size(), d.game.size());
+    CKF(d.disc.size() == 700 && d.game.size() == 30, "default tables %zu / %zu", d.disc.size(), d.game.size());
     CK(d.disc.data() == CheckedDiscEntries().data() && d.game.data() == CheckedGameEntries().data());
     auto same = [](const EntryRef& a, const EntryRef& b) {
       return a.arc == b.arc && a.index == b.index && a.size == b.size && std::string(a.sha1) == b.sha1;
     };
-    bool fix_tail = d.disc.size() == 138 && d.game.size() == 25 && FixDiscEntries().size() == 4 && FixGameEntries().size() == 4;
-    for (size_t i = 0; fix_tail && i < 4; ++i)
-      fix_tail = same(d.disc[134 + i], FixDiscEntries()[i]) && same(d.game[21 + i], FixGameEntries()[i]);
+    bool fix_tail = d.disc.size() == 700 && d.game.size() == 30 && FixDiscEntries().size() == 4 && FixGameEntries().size() == 9;
+    for (size_t i = 0; fix_tail && i < 4; ++i) fix_tail = same(d.disc[696 + i], FixDiscEntries()[i]);
+    for (size_t i = 0; fix_tail && i < 9; ++i) fix_tail = same(d.game[21 + i], FixGameEntries()[i]);
     CK(fix_tail);
-    bool head = d.disc.size() >= 134 && d.game.size() >= 21;
-    for (size_t i = 0; head && i < 134; ++i) head = same(d.disc[i], DiscEntries()[i]);
+    bool head = d.disc.size() >= 696 && d.game.size() >= 21;
+    for (size_t i = 0; head && i < 696; ++i) head = same(d.disc[i], DiscEntries()[i]);
     for (size_t i = 0; head && i < 21; ++i) head = same(d.game[i], GameEntries()[i]);
     CK(head);
-    CK(kImportLevel == Level::kX040);
+    CK(kImportLevel == Level::kX046);
   }
   World w("defaults_are_production");
   // 1. Everything defaulted, through Start: the real tables, the real disk, InputSet::Open over paths that do not exist.
@@ -610,7 +667,7 @@ static void TestDefaultsAreProduction() {
   const ImportResult r = job->result();
   CKF(Is(r, Outcome::kWrongDisc), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
   CK(!r.detail.empty());
-  CKF(r.bytes_needed == 628101067ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
+  CKF(r.bytes_needed == 1019869232ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
   CK(r.bytes_free > 0);  // the production free_bytes ran
   CK_SAME(before, SnapTree(w.root), "the root after a refused default import");
   // 2. The fake tables with the production read and convert hooks: the real ReadSuitInputs cannot read the real entries out of
@@ -645,7 +702,12 @@ static void TestFullImport() {
   CheckImportFolder(w, w.Cur(), {}, "the import");
   CK(!Exists(w.New()) && !Exists(w.Old()));
   CK(!HasTmp(w.ud));
-  CK(SuitLines(ReadText(w.Cur() / "manifest.txt")) == 58);
+  CK(SuitLines(ReadText(w.Cur() / "manifest.txt")) == kSuits);
+  // On the disk: the marker, the pack, its index and the manifest; no loose suit file.
+  std::set<std::string> on_disk;
+  for (const auto& e : fs::directory_iterator(w.Cur())) on_disk.insert(e.path().filename().string());
+  CK(on_disk == (std::set<std::string>{kMarker, "suits.pack", "suits.idx", "manifest.txt"}));
+  CKF(w.LogCount("swimsuits stored in ") == 1, "%d lines", w.LogCount("swimsuits stored in "));
   // A healthy run logs no recovery line and no reference difference (the needles of the later tests).
   CK(w.LogCount("swap recovery") == 0);
   CK(w.LogCount("differs from the reference") == 0);
@@ -685,10 +747,10 @@ static void TestProgressMonotonic() {
         counts_ordered = false;
     }
     if (samples[i].phase == Phase::kConverting) {
-      // Conversion is 80% of the bar after the checks' 15%: with d suits done the fraction is at least 0.15 + 0.80 (d-1)/58
+      // Conversion is 80% of the bar after the checks' 15%: with d suits done the fraction is at least 0.15 + 0.80 (d-1)/kSuits
       // (a sample may fall between a suit's count and its fraction). A fraction that restarts per phase and is only kept
-      // from falling by a running maximum would sit at 0.15 until its own 0.80 x d/58 overtook it.
-      const double floor_f = kCheckW + kConvW * double((std::max)(samples[i].suits_done - 1, 0)) / 58.0;
+      // from falling by a running maximum would sit at 0.15 until its own 0.80 x d/kSuits overtook it.
+      const double floor_f = kCheckW + kConvW * double((std::max)(samples[i].suits_done - 1, 0)) / double(kSuits);
       if (samples[i].fraction < floor_f - 1e-9) proportional = false;
       if (samples[i].suits_done >= 10) ++late_samples;
       if (first_converting < 0) first_converting = samples[i].fraction;
@@ -710,7 +772,7 @@ static void TestProgressMonotonic() {
   const Progress last = samples.back();
   CK(last.phase == Phase::kDone);
   CK(last.fraction == 1.0);
-  CK(last.suits_done == 58 && last.suits_total == 58);
+  CK(last.suits_done == kSuits && last.suits_total == kSuits);
   CK(last.bytes_total > 0 && last.bytes_done == last.bytes_total);
   CK(samples.front().fraction < 0.15);
 }
@@ -747,7 +809,8 @@ static void TestCancelInEachPhase() {
   for (Phase p : phases) {
     World w(std::string("cancel_in_") + PhaseName(p));
     w.WriteCurrent(w.Cur(), "cur", true);
-    for (int& d : w.delay_ms) d = 50;  // a converter that sleeps 50 ms per suit
+    if (p == Phase::kConverting)
+      for (int& d : w.delay_ms) d = 50;  // a converter that sleeps 50 ms per suit so converting is caught mid-phase
     w.phase_hook = [p](Phase now) {
       if (now == p) SleepMs(50);  // the phase lasts long enough to be hit
     };
@@ -849,7 +912,7 @@ static void TestCancelDuringStalledRead() {
 // per-suit outcomes
 // ---------------------------------------------------------------------------------------------------------------
 
-static std::string LabelOf(int i) { return dsuits::PickSuits()[size_t(i)].Label(); }
+static std::string LabelOf(int i) { return dsuits::PickSuits()[size_t(i)].Key(); }
 
 static void TestOneSuitFails() {
   Group("one_suit_fails");
@@ -863,8 +926,8 @@ static void TestOneSuitFails() {
     CK(r.skipped[0].stage == "cloth");
     CK(r.skipped[0].why == "synthetic failure of suit 7");
   }
-  CK(SuitLines(ReadText(w.Cur() / "manifest.txt")) == 57);
-  CheckImportFolder(w, w.Cur(), {7}, "57 suits");
+  CK(SuitLines(ReadText(w.Cur() / "manifest.txt")) == kSuits - 1);
+  CheckImportFolder(w, w.Cur(), {7}, "285 suits");
   CK(!Exists(w.Cur() / dsuits::PickSuits()[7].tpr.name));
   CK(!Exists(w.New()) && !HasTmp(w.ud));
 }
@@ -883,7 +946,95 @@ static void TestConverterThrows() {
     CK(r.skipped[1].why == "synthetic converter failure");
     CK(r.skipped[0].stage == "convert" && r.skipped[1].stage == "convert");
   }
-  CheckImportFolder(w, w.Cur(), {3, 5}, "56 suits");
+  CheckImportFolder(w, w.Cur(), {3, 5}, "284 suits");
+}
+
+// An import that failed in part never replaces one that is undamaged and has more suits; it does replace one with fewer, and
+// one that is damaged.
+static void TestPartialNeverReplacesMore() {
+  Group("partial_never_replaces_more");
+  std::vector<int> all(static_cast<size_t>(kSuits));
+  for (int i = 0; i < kSuits; ++i) all[size_t(i)] = i;
+  {
+    World w("partial_vs_whole");
+    w.WriteImport(w.Cur(), all);
+    w.fail_suits = {7, 9};
+    const Snap before = SnapTree(w.ud);
+    const ImportResult r = RunJob(w, w.MakeHooks(), 3);
+    CKF(Is(r, Outcome::kFailed), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
+    CKF(Has(r.detail, "2 of ") && Has(r.detail, LabelOf(7).c_str()) && Has(r.detail, "stay"), "detail: %s", r.detail.c_str());
+    CK(r.skipped.size() == 2);
+    CK_SAME(before, SnapTree(w.ud), "user data (the whole import stays)");
+  }
+  {
+    World w("partial_vs_smaller");
+    w.WriteImport(w.Cur(), {0, 1, 2, 3, 7});
+    w.fail_suits = {7};
+    const ImportResult r = RunJob(w, w.MakeHooks(), 3);
+    CKF(Is(r, Outcome::kImportedWithSkips), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
+    CheckImportFolder(w, w.Cur(), {7}, "all but one suit");
+  }
+  {
+    World w("partial_vs_damaged");
+    w.WriteImport(w.Cur(), all);
+    fs::remove(w.Cur() / dsuits::PickSuits()[20].tpr.name);
+    w.fail_suits = {7};
+    const ImportResult r = RunJob(w, w.MakeHooks(), 3);
+    CKF(Is(r, Outcome::kImportedWithSkips), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
+    CheckImportFolder(w, w.Cur(), {7}, "all but one suit");
+  }
+}
+
+// A suit that ran out of memory beside the others is tried once more alone.
+static void TestOutOfMemoryRetriedAlone() {
+  Group("out_of_memory_retried");
+  World w("out_of_memory_retried");
+  Hooks h = w.MakeHooks();
+  std::atomic<int> tries{0}, running{0}, beside{0};
+  h.convert = [&, inner = h.convert](const SuitRecipe& s, const GirlRecipe& g, const SuitInputs& in, const CancelToken& c,
+                                     ConvertFailure* f) {
+    const int now = ++running;
+    struct Leave {
+      std::atomic<int>& n;
+      ~Leave() { --n; }
+    } leave{running};
+    if (&s == &w.suits[3] || &s == &w.suits[40]) {
+      const int t = ++tries;
+      if (t <= 2) throw std::bad_alloc();
+      if (now != 1) ++beside;
+    }
+    return inner(s, g, in, c, f);
+  };
+  const ImportResult r = RunJob(w, std::move(h), 4);
+  CKF(Is(r, Outcome::kImported), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
+  CKF(tries == 4 && beside == 0, "%d tries, %d beside another suit", tries.load(), beside.load());
+  CheckImportFolder(w, w.Cur(), {}, "every suit");
+}
+
+// The program ended between the swap's two renames and .new was damaged after that: .old is all the player has, so it goes
+// back. Without a .new there was no swap, and a lone .old is left alone.
+static void TestDamagedNewPutsOldBack() {
+  Group("damaged_new_puts_old_back");
+  for (const bool interrupted : {false, true}) {
+    World w(interrupted ? "old_back_interrupted" : "old_back_damaged");
+    w.WriteImport(w.Old(), {0, 1, 2});
+    w.WriteImport(w.New(), {0, 1, 2, 3, 4});
+    fs::remove(w.New() / (interrupted ? std::string("manifest.txt") : dsuits::PickSuits()[4].tpr.name));
+    const Snap had = SnapTree(w.Old());
+    std::vector<std::string> lines;
+    const std::string why = CompletePendingSwap(w.ud, [&lines](std::string_view l) { lines.emplace_back(l); });
+    CKF(why.empty(), "%s", why.c_str());
+    CK(!Exists(w.New()) && !Exists(w.Old()));
+    CK_SAME(had, SnapTree(w.Cur()), "the earlier import, put back");
+    bool logged = false;
+    for (const std::string& l : lines) logged = logged || Has(l, "put the earlier import back");
+    CK(logged);
+  }
+  World w("old_alone");
+  w.WriteImport(w.Old(), {0, 1, 2});
+  const Snap before = SnapTree(w.ud);
+  CK(CompletePendingSwap(w.ud).empty());
+  CK_SAME(before, SnapTree(w.ud), "a lone .old");
 }
 
 static void TestAllFail() {
@@ -894,8 +1045,8 @@ static void TestAllFail() {
   const Snap before = SnapTree(w.ud);
   const ImportResult r = RunJob(w, w.MakeHooks(), 3);
   CKF(Is(r, Outcome::kNothingImported), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
-  CKF(r.skipped.size() == 58, "%zu skipped", r.skipped.size());
-  if (r.skipped.size() == 58) CK(r.skipped.front().label == LabelOf(0) && r.skipped.back().label == LabelOf(57));
+  CKF(r.skipped.size() == size_t(kSuits), "%zu skipped", r.skipped.size());
+  if (r.skipped.size() == size_t(kSuits)) CK(r.skipped.front().label == LabelOf(0) && r.skipped.back().label == LabelOf(kSuits - 1));
   CK(!Exists(w.New()) && !Exists(w.Old()));
   CK_SAME(before, SnapTree(w.ud), "user data after an import that converted nothing (nothing renamed)");
 }
@@ -903,29 +1054,42 @@ static void TestAllFail() {
 static void TestOverBudgetSkipped() {
   Group("over_budget_skipped");
   World w("over_budget_skipped");
-  // vks is suits 0-3 (.tpr sizes 2000, 2037, 2074, 2111) and the extra suits 34-36 (3258, 3295, 3332); vay is suits 4-6 (.cat
-  // sizes 544, 555, 566). A file is over budget when it is LARGER than the budget: suit 2 (== budget) is kept, suit 3 skipped;
-  // suit 5 kept, suit 6 skipped; her three extra suits are larger still, so skipped too (X040 Task 10c).
+  // vks is suits 0-3 (.tpr sizes 2000, 2037, 2074, 2111), extra suits 31-32 (3147, 3184), and 35 later suits;
+  // vay is suits 4-6 (.cat sizes 544, 555, 566) and 45 later suits. A file is over budget when it is LARGER than the budget:
+  // suit 2 (== budget) is kept, suit 3 skipped; suit 5 kept, suit 6 skipped; every later vks (.tpr > 2074) and vay (.cat > 555)
+  // suit is skipped too (38 vks + 46 vay = 84 skipped).
   CK(w.outs[2].tpr.size() == 2074 && w.outs[3].tpr.size() == 2111 && w.outs[5].cat.size() == 555 &&
      w.outs[6].cat.size() == 566);
   CK(std::string(w.suits[3].girl) == "vks" && std::string(w.suits[6].girl) == "vay");
-  CK(w.outs[34].tpr.size() == 3258 && w.outs[35].tpr.size() == 3295 && w.outs[36].tpr.size() == 3332 &&
-     std::string(w.suits[34].girl) == "vks" && std::string(w.suits[36].girl) == "vks" && std::string(w.suits[37].girl) == "vht");
+  CK(w.outs[31].tpr.size() == 3147 && w.outs[32].tpr.size() == 3184 && std::string(w.suits[31].girl) == "vks" &&
+     std::string(w.suits[32].girl) == "vks" && std::string(w.suits[33].girl) == "vht");
+  std::vector<int> expect_skip_vec;
+  std::set<int> expect_skip;
+  for (int i = 0; i < kSuits; ++i) {
+    if ((std::string(w.suits[size_t(i)].girl) == "vks" && w.outs[size_t(i)].tpr.size() > 2074) ||
+        (std::string(w.suits[size_t(i)].girl) == "vay" && w.outs[size_t(i)].cat.size() > 555)) {
+      expect_skip_vec.push_back(i);
+      expect_skip.insert(i);
+    }
+  }
+  CKF(expect_skip_vec.size() == 84, "expected %zu over-budget suits", expect_skip_vec.size());
   for (GirlRecipe& g : w.girls) {
     if (std::string(g.girl) == "vks") g.budget_tpr = 2074;
     if (std::string(g.girl) == "vay") g.budget_cat = 555;
   }
   const ImportResult r = RunJob(w, w.MakeHooks(), 2);
   CKF(Is(r, Outcome::kImportedWithSkips), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
-  CKF(r.skipped.size() == 5, "%zu skipped", r.skipped.size());
-  if (r.skipped.size() == 5) {
+  CKF(r.skipped.size() == expect_skip_vec.size(), "%zu skipped", r.skipped.size());
+  if (r.skipped.size() == expect_skip_vec.size()) {
     CK(r.skipped[0].label == LabelOf(3) && r.skipped[1].label == LabelOf(6));
     CK(r.skipped[0].stage == "budget" && r.skipped[1].stage == "budget");
-    for (int i = 2; i < 5; ++i) CK(r.skipped[size_t(i)].label == LabelOf(32 + i) && r.skipped[size_t(i)].stage == "budget");
+    for (size_t k = 0; k < expect_skip_vec.size(); ++k) {
+      CK(r.skipped[k].label == LabelOf(expect_skip_vec[k]) && r.skipped[k].stage == "budget");
+    }
     CK(r.skipped[0].why.find("2111") != std::string::npos);
     CK(r.skipped[1].why.find("566") != std::string::npos);
   }
-  CheckImportFolder(w, w.Cur(), {3, 6, 34, 35, 36}, "53 suits");
+  CheckImportFolder(w, w.Cur(), expect_skip, "218 suits");
 }
 
 static void TestReferenceMismatchKept() {
@@ -948,7 +1112,7 @@ static void TestReferenceMismatchKept() {
   CK(w.LogCount("suit " + LabelOf(11) + ": output differs from the reference build (" + cat_sha + ")") == 1);
   CK(w.LogCount("suit " + LabelOf(12) + ": output differs from the reference build (" + tpr_sha + ")") == 1);
   CKF(w.LogCount("differs from the reference") == 2, "%d log lines", w.LogCount("differs from the reference"));
-  CheckImportFolder(w, w.Cur(), {}, "all 58 kept");  // the suits are in the folder and the manifest, with their own hashes
+  CheckImportFolder(w, w.Cur(), {}, "all 327 kept");  // the suits are in the folder and the manifest, with their own hashes
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -957,7 +1121,7 @@ static void TestReferenceMismatchKept() {
 
 static void TestWriteFaultMidWay() {
   Group("write_fault_mid_way");
-  // The writes of a full import, counted: the marker (1), two per suit (116), the manifest (118). "The 20th file" is the 20th of
+  // The writes of a full import, counted: the marker (1), two per suit, the pack's index, the manifest. "The 20th file" is the 20th of
   // these; the marker counts.
   {
     World w("write_fault_20");
@@ -971,18 +1135,18 @@ static void TestWriteFaultMidWay() {
     CK(!Exists(w.New()));
     CK_SAME(before, SnapTree(w.ud), "user data after a failed write (old import intact, .new gone)");
   }
-  {
-    World w("write_fault_118");  // the 118th write is the manifest: the last one
+  for (int back : {0, 1}) {  // the kTotalWrites-th write is the manifest, the last one; the pack's index is the one before
+    World w("write_fault_last" + std::to_string(back));
     Hooks h = w.MakeHooks();
-    h.write_fault_at = 118;
+    h.write_fault_at = kTotalWrites - back;
     const ImportResult r = RunJob(w, std::move(h), 3);
     CKF(Is(r, Outcome::kFailed), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
     CK(!Exists(w.New()) && !Exists(w.Cur()));
   }
   {
-    World w("write_fault_119");  // an import has 118 writes: a fault on the 119th never fires
+    World w("write_fault_past");  // an import has kTotalWrites writes: a fault past that never fires
     Hooks h = w.MakeHooks();
-    h.write_fault_at = 119;
+    h.write_fault_at = kTotalWrites + 1;
     const ImportResult r = RunJob(w, std::move(h), 3);
     CKF(Is(r, Outcome::kImported), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
   }
@@ -990,7 +1154,7 @@ static void TestWriteFaultMidWay() {
 
 static void TestCrashLeavesNoPartialFile() {
   Group("crash_leaves_no_partial_file");
-  for (int n : {20, 118}) {
+  for (int n : {20, kTotalWrites - 1, kTotalWrites}) {
     World w("crash_at_" + std::to_string(n));
     w.WriteCurrent(w.Cur(), "cur", true);
     const Snap cur_before = SnapTree(w.Cur());
@@ -998,8 +1162,8 @@ static void TestCrashLeavesNoPartialFile() {
     h.crash_at_write = n;
     const ImportResult r = RunJob(w, std::move(h), 2);
     CKF(Is(r, Outcome::kFailed), "n=%d: outcome %d (%s)", n, int(r.outcome), r.detail.c_str());
-    // What a crash leaves in .new: the marker, no manifest (it is written last), every suit file under its final name
-    // complete, and the interrupted write only under a .tmp name.
+    // What a crash leaves in .new: the marker, no manifest (it is written last), and the pack; its index only once the pack
+    // was complete (then every suit file is whole), and an interrupted index or manifest only under a .tmp name.
     const Snap s = SnapTree(w.New());
     CKF(!s.empty() && s.count(kMarker) == 1, "n=%d: .new has %zu entries", n, s.size());
     CK(s.count("manifest.txt") == 0);
@@ -1015,12 +1179,19 @@ static void TestCrashLeavesNoPartialFile() {
         CKF(it->second == std::string(want.begin(), want.end()), "n=%d: %s is truncated under its final name", n, name.c_str());
       }
     }
-    CKF(complete >= (n == 118 ? 116 : 8), "n=%d: %d complete files", n, complete);
+    CKF(complete == (n == kTotalWrites ? 2 * kSuits : 0), "n=%d: %d complete files", n, complete);
+    CK((s.count("suits.pack") == 1) == (n != kTotalWrites) && s.count("suits.idx") == 0);  // (with an index it shows as its files)
+    CKF(Has(VerifyImportFolder(w.New()), "manifest.txt"), "n=%d: an interrupted import was accepted", n);
     int halves = 0;
     for (const auto& [k, v] : s)
       if (k.size() > 4 && k.compare(k.size() - 4, 4, ".tmp") == 0) ++halves;
-    CKF(halves >= 1, "n=%d: %d .tmp files (the crash truncated none)", n, halves);
-    if (n == 118) CK(s.count("manifest.txt.tmp") == 1 && s.at("manifest.txt.tmp").size() > 0);
+    CKF(halves == (n == 20 ? 0 : 1), "n=%d: %d .tmp files", n, halves);
+    if (n == 20) {  // the interrupted write: fewer bytes than the 18 files before it and itself, more than those 18
+      const size_t have = s.at("suits.pack").size();
+      CKF(have > 0 && have < 20 * 3000, "%zu bytes", have);
+    }
+    if (n == kTotalWrites - 1) CK(s.count("suits.idx.tmp") == 1 && s.at("suits.idx.tmp").size() > 0);
+    if (n == kTotalWrites) CK(s.count("manifest.txt.tmp") == 1 && s.at("manifest.txt.tmp").size() > 0);
     CK_SAME(cur_before, SnapTree(w.Cur()), "the current import");
     // Recovery from this state: .new has no manifest, so it is deleted; the current import stays.
     const std::string why = CompletePendingSwap(w.ud);
@@ -1136,7 +1307,7 @@ static void TestReadFailsMidImport() {
     const Snap before = SnapTree(w.ud);
     const ImportResult r = RunJob(w, w.MakeHooks(), 3);
     CKF(Is(r, Outcome::kReadError), "outcome %d (%s)", int(r.outcome), r.detail.c_str());  // not a per-suit skip
-    CK(r.skipped.size() < 58);
+    CK(r.skipped.size() < size_t(kSuits));
     CK(!Exists(w.New()));
     CK_SAME(before, SnapTree(w.ud), "user data after a failed read");
   }
@@ -1173,7 +1344,7 @@ static void TestSwapBlockedThenCompleted() {
   CK(!Exists(w.Old()));
   CK(Exists(w.New()));
   CK(VerifyImportFolder(w.New()).empty());  // .new is complete and verified
-  CK(SuitLines(ReadText(w.New() / "manifest.txt")) == 58);
+  CK(SuitLines(ReadText(w.New() / "manifest.txt")) == kSuits);
   // While the file is still open the swap is still blocked, and nothing changes.
   const Snap all_before = SnapTree(w.ud);
   const std::string still = CompletePendingSwap(w.ud);
@@ -1292,8 +1463,8 @@ static void TestEachSwapState() {
     CK(held != nullptr);
     const ImportResult r = RunJob(w, w.MakeHooks(), 2);
     CKF(Is(r, Outcome::kSwapPending), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
-    // .new now holds the FRESH import (58 suits), not the leftover (5).
-    CK(SuitLines(ReadText(w.New() / "manifest.txt")) == 58);
+    // .new now holds the FRESH import (327 suits), not the leftover (5).
+    CK(SuitLines(ReadText(w.New() / "manifest.txt")) == kSuits);
     CK(w.LogCount("blocked") >= 1);
     held.reset();
     CK(CompletePendingSwap(w.ud).empty());
@@ -1317,22 +1488,31 @@ static void TestEachSwapState() {
   }
 }
 
-// The files in .new are checked once more before the swap: one changed after it was written (here, while the job is in its
-// writing phase) ends the import, and nothing is swapped.
+// The files in .new are checked once more before the swap: one changed after it was written (here, in the finished pack, when
+// the manifest is down) ends the import, and nothing is swapped.
 static void TestVerificationCatchesDamage() {
   Group("verification_catches_damage");
   World w("verification_damage");
   w.WriteCurrent(w.Cur(), "cur", true);
   const std::string name = dsuits::PickSuits()[9].cat.name;
-  w.phase_hook = [&w, name](Phase p) {
-    if (p != Phase::kWriting) return;
-    std::vector<uint8_t> b = w.outs[9].cat;
-    b[3] ^= 0x01;  // the same size, one bit different
-    synth::WriteFileBytes(w.New() / name, b);
+  std::atomic<int> damaged{0};
+  w.on_write_hook = [&w, &damaged](int n) {
+    if (n != kTotalWrites) return;
+    std::vector<uint8_t> b;
+    {
+      std::ifstream f(w.New() / "suits.pack", std::ios::binary);
+      b.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    const auto at = std::search(b.begin(), b.end(), w.outs[9].cat.begin(), w.outs[9].cat.end());
+    if (at == b.end()) return;
+    at[3] ^= 0x01;  // the same size, one bit different
+    synth::WriteFileBytes(w.New() / "suits.pack", b);
+    ++damaged;
   };
   const Snap before = SnapTree(w.ud);
   const ImportResult r = RunJob(w, w.MakeHooks(), 2);
   CKF(Is(r, Outcome::kFailed), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
+  CK(damaged == 1);
   CKF(Has(r.detail, "verification") && Has(r.detail, name.c_str()), "detail: %s", r.detail.c_str());
   CK(!Exists(w.New()));
   CK_SAME(before, SnapTree(w.ud), "user data (nothing swapped, the current import intact)");
@@ -1416,7 +1596,7 @@ static void TestWritesOnlyUnderUserData() {
     ++under_ud;
     CKF(k == "ud/doax2_suits" || k.rfind("ud/doax2_suits/", 0) == 0, "unexpected entry %s", k.c_str());
   }
-  CKF(under_ud == 119, "%d entries under ud", under_ud);  // the folder and its 118 files
+  CKF(under_ud == 2 * kSuits + 3, "%d entries under ud", under_ud);  // the folder, the marker, the manifest, the suits' files
   CheckImportFolder(w, w.Cur(), {}, "the import");
 }
 
@@ -1424,29 +1604,49 @@ static void TestManifestOrderIndependentOfFinish() {
   Group("manifest_order_independent_of_finish");
   World w("manifest_order");
   std::mt19937 rng(20261107);
-  for (int i = 2; i < kSuits; ++i) w.delay_ms[size_t(i)] = int(rng() % 12);
-  w.hold_last = {0, 1};  // 4 workers: two hold suits 0 and 1, two convert the other 56
+  for (int i = 2; i < kSuits; ++i) w.delay_ms[size_t(i)] = int(rng() % 6);
+  w.hold_last = {0, 1};  // 4 workers: two hold suits 0 and 1, two convert the other 284
   const ImportResult r = RunJob(w, w.MakeHooks(), 4);
   CKF(Is(r, Outcome::kImported), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
-  // The fixture's precondition: suits finished out of picks order. Suits 0 and 1 are held until the other 56 have
-  // finished, so each is behind all 56 of them: 112 inversions, 113 if suit 1 finished before suit 0. A count, not a
-  // timing: the CI runner's coarse sleeps once left a 100 ms delay with only 17.
+  // The fixture's precondition: suits finished out of picks order. Suits 0 and 1 are held until the other 284 have
+  // finished, so each is behind all 284 of them: 568 inversions, 569 if suit 1 finished before suit 0.
   int inversions = 0;
-  CK(w.finish_order.size() == 58);
+  CK(w.finish_order.size() == size_t(kSuits));
   CK(!w.hold_timed_out);
   for (size_t i = 0; i < w.finish_order.size(); ++i)
     for (size_t j = i + 1; j < w.finish_order.size(); ++j)
       if (w.finish_order[i] > w.finish_order[j]) ++inversions;
-  CKF(inversions >= 112, "%d inversions", inversions);
+  CKF(inversions >= 2 * (kSuits - 2), "%d inversions", inversions);
   CK(!std::is_sorted(w.finish_order.begin(), w.finish_order.end()));
   CK(ReadText(w.Cur() / "manifest.txt") == w.ExpectedManifest());
   CheckImportFolder(w, w.Cur(), {}, "the import");
 }
 
+static void TestJobValidatesCharacterOnPick() {
+  Group("job_validates_character_on_pick");
+  // picks[0] is Kasumi (character 5, vks_ch_d c0). Change suits[0].girl to "vay" (Ayane, character 13) while keeping
+  // (design, colour) identical: ImportJob must reject the character mismatch.
+  {
+    World w("job_validates_character_mismatch");
+    w.suits[0].girl = "vay";
+    const ImportResult r = RunJob(w, w.MakeHooks(), 2);
+    CKF(Is(r, Outcome::kFailed), "character mismatch: outcome %d (%s)", int(r.outcome), r.detail.c_str());
+    CKF(Has(r.detail, "the recipe tables do not match the picks"), "detail: '%s'", r.detail.c_str());
+  }
+  // Unknown girl string must also be rejected cleanly.
+  {
+    World w("job_validates_character_unknown_girl");
+    w.suits[0].girl = "vzz";
+    const ImportResult r = RunJob(w, w.MakeHooks(), 2);
+    CKF(Is(r, Outcome::kFailed), "unknown girl: outcome %d (%s)", int(r.outcome), r.detail.c_str());
+    CKF(Has(r.detail, "the recipe tables do not match the picks"), "detail: '%s'", r.detail.c_str());
+  }
+}
+
 static void TestWorkers() {
   Group("workers");
   const unsigned hw = std::thread::hardware_concurrency();
-  const int cap = int(std::clamp<int>(int(hw) - 1, 1, 4));
+  const int cap = int(std::clamp<int>(int(hw) - 1, 1, 8));
   for (int req : {0, 1, 3}) {
     World w("workers_" + std::to_string(req));
     for (int& d : w.delay_ms) d = 12;
@@ -1540,26 +1740,26 @@ static std::string ReadSmall(const fs::path& p) {
 // CompletePendingSwap still recognises and deletes it; the marker goes last.
 static void TestBlockedCleanupKeepsMarker() {
   Group("blocked_cleanup_keeps_marker");
-  const std::string name = dsuits::PickSuits()[0].tpr.name;
   for (int variant = 0; variant < 3; ++variant) {
     World w("blocked_cleanup_" + std::to_string(variant));
     w.WriteCurrent(w.Cur(), "cur", true);
     const Snap cur_before = SnapTree(w.Cur());
     std::shared_ptr<doa4::afs::FileSource> held;
-    std::atomic<bool> opened{false};
+    std::atomic<bool> opened{false}, cancel_sent{false};
     if (variant < 2) {
-      // The job's own cleanup after a cancel in the writing phase, with one written suit file held open.
-      w.phase_hook = [&](Phase p) {
-        if (p != Phase::kWriting) return;
-        held = doa4::afs::FileSource::Open(w.New() / name);
+      // The job's own cleanup after a cancel in the writing phase, with the finished pack held open (the manifest is not down).
+      w.on_write_hook = [&](int n) {
+        if (n != kTotalWrites - 1) return;
+        held = doa4::afs::FileSource::Open(w.New() / "suits.pack");
         opened = true;
-        SleepMs(60);
+        for (int i = 0; i < 10000 && !cancel_sent.load(); ++i) SleepMs(1);
       };
       auto job = ImportJob::StartForTest(w.Req(2), w.MakeHooks());
       const auto t_wait = Clock::now();
       while (!opened.load() && MsSince(t_wait) < 10000) SleepMs(1);
       CK(opened.load() && held != nullptr);
       job->Cancel();
+      cancel_sent = true;
       CK(WaitDone(*job, 15000));
       CKF(Is(job->result(), Outcome::kCancelled), "outcome %d", int(job->result().outcome));
     } else {
@@ -1580,7 +1780,7 @@ static void TestBlockedCleanupKeepsMarker() {
     held.reset();
     if (variant == 1) {
       // The next import recovers the same way and goes on (the hook that held the file open is gone).
-      w.phase_hook = nullptr;
+      w.on_write_hook = nullptr;
       const ImportResult r = RunJob(w, w.MakeHooks(), 2);
       CKF(Is(r, Outcome::kImported), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
       CheckImportFolder(w, w.Cur(), {}, "the import after a blocked cleanup");
@@ -1683,7 +1883,7 @@ static void TestCancelFromInsideTheWork() {
     CK(WaitDone(*job, 30000));
     const ImportResult r = job->result();
     CKF(Is(r, Outcome::kCancelled), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
-    CK(job->progress().suits_done >= 5 && job->progress().suits_done < 58);  // it stopped part-way (the tenth conversion finished, its write never started)
+    CK(job->progress().suits_done >= 5 && job->progress().suits_done < kSuits);  // it stopped part-way (the tenth conversion finished, its write never started)
     CK(!Exists(w.New()));
     CK_SAME(before, SnapTree(w.ud), "user data after a cancel from the converter");
   }
@@ -1697,7 +1897,7 @@ static void TestCancelFromInsideTheWork() {
     };
     std::atomic<ImportJob*> job_ptr{nullptr};
     w.on_write_hook = [&](int n) {
-      if (n == 118) {  // the manifest is in place: the verification of .new is next
+      if (n == kTotalWrites) {  // the manifest is in place: the verification of .new is next
         if (ImportJob* j = job_ptr.load()) j->Cancel();
       }
     };
@@ -2286,29 +2486,42 @@ static void TestFreeSpaceCountsLeftover() {
       if (v != uint64_t(-1)) total += v;
     return total;
   };
-  // kind: 0 marked interrupted, 1 temp-marker only, 2 foreign (no marker), 3 nothing, 4 empty
-  for (int kind = 0; kind <= 4; ++kind) {
+  const std::vector<uint8_t> ten_mib(size_t(10) << 20, 0x5A);
+  // kind: 0 marked interrupted, 1 temp-marker only, 2 foreign (no marker), 3 nothing, 4 empty, 5 marked, with a part that Windows
+  // keeps compressed: it gives back what it takes on the disk, not its size
+  for (int kind = 0; kind <= 5; ++kind) {
     for (int edge = 0; edge < 2; ++edge) {  // free = needed - leftover (proceeds), one byte less (refused)
-      if (kind >= 2 && edge > 0) continue;
+      if (kind >= 2 && kind <= 4 && edge > 0) continue;
       World w("free_space_" + std::to_string(kind) + "_" + std::to_string(edge));
       w.WriteCurrent(w.Cur(), "cur", true);
       fs::create_directories(w.New());
       if (kind == 0) {
         WriteText(w.New() / kMarker, "doa4 suit importer\n");
-        WriteSparse(w.New() / "leftover.tpr", 10u << 20);
+        synth::WriteFileBytes(w.New() / "leftover.tpr", ten_mib);
       } else if (kind == 1) {
-        WriteSparse(w.New() / ".doa4-suitconv.tmp", 10u << 20);
+        synth::WriteFileBytes(w.New() / ".doa4-suitconv.tmp", ten_mib);
       } else if (kind == 2) {
-        WriteSparse(w.New() / "stray.bin", 10u << 20);
+        synth::WriteFileBytes(w.New() / "stray.bin", ten_mib);
+      } else if (kind == 5) {
+        WriteText(w.New() / kMarker, "doa4 suit importer\n");
+        synth::WriteFileBytes(w.New() / "suits.pack", ten_mib);
+        std::string no;
+        CKF(dsuits::CompressOnDisk(w.New() / "suits.pack", &no), "%s", no.c_str());
       } else {
         fs::remove_all(w.New());
         if (kind == 4) fs::create_directories(w.New());
       }
       const uint64_t need = BytesNeeded(w.suits);
-      const uint64_t counted = (kind == 0 || kind == 1) ? Sum(w.New()) : 0;
-      const bool proceeds = (kind == 0 || kind == 1) ? edge == 0 : false;
+      uint64_t counted = (kind == 0 || kind == 1 || kind == 5) ? Sum(w.New()) : 0;
+      if (kind == 5) {
+        DWORD high = 0;
+        const uint64_t taken = GetCompressedFileSizeW((w.New() / "suits.pack").c_str(), &high);
+        CK(high == 0 && taken < (1u << 20));
+        counted = counted - ten_mib.size() + taken;
+      }
+      const bool proceeds = (kind == 0 || kind == 1 || kind == 5) ? edge == 0 : false;
       w.free_value = need - counted - (edge == 0 ? 0 : 1);
-      if (kind >= 2) w.free_value = need - 1000;
+      if (kind >= 2 && kind <= 4) w.free_value = need - 1000;
       const Snap before = SnapTree(w.ud);
       const ImportResult r = RunJob(w, w.MakeHooks(), 2);
       if (proceeds) {
@@ -2389,13 +2602,61 @@ static void TestVerifyImportFolder() {
     CKF(Has(why, name.c_str()) && Has(why, "SHA-1"), "%s", why.c_str());
   }
   (void)label;
+  // The same folder with its files in a pack.
+  const std::vector<dsuits::Suit> picks = dsuits::PickSuits();
+  const auto Packed = [&](const char* tag) {
+    const fs::path p = Copy(tag);
+    dsuits::SuitPackWriter pw;
+    std::string e;
+    CK(pw.Create(p, &e));
+    for (int i = 0; i < 5; ++i) {
+      const SuitOutput& o = w.outs[size_t(i)];
+      CK(pw.Add(picks[size_t(i)].tpr.name, o.tpr.data(), o.tpr.size(), &e) && pw.Add(picks[size_t(i)].cat.name, o.cat.data(), o.cat.size(), &e));
+      fs::remove(p / picks[size_t(i)].tpr.name);
+      fs::remove(p / picks[size_t(i)].cat.name);
+    }
+    CK(pw.Close(&e));
+    synth::WriteFileBytes(p / "suits.idx", pw.Index());
+    return p;
+  };
+  CK(VerifyImportFolder(Packed("packed")).empty());
+  {
+    const fs::path p = Packed("packed_no_index");  // the pack alone is nothing: the files count as missing
+    fs::remove(p / "suits.idx");
+    const std::string why = VerifyImportFolder(p);
+    CKF(Has(why, "missing"), "%s", why.c_str());
+  }
+  {
+    const fs::path p = Packed("packed_no_pack");
+    fs::remove(p / "suits.pack");
+    const std::string why = VerifyImportFolder(p);
+    CKF(Has(why, "suits.pack"), "%s", why.c_str());
+  }
+  {
+    const fs::path p = Packed("packed_byte");  // one byte of the first file in the pack
+    std::vector<uint8_t> b;
+    {
+      std::ifstream f(p / "suits.pack", std::ios::binary);
+      b.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    b.at(100) ^= 1;
+    synth::WriteFileBytes(p / "suits.pack", b);
+    const std::string why = VerifyImportFolder(p);
+    CKF(Has(why, picks[0].tpr.name.c_str()) && Has(why, "SHA-1"), "%s", why.c_str());
+  }
+  {
+    const fs::path p = Packed("packed_index");
+    synth::WriteFileBytes(p / "suits.idx", std::vector<uint8_t>(200, 7));
+    const std::string why = VerifyImportFolder(p);
+    CKF(Has(why, "suits.idx"), "%s", why.c_str());
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The real sections (gated by DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR and DOA4_SUITCONV_ORACLE040_DIR)
+// The real sections (gated by DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR and DOA4_SUITCONV_ORACLE042_DIR)
 // ---------------------------------------------------------------------------------------------------------------
 // They run the production job and the converter on the player's own disc and DOA4 game files and compare the files with the
-// 0.4.0 oracle (ORACLE040_DIR: the 116 suit files and manifest.txt), by size and SHA-1. Every import goes to
+// Stage 2 oracle (ORACLE042_DIR: the 116 suit files and manifest.txt), by size and SHA-1. Every import goes to
 // %TEMP%\doa4_suitconv_real\<case>\ud, deleted when its case starts. Nothing under the disc, the game folder or the oracle
 // folder is written. A section whose variables are unset prints "<group>: SKIPPED (...)" and counts as skipped.
 // DOA4_SUITCONV_ONLY=real runs only these sections (a measurement that must not share the process with the fake-world groups),
@@ -2409,7 +2670,7 @@ struct FileInfo {
 using Files = std::map<std::string, FileInfo>;
 
 struct RealEnv {
-  std::string disc, game, oracle040;
+  std::string disc, game, oracle042;
 };
 
 // DOA4_SUITCONV_ONLY: unset runs everything; otherwise a comma separated list of "real" (every real section), "fake" (every
@@ -2425,17 +2686,16 @@ static bool GetRealEnv(const char* group, RealEnv* e) {
   if (!OnlyHas("real") && !OnlyHas(group)) return false;
   const char* d = std::getenv("DOA4_SUITCONV_DISC");
   const char* g = std::getenv("DOA4_SUITCONV_GAME_DIR");
-  const char* o = std::getenv("DOA4_SUITCONV_ORACLE040_DIR");
-  // X040 Tasks 7a / 7b / 8 (audit item 6 of 7a and 7b, item 8 of Task 8): R34E, R34N and R34 have no member left (every
-  // suit is on oracle_040), so DOA4_SUITCONV_EREF_DIR, DOA4_SUITCONV_NREF_DIR and DOA4_SUITCONV_T1REF_DIR are read nowhere.
+  const char* o = std::getenv("DOA4_SUITCONV_ORACLE042_DIR");
+  // X042 Task 6: every suit is on oracle_042, so DOA4_SUITCONV_EREF_DIR, DOA4_SUITCONV_NREF_DIR and DOA4_SUITCONV_T1REF_DIR are read nowhere.
   if (!d || !*d || !g || !*g || !o || !*o) {
-    std::printf("%s: SKIPPED (DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR or DOA4_SUITCONV_ORACLE040_DIR unset)\n", group);
+    std::printf("%s: SKIPPED (DOA4_SUITCONV_DISC, DOA4_SUITCONV_GAME_DIR or DOA4_SUITCONV_ORACLE042_DIR unset)\n", group);
     ++g_skipped;
     return false;
   }
   e->disc = d;
   e->game = g;
-  e->oracle040 = o;
+  e->oracle042 = o;
   Group(group);
   std::printf("%s: disc %s\n", group, e->disc.c_str());
   return true;
@@ -2495,12 +2755,12 @@ static void TestOracleWordException() {
     CKF(WithImporterWord(bad).empty(), "accepted '%s'", bad);
 }
 
-// The reference of the real sections is the 0.4.0 oracle (DOA4_SUITCONV_ORACLE040_DIR, doax2_work/oracle_058): the job
-// converts at kImportLevel (kX040), and all 58 suits equal it (X040 Tasks 3-8 and 10c moved them there; the references that stood in
+// The reference of the real sections is the 0.4.2 oracle (DOA4_SUITCONV_ORACLE042_DIR, doax2_work/oracle_042): the job
+// converts at kImportLevel (kX042), and all 58 suits equal it (X042 Stage 2 moved them there; the references that stood in
 // for it on the way are read nowhere). Its SHA1SUMS.txt is pinned by its own SHA-1 and checked before any other file of the
 // folder is read; every file is then checked against its line.
-static constexpr const char* kOracle040Sums =
-    "07b838c2ddfdc694be405b228185a3bc776c6874";  // oracle_058: the 34 of oracle_040 and the 24 extra suits (X040 Task 10c)
+static constexpr const char* kOracle042Sums =
+    "d29d9db07ffa8d09bf9dc9d53318dc2dc9bcce23";  // oracle_042: 58 suits at kX042 (Stage 2)
 
 // name -> SHA-1 of <dir>/SHA1SUMS.txt, after its own SHA-1 is checked against `pinned`.
 static std::map<std::string, std::string> ReadSums(const std::string& dir, const char* pinned) {
@@ -2534,26 +2794,26 @@ struct Oracle {
 // exception (WithImporterWord); every other byte of it is compared. Loaded once.
 static const Oracle& LoadOracle(const RealEnv& env) {
   static std::map<std::string, Oracle> cache;
-  if (const auto it = cache.find(env.oracle040); it != cache.end()) return it->second;
+  if (const auto it = cache.find(env.oracle042); it != cache.end()) return it->second;
   Oracle o;
-  const auto s40 = ReadSums(env.oracle040, kOracle040Sums);
-  CKF(s40.size() == 117 && s40.count("manifest.txt") == 1, "SHA1SUMS lines: oracle_058 %zu (117: 116 suit files + manifest.txt)",
-      s40.size());
+  const auto s42 = ReadSums(env.oracle042, kOracle042Sums);
+  CKF(s42.size() == 117 && s42.count("manifest.txt") == 1, "SHA1SUMS lines: oracle_042 %zu (117: 116 suit files + manifest.txt)",
+      s42.size());
   std::set<std::string> names;
   for (const dsuits::Suit& s : dsuits::PickSuits()) {
     names.insert(s.tpr.name);
     names.insert(s.cat.name);
   }
   int n[2] = {0, 0};
-  for (const auto& [name, sha] : s40) {
+  for (const auto& [name, sha] : s42) {
     std::vector<uint8_t> b;
-    const bool read = ReadAll(fs::path(env.oracle040) / name, &b);
+    const bool read = ReadAll(fs::path(env.oracle042) / name, &b);
     const std::string got = doa4::gamefiles::Sha1Hex(b.data(), b.size());
-    CKF(read && got == sha, "reference %s/%s: %s, SHA1SUMS says %s", env.oracle040.c_str(), name.c_str(), got.c_str(),
+    CKF(read && got == sha, "reference %s/%s: %s, SHA1SUMS says %s", env.oracle042.c_str(), name.c_str(), got.c_str(),
         sha.c_str());
     if (name == "manifest.txt") {
       const std::string want = WithImporterWord(std::string(b.begin(), b.end()));
-      CKF(!want.empty(), "%s/manifest.txt: line 2 is not one \"converter <word>\" line", env.oracle040.c_str());
+      CKF(!want.empty(), "%s/manifest.txt: line 2 is not one \"converter <word>\" line", env.oracle042.c_str());
       o.manifest = FileInfo{uint64_t(want.size()), doa4::gamefiles::Sha1Hex(want.data(), want.size())};
       continue;
     }
@@ -2563,7 +2823,7 @@ static const Oracle& LoadOracle(const RealEnv& env) {
   // n[1] (files of no pick) is printed, not tested: with the 117-line check above and n[0] == 116 it can only be 0
   // (ledger 146: the old `&& n[1] == 0` conjunct could never fail on its own).
   CKF(n[0] == 116, "reference files: %d of the 58 picks (116), %d of no pick (0)", n[0], n[1]);
-  return cache[env.oracle040] = o;
+  return cache[env.oracle042] = o;
 }
 
 // `got` equals `want` file by file (size and SHA-1), plus `extra` names in got only, and nothing else: the first differences
@@ -2743,18 +3003,20 @@ static void TestRealImportEqualsOracle() {
   const Oracle& oracle = LoadOracle(env);
   const RealRun run = RunRealImport(env, "equals_oracle", {});
   CheckRealImport("real import", run, oracle);
-  CK(run.files.size() == 118);  // the 116 suit files, manifest.txt and the marker
-  // The folder the job wrote is accepted by the game's own loader: all 58 suits pass every check, none skipped. (The loader
+  CK(run.files.size() == size_t(kTotalWrites));  // the suit files, manifest.txt and the marker
+  // The folder the job wrote is accepted by the game's own loader: all 367 suits pass every check, none skipped. (The loader
   // keeps the files open for the rest of the process.)
   {
     std::string why;
     if (const std::optional<doa4_test::CostumeImage> image = doa4_test::LoadCostumeImage(&why)) {
       FixtureGuest guest(*image);
+      // Matches dead_or_alive_4_app.h startup before LoadImport: raises Kasumi/Lei Fang/Ayane/Hitomi body tpr budgets.
+      doa4::costumes::WriteSuitSplits(guest.guest);
       const dsuits::ImportStatus st = dsuits::LoadImport(run.ud / "doax2_suits", fs::path(env.game), guest.guest);
       CKF(st.problem.empty(), "LoadImport: %s", st.problem.c_str());
-      CKF(st.suits.size() == 58 && st.skipped.empty(), "LoadImport accepted %zu suits, skipped %zu (%s)", st.suits.size(),
+      CKF(st.suits.size() == size_t(kSuits) && st.skipped.empty(), "LoadImport accepted %zu suits, skipped %zu (%s)", st.suits.size(),
           st.skipped.size(), st.skipped.empty() ? "" : st.skipped[0].c_str());
-      std::printf("real_import_equals_oracle: LoadImport accepted %zu of 58\n", st.suits.size());
+      std::printf("real_import_equals_oracle: LoadImport accepted %zu of %d\n", st.suits.size(), kSuits);
     } else if (doa4_test::ImageIsUnset(why)) {
       std::printf("real_import_equals_oracle: LoadImport check: SKIPPED (%s)\n", why.c_str());
       ++g_skipped;
@@ -2844,10 +3106,10 @@ static void TestRealReverseOrder() {
   const Oracle& oracle = LoadOracle(env);
   std::vector<int> order;
   for (int i = int(Suits().size()) - 1; i >= 0; --i) order.push_back(i);
-  CK(order.size() == 58 && order.front() == 57 && order.back() == 0);
+  CK(order.size() == size_t(kSuits) && order.front() == kSuits - 1 && order.back() == 0);
   const auto t0 = Clock::now();
   const int bad = ConvertAllDirect(env, oracle.suits, order, 1, [] {}, [] {}, "reverse order");
-  std::printf("real_reverse_order_one_process: 58 suits, %d of 116 files differ, %.1f s\n", bad,
+  std::printf("real_reverse_order_one_process: %d suits, %d of %d files differ, %.1f s\n", kSuits, bad, 2 * kSuits,
               std::chrono::duration<double>(Clock::now() - t0).count());
 }
 
@@ -2899,8 +3161,9 @@ static void TestRealDirtyMxcsr() {
 
 // ---- timing and memory ----
 // The Python converter's time per suit at m1 (convert.main only, seconds, one suit at a time, below-normal priority, no trace)
-// on the author's PC: the C++ must not be slower on any suit. The first 34 rows of Suits() only: the 24 extra suits have no
-// m1 Python time (and some repeat one of these designs), so they are timed but not compared.
+// on the author's PC: the C++ must not be slower on any suit that does not add a Stage 2 retail-sheet optimizer. The first 34
+// rows of Suits() only (the 24 extra suits have no m1 Python time, and vle_sk_h / vay_sk_d add Stage 2 Nelder-Mead retail-sheet
+// fitting at kX042 not present in m1 convert.main, so those are timed against kRetailSheetGateSeconds instead).
 struct PyTime {
   const char* design;
   double seconds;
@@ -2914,8 +3177,9 @@ static const PyTime kPythonSeconds[] = {
     {"vls_sp_a", 0.803}, {"vcr_cs_g", 1.077}, {"vcr_on_n", 0.751}, {"vcr_ch_e", 0.796}, {"vcr_cm_c", 2.067},
     {"vtn_cs_e", 2.974}, {"vtn_ch_i", 0.83},  {"vtn_sh_c", 2.048}, {"vls_on_b", 0.889},
 };
-static constexpr double kTotalGateSeconds = 60.0;  // an import (default workers) over this fails
-static constexpr double kPhaseReportSeconds = 30.0;  // over this the report names the phase that holds the time
+static constexpr double kTotalGateSeconds = 60.0;       // an import (default workers) over this fails
+static constexpr double kRetailSheetGateSeconds = 20.0;  // Stage 2 retail-sheet suits (vle_sk_h, vay_sk_d) on 1 worker
+static constexpr double kPhaseReportSeconds = 30.0;      // over this the report names the phase that holds the time
 static constexpr double kMemoryTargetMiB = 1024.0;   // reported against, not gated
 
 static const char* PhaseName(int p) {
@@ -2988,20 +3252,24 @@ static void TestRealTimeAndMemory() {
   int slower = 0, found = 0;
   for (size_t i = 0; i < Suits().size(); ++i) {
     const double cpp = one.suit_ms[i] / 1000.0;
-    const bool timed = i < std::size(kPythonSeconds);
+    const SuitFix& fix = FixFor(Suits()[i]);
+    const bool retail_sheet = fix.retail_sheet_lei || fix.retail_sheet_ayane;
+    const bool timed = i < std::size(kPythonSeconds) && !retail_sheet;
     double py = -1;
     for (const PyTime& t : kPythonSeconds)
       if (timed && std::string(t.design) == Suits()[i].design) py = t.seconds;
     found += py > 0;
     cpp_total += timed ? cpp : 0;
     py_total += py > 0 ? py : 0;
-    const bool bad = py > 0 && cpp > py;
+    const bool bad = (py > 0 && cpp > py) || (retail_sheet && cpp > kRetailSheetGateSeconds);
     slower += bad;
-    std::printf("  %-10s %9.3f %9.3f %7.2f%s\n", Suits()[i].design, cpp, py, py > 0 ? cpp / py : 0.0, bad ? "  SLOWER" : "");
+    std::printf("  %-10s %9.3f %9.3f %7.2f%s\n", Suits()[i].design, cpp, py, py > 0 ? cpp / py : 0.0,
+                bad ? "  SLOWER" : (retail_sheet ? "  (kX042 sheet)" : ""));
     CKF((py > 0 || !timed) && cpp > 0 && !bad, "%s: C++ %.3f s against Python %.3f s", Suits()[i].design, cpp, py);
   }
-  CKF(found == 34, "%d of the first 34 suits have a Python time", found);
-  std::printf("  total conversion of the first 34: C++ %.2f s, Python %.2f s; %d suit(s) slower than Python\n", cpp_total, py_total, slower);
+  CKF(found == 32, "%d of the 32 non-retail-sheet m1 suits have a Python time", found);
+  std::printf("  total conversion of the 32 non-sheet m1 suits: C++ %.2f s, Python %.2f s; %d suit(s) over gate\n", cpp_total,
+              py_total, slower);
   if (def.wall_s > kPhaseReportSeconds)
     std::printf("  the import takes %.1f s (over %.0f s): the longest phase is '%s' with %.1f s\n", def.wall_s, kPhaseReportSeconds,
                 longest_def.first.c_str(), longest_def.second);
@@ -3010,6 +3278,42 @@ static void TestRealTimeAndMemory() {
                 kPhaseReportSeconds, longest1.first.c_str(), longest1.second);
   CKF(def.wall_s <= kTotalGateSeconds, "the import takes %.1f s, over the %.0f s gate (longest phase '%s' %.1f s)", def.wall_s,
       kTotalGateSeconds, longest_def.first.c_str(), longest_def.second);
+}
+
+// Regression: if doax2_suits is a junction/symlink to a folder that carries our marker, swapping a fresh
+// import over it must unlink only the junction/symlink and NEVER delete files inside the target folder.
+void TestJunctionOldPreservesTarget() {
+  Group("junction_old_preserves_target");
+  World w("junction_old_preserves_target");
+  const fs::path target = w.root / "external_wave3_target";
+  fs::create_directories(target);
+  WriteText(target / ".doa4-suitconv", "doa4 suit importer\n");
+  WriteText(target / "keep_me.tpr", "precious wave3 data");
+
+  const fs::path link = w.Cur();
+  const std::wstring cmd = L"cmd /c mklink /J \"" + link.wstring() + L"\" \"" + target.wstring() + L"\" >nul 2>&1";
+  const int rc = _wsystem(cmd.c_str());
+  CKF(rc == 0, "mklink /J failed rc=%d", rc);
+  if (rc != 0) return;
+
+  Hooks h = w.MakeHooks();
+  auto job = ImportJob::StartForTest(w.Req(), std::move(h));
+  CK(WaitDone(*job, 30000));
+  const ImportResult r = job->result();
+  CKF(Is(r, Outcome::kImported), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
+  CK(!fs::exists(w.Old()));
+  // Target directory and its files must be 100% untouched.
+  CK(fs::exists(target));
+  CK(fs::exists(target / ".doa4-suitconv"));
+  CK(fs::exists(target / "keep_me.tpr"));
+  {
+    std::ifstream ifs(target / "keep_me.tpr", std::ios::binary);
+    std::string body((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    CK(body == "precious wave3 data");
+  }
+  // The newly installed doax2_suits must be a real directory, not a junction.
+  const DWORD attr = GetFileAttributesW(link.c_str());
+  CK(attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0);
 }
 
 int main() {
@@ -3029,6 +3333,9 @@ int main() {
       TestCancelDuringStalledRead();
       TestOneSuitFails();
       TestConverterThrows();
+      TestPartialNeverReplacesMore();
+      TestOutOfMemoryRetriedAlone();
+      TestDamagedNewPutsOldBack();
       TestAllFail();
       TestOverBudgetSkipped();
       TestReferenceMismatchKept();
@@ -3048,6 +3355,7 @@ int main() {
       TestSecondImportOverKeptPythonOld();
       TestWritesOnlyUnderUserData();
       TestManifestOrderIndependentOfFinish();
+      TestJobValidatesCharacterOnPick();
       TestWorkers();
       TestVerifyImportFolder();
       TestHookThrowsLeavesForeignNew();
@@ -3056,6 +3364,7 @@ int main() {
       TestCancelFromInsideTheWork();
       TestThreadAndRegistrationFailures();
       TestThrowBetweenSwapRenames();
+      TestJunctionOldPreservesTarget();
     }
     if (Want("final_guard")) TestInProcessGuard();
     if (Want("final_cross_process")) TestCrossProcessGuard();

@@ -36,37 +36,56 @@ struct WhereEntry {
 };
 using Where = core::PyDict<int64_t, WhereEntry>;
 
-// find_cloth's (chunk offset, [cloth offsets], written object).
+// One CLOTH_DATA sheet within a MULTI_CLOTH chunk: (offset in .cat, DOAX2 written object).
+struct ClothEntry {
+  int64_t off = 0;
+  int64_t obj = 0;
+};
+
+// find_cloth's (chunk offset, [ClothEntry], unique written objects in insertion order).
 struct Found {
   int64_t mc = 0;
-  std::vector<int64_t> cloths;
-  int64_t obj = 0;
+  std::vector<ClothEntry> cloths;
+  std::vector<int64_t> objs;
 };
 // find_cloth(suit, keep): every MULTI_CLOTH of the suit's .cat whose cloths write an object `keep` holds (all when
 // keep is nullopt, Python's None).
 std::vector<Found> FindCloth(const core::Model& suit, const std::optional<std::set<int64_t>>& keep);
 
-// prep_cloth's spec (mc, cloths, obj, owner, where).
+// One CLOTH_DATA sheet prepared for porting: its .cat offset, DOAX2 object id, and per-object decl -> converted part map.
+struct SheetSpec {
+  int64_t off = 0;
+  int64_t obj = 0;
+  Where where;
+};
+
+// prep_cloth's spec (mc, sheets, owner). All sheets of one MULTI_CLOTH chunk land on the same unskinned DOA4 owner.
 struct Spec {
   int64_t mc = 0;
-  std::vector<int64_t> cloths;
-  int64_t obj = 0;
+  std::vector<SheetSpec> sheets;
   int64_t owner = 0;
-  Where where;
 };
 std::vector<Spec> PrepCloth(const core::Model& suit, const std::optional<std::set<int64_t>>& keep,
                             std::vector<std::optional<core::Object>>& objects);
 
-// weld_chest_cloth(objects, chest, suit, cloth_objs, report)
+// weld_chest_cloth(objects, chest, suit, cloth_objs, report). When all_objects is true, also includes non-cloth,
+// non-accessory suit parts on other objects (e.g., skinned shoulder shirt panels meeting the chest cloth on the back).
 void WeldChestCloth(std::vector<std::optional<core::Object>>& objects, int64_t chest, const core::Model& suit,
-                    const std::set<int64_t>& cloth_objs);
+                    const std::set<int64_t>& cloth_objs, bool all_objects = false);
 
-// band_motion(spec, objects, chest, report, fade, sink)
+// band_motion(spec, objects, chest, report, fade, sink). When lock_border is true, band vertices lying on a non-chest
+// object seam (e.g., sailor chest cloth meeting a skinned shoulder sleeve directly) keep zero bust morph so the seam
+// stays closed under bust jiggle.
 void BandMotion(const Spec& spec, std::vector<std::optional<core::Object>>& objects, int64_t chest, double fade = 0.04,
-                double sink = 0.006);
+                double sink = 0.006, bool lock_border = false);
 
 // sink_hamstrings(objects, suit, report, amount)
 void SinkHamstrings(std::vector<std::optional<core::Object>>& objects, const core::Model& suit, double amount);
+
+// Tuck covered back-hip pelvis skin and non-cloth underlayer meshes (e.g., underwear under a qipao skirt) radially
+// inward behind the side slit so they cannot peek through the outer cloth skirt under motion.
+void TuckPelvisBack(std::vector<std::optional<core::Object>>& objects, int64_t pelvis_oid, const core::Model& suit,
+                    const std::vector<Spec>& cloth_specs);
 
 // One entry of build_cloth's pins_out: (offset of the FIX_GRID rest point in the chunk, the retargeted point).
 struct Pin {
@@ -74,16 +93,39 @@ struct Pin {
   core::Vec3 nv{};
 };
 // build_cloth(suit, spec, geos, bind4, maps, report, pins_out, bust_peak): the retargeted MULTI_CLOTH chunk. peak is
-// bust_peak's (y, z) or nullopt (None).
+// bust_peak's (y, z) or nullopt (None). When chest_joint_x2 is non-null, original bone-0 colliders are retargeted
+// through maps.At(0) from DOAX2 chest space into DOA4 chest space before MoveBustColliders shifts bone-23 colliders.
+// When extend_back_collider is true (sailor uniforms), extends any central bone-0 torso ellipsoid's back face (-Z only,
+// leaving +Z front untouched) out to 2 mm inside the rest back cloth hem so forward-shifted DOA4 chest bones do not
+// leave the lower-back skin poking past the collider. waist (kX046): DOA4 has no waist bone, so MoveBustColliders puts the
+// bone-23 colliders on the chest bone. With waist each point is taken from DOAX2's waist joint through maps.At(40), so the
+// collider sits at the converted body's waist; without it they go to a point just under the bust peak.
+struct WaistOrigin {
+  core::Vec3 waist_x2;  // DOAX2 joint 40
+  core::Vec3 chest4;    // DOA4 chest bone (0x9000)
+};
 std::vector<uint8_t> BuildCloth(const core::Model& suit, const Spec& spec, const std::vector<tpr::ObjGeo>& geos,
                                 const core::PyDict<int64_t, core::Vec3>& bind4, const core::Maps& maps,
-                                std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak);
+                                std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak,
+                                const core::Vec3* chest_joint_x2 = nullptr, bool extend_back_collider = false,
+                                const WaistOrigin* waist = nullptr);
 
 // fit_cloth_chunk(chunk, bones, bind_own, legs, hips, report, unstick, fit, back). bones: bone n (0..14) -> its bind
 // position, in ascending n; legs: bone 6 and 12 -> the limb's vertices; hips: the pelvis object's vertices.
+// When fit_pelvis_back is true, extends bone-2 back pelvis repulsor and bounding ellipsoids in -Z to clear the
+// converted back hip/bikini geometry before UnstickNodes runs.
+// hip_skin (SuitFix::fit_hip_balls): moves the two hip balls of bone 2 down and back, whole millimetres and as few as
+// possible, until every point of the back of the pelvis lies 3 mm inside bone 2's own shapes. A Chinese dress is one file for
+// several girls: made for Lei Fang's or Kasumi's hips it leaves part of Hitomi's, Kokoro's and Ayane's uncovered as soon as a
+// thigh, and its shape with it, swings forward, and the skin then shows through the skirt.
 std::vector<uint8_t> FitClothChunk(const std::vector<uint8_t>& chunk, const core::PyDict<int64_t, core::Vec3>& bones,
                                    const core::Vec3& bind_own, const std::map<int64_t, std::vector<core::Vec3>>& legs,
-                                   const std::vector<core::Vec3>& hips, bool unstick, bool fit, double back);
+                                   const std::vector<core::Vec3>& hips, bool unstick, bool fit, double back,
+                                   bool fit_pelvis_back = false, const std::vector<core::Vec3>* hip_skin = nullptr);
+
+// The pelvis object's vertices without the parts the cloth is drawn with: hip_skin of FitClothChunk.
+std::vector<core::Vec3> PelvisSkin(const std::vector<std::optional<core::Object>>& objects, int64_t pelvis_oid,
+                                   const core::Model& suit, const std::vector<Spec>& cloth_specs);
 
 // pin_rows(pins, objects, chest, bind4, report, suit): one row per pin (rel = the pin's offset in the chunk).
 std::vector<bust::PinRow> PinRows(const std::vector<Pin>& pins, const std::vector<std::optional<core::Object>>& objects,

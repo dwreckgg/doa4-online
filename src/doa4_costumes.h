@@ -111,8 +111,11 @@ std::optional<FileLoc> FileLocation(const GuestBytes& guest, uint32_t file);
 // to the heap; after Apply her records have moved too and a second check of her suits would see other records). Empty when it
 // fits, else why not. Its body files must be character archive files or an extra swimsuit's pair (doa4_suits_extra.h), which
 // needs no row in any file table and an appended record. A named head part must be a pair one of her own records already
-// uses, and both part files must be character archive files.
-std::string CheckSuit(const GuestBytes& guest, const suits::Suit& suit);
+// uses, and both part files must be character archive files. When `suit_split_override` is true and the suit belongs to a
+// character in kSuitSplitOverrides (Kasumi, Kokoro, Lei Fang, Ayane, Christie, Hitomi) with a split budget, her body .tpr/.cat budget is treated as at
+// least her override entry without writing guest memory (used by suits::LoadImport so vanilla mode computes the same
+// suits_checksum_ as a normal lobby while leaving kSplitTable retail).
+std::string CheckSuit(const GuestBytes& guest, const suits::Suit& suit, bool suit_split_override = false);
 
 // The suits of `suits` that pass CheckSuit, in order: what a session puts in the tables from the picks. It reads only the
 // tables, which are equal on both PCs of a session, so both keep the same ones. `refused` (may be null): "<label>: <why>".
@@ -159,6 +162,11 @@ struct Extra {
 std::string KeyOf(const Extra& e);
 // Its variant count: records.size(), or 1 when it has none.
 uint32_t VariantsOf(const Extra& e);
+// Groups swimsuits by (character, design) into multi-variant Extras (first-seen design order per character, then her
+// animal suit, Chinese dress and sailor uniform last: picks::ListClassOf; colours sorted ascending c0, c1, ...). A copy of
+// another girl's suit (picks::IsRetired) is left out. Each Extra carries label = design, key = "doax2_suits/c<char>/<design>",
+// replaces = -1, records = all R {body_tpr, body_cat, part_tpr, part_cat}, and body/part fields mirrored from records[0].
+std::vector<Extra> GroupSuitsAsExtras(const std::vector<suits::Suit>& suits);
 struct ApplyResult {
   std::vector<Applied> applied;
   // One per character left unpatched, and one per suit refused while her others went in; each names what it refused.
@@ -232,6 +240,55 @@ inline constexpr Split kLeonSplit{0x1000000, 0x200000};
 // (fits DOA2U/DOA3 bodies < 3 MiB while leaving 2 MiB for the ~1 MiB virtual nunchuck part-1 .tpr). Characters with an
 // existing non-zero retail split (Jann Lee, whose retail janAA.tpr is 0x323800 bytes) keep their retail split untouched.
 inline constexpr Split kPropPartSplit{0x1200000, 0x200000};
+struct SuitSplitEntry {
+  uint32_t character = 0;
+  Split split{};
+};
+inline constexpr uint32_t kKasumiCharacter = 5;
+inline constexpr uint32_t kKokoroCharacter = 10;
+inline constexpr uint32_t kLeifangCharacter = 12;
+inline constexpr uint32_t kAyaneCharacter = 13;
+inline constexpr uint32_t kLisaCharacter = 15;
+inline constexpr uint32_t kChristieCharacter = 20;
+inline constexpr uint32_t kHitomiCharacter = 21;
+// Per-girl swimsuit body/head split overrides (X041 Kasumi; X044 Wave 1 Ayane & Lei Fang; Wave 2 Kasumi & Christie;
+// X046 Kokoro, whose crop top and skirt vco_cs_j is 0xCE0000 with its arm ribbons moving):
+//   Kasumi   (5):  retail 0xA00000 -> 0xE00000 (room left 0x600000 >= max retail head kasDA.tpr 0x4E8000 = 5144576 B)
+//   Kokoro   (10): retail 0xCB0000 -> 0xD00000 (room left 0x700000 >= max retail head hakAA.tpr 0x6FA800 = 7317504 B)
+//   LeiFang  (12): retail 0xC00000 -> 0xE00000 (room left 0x600000 >= max retail head leiDA.tpr 0x401800 = 4200448 B)
+//   Ayane    (13): retail 0x900000 -> 0xE00000 (room left 0x600000 >= max retail head ayaAA.tpr 0x248800 = 2394112 B)
+//   Christie (20): retail 0xC40000 -> 0xE00000 (room left 0x600000 >= max retail head criAA.tpr 0x322800 = 3287040 B)
+//   Hitomi   (21): retail 0xC00000 -> 0xE00000 (room left 0x600000 >= max retail head korAA.tpr 0x316000 = 3235840 B)
+// Ayane and Hitomi carry the maple Chinese dress (colour 4 of vks_on_p / vle_on_i, up to 0xD7B000). Lisa (15) keeps
+// 0xC00000: her retail heads lisCA / lisFA are 0x7AF000, so hers cannot pass 0xC51000 (SuitFix::pack_large_rgba).
+inline constexpr Split kKasumiSplit{0xE00000, 0x200000};
+inline constexpr Split kKokoroSplit{0xD00000, 0x300000};
+inline constexpr Split kLeifangSplit{0xE00000, 0x200000};
+inline constexpr Split kAyaneSplit{0xE00000, 0x200000};
+inline constexpr Split kChristieSplit{0xE00000, 0x200000};
+inline constexpr Split kHitomiSplit{0xE00000, 0x200000};
+inline constexpr SuitSplitEntry kSuitSplitOverrides[] = {
+    {kKasumiCharacter, kKasumiSplit},
+    {kKokoroCharacter, kKokoroSplit},
+    {kLeifangCharacter, kLeifangSplit},
+    {kAyaneCharacter, kAyaneSplit},
+    {kChristieCharacter, kChristieSplit},
+    {kHitomiCharacter, kHitomiSplit},
+};
+constexpr const Split* SuitSplitOverrideFor(uint32_t character) {
+  for (const SuitSplitEntry& e : kSuitSplitOverrides) {
+    if (e.character == character) return &e.split;
+  }
+  return nullptr;
+}
+constexpr bool ShouldWriteSuitSplits(bool session, bool vanilla, bool session_has_suits) {
+  return (!session && !vanilla) || session_has_suits;
+}
+void WriteSuitSplits(const GuestBytes& guest);  // writes every entry in kSuitSplitOverrides at kSplitTable + 8 * char
+constexpr bool ShouldWriteKasumiSplit(bool session, bool vanilla, bool session_has_suits) {
+  return ShouldWriteSuitSplits(session, vanilla, session_has_suits);
+}
+void WriteKasumiSplit(const GuestBytes& guest);  // writes kKasumiSplit at kSplitTable + 8 * kKasumiCharacter
 // The 25 pairs as the table holds them now.
 Splits ReadSplits(const GuestBytes& guest);
 

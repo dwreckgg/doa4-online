@@ -114,11 +114,17 @@ static void HostDraws() {
 }
 
 // ---- the room flag and match custom_sync ----
+static int g_room_enter_cb_calls = 0;
+static void OnRoomEnterForTest() { ++g_room_enter_cb_calls; }
+
 static void RoomFlag() {
   gate::ResetForTest();
+  g_room_enter_cb_calls = 0;
+  gate::SetRoomEnterCallback(&OnRoomEnterForTest);
   CHECK(!gate::InRoom() && !gate::RetailOnly() && !gate::MatchCustomSync());
   gate::OnRoomEntered();
   CHECK(gate::InRoom() && gate::RetailOnly());
+  CHECK(g_room_enter_cb_calls == 1);
   gate::SetMatchCustomSync(true);
   CHECK(gate::MatchCustomSync());
   gate::OnRoomLeft();
@@ -126,6 +132,11 @@ static void RoomFlag() {
   CHECK(!gate::MatchCustomSync());  // cleared on OnRoomLeft
   gate::OnRoomEntered();
   CHECK(gate::InRoom() && gate::RetailOnly());
+  CHECK(g_room_enter_cb_calls == 2);
+  gate::ResetForTest();
+  gate::OnRoomEntered();
+  CHECK(g_room_enter_cb_calls == 2);  // callback cleared by ResetForTest
+  gate::OnRoomLeft();
   gate::SetMatchCustomSync(true);
   gate::OnRoomEntered();  // entered again without a leave (a second create): still on
   CHECK(gate::InRoom() && gate::RetailOnly());

@@ -87,6 +87,7 @@ struct Side {
   InputStatus status = InputStatus::kOk;  // what opening this side found
   std::string detail;
   std::map<ArcId, Archive> arcs;
+  std::map<ArcId, std::string> optional_errors;
   std::vector<EntryRef> entries;
 };
 
@@ -101,6 +102,7 @@ void Fail(Side& side, InputStatus status, std::string detail) {
   side.status = status;
   side.detail = std::move(detail);
   side.arcs.clear();
+  side.optional_errors.clear();
 }
 
 void ReadTocs(Side& side) {
@@ -130,7 +132,8 @@ std::optional<fs::path> FindInFolder(const fs::path& dir, const std::string& nam
   return std::nullopt;
 }
 
-void OpenFolder(Side& side, const fs::path& dir, const std::vector<ArcId>& needed) {
+void OpenFolder(Side& side, const fs::path& dir, const std::vector<ArcId>& needed,
+                std::span<const ArcId> optional = {}) {
   std::map<ArcId, fs::path> found;
   std::string missing;
   for (ArcId a : needed) {
@@ -146,10 +149,21 @@ void OpenFolder(Side& side, const fs::path& dir, const std::vector<ArcId>& neede
     if (!src) return Fail(side, InputStatus::kReadError, "cannot open " + Utf8(p));
     side.arcs[a] = Archive{std::move(src), std::nullopt, {}, Utf8(p)};
   }
+  for (ArcId a : optional) {
+    if (side.arcs.count(a)) continue;
+    const auto p = FindInFolder(dir, ArcFileName(a));
+    if (!p) continue;
+    std::shared_ptr<const afs::Source> src = afs::FileSource::Open(*p);
+    if (!src) {
+      side.optional_errors[a] = "cannot open " + Utf8(*p);
+    } else {
+      side.arcs[a] = Archive{std::move(src), std::nullopt, {}, Utf8(*p)};
+    }
+  }
 }
 
 void OpenImageFrom(Side& side, std::shared_ptr<const afs::Source> image, const std::string& label,
-                   const std::vector<ArcId>& needed) {
+                   const std::vector<ArcId>& needed, std::span<const ArcId> optional = {}) {
   XdvdfsAdapter adapter(*image);
   xdvdfs::Error error = xdvdfs::Error::kNone;
   const std::optional<xdvdfs::Volume> volume = xdvdfs::ReadVolume(adapter, &error);
@@ -173,12 +187,20 @@ void OpenImageFrom(Side& side, std::shared_ptr<const afs::Source> image, const s
   for (const auto& [a, e] : found) {
     side.arcs[a] = Archive{std::make_shared<SubSource>(image, e->offset, e->size), std::nullopt, {}, label};
   }
+  for (ArcId a : optional) {
+    if (side.arcs.count(a)) continue;
+    const xdvdfs::Entry* e = xdvdfs::FindFile(*volume, ArcFileName(a));
+    if (e) {
+      side.arcs[a] = Archive{std::make_shared<SubSource>(image, e->offset, e->size), std::nullopt, {}, label};
+    }
+  }
 }
 
-void OpenImage(Side& side, const fs::path& file, const std::vector<ArcId>& needed) {
+void OpenImage(Side& side, const fs::path& file, const std::vector<ArcId>& needed,
+               std::span<const ArcId> optional = {}) {
   std::shared_ptr<const afs::Source> image = afs::FileSource::Open(file);
   if (!image) return Fail(side, InputStatus::kReadError, "cannot open " + Utf8(file));
-  OpenImageFrom(side, std::move(image), Utf8(file), needed);
+  OpenImageFrom(side, std::move(image), Utf8(file), needed, optional);
 }
 
 void OpenGame(Side& side, const fs::path& game_root, const std::vector<ArcId>& needed) {
@@ -226,6 +248,10 @@ struct Located {
 
 Located Locate(const Side& side, const EntryRef& e) {
   Located l;
+  if (const auto err_it = side.optional_errors.find(e.arc); err_it != side.optional_errors.end()) {
+    l.problem = EntryLabel(e) + ": " + err_it->second;
+    return l;
+  }
   const auto it = side.arcs.find(e.arc);
   if (it == side.arcs.end()) {
     l.problem = EntryLabel(e) + ": its archive is not open";
@@ -255,7 +281,9 @@ Located Locate(const Side& side, const EntryRef& e) {
 struct InputSet::Impl {
   Side disc, game;
 
-  InputCheck Check(const Side& side, const CancelToken& cancel, const std::function<void(uint64_t)>& bytes_done) const {
+  InputCheck CheckEntries(const Side& side, std::span<const EntryRef> entries, const CancelToken& cancel,
+                          const std::function<void(uint64_t)>& bytes_done,
+                          std::optional<ArcId> expected_arc = std::nullopt) const {
     InputCheck r;
     if (side.status != InputStatus::kOk) {
       r.status = side.status;
@@ -263,11 +291,21 @@ struct InputSet::Impl {
       return r;
     }
     std::vector<uint8_t> buf;
-    for (const EntryRef& e : side.entries) {
+    for (const EntryRef& e : entries) {
       if (cancel.cancelled()) {
         r.status = InputStatus::kCancelled;
         r.detail = "cancelled";
         return r;
+      }
+      if (expected_arc && e.arc != *expected_arc) {
+        r.mismatched.push_back(EntryLabel(e));
+        if (r.detail.empty()) r.detail = EntryLabel(e) + " does not belong to " + ArcName(*expected_arc);
+        continue;
+      }
+      if (!IsHexSha1(e.sha1)) {
+        r.mismatched.push_back(EntryLabel(e));
+        if (r.detail.empty()) r.detail = EntryLabel(e) + " has no 40-digit SHA-1";
+        continue;
       }
       const Located l = Locate(side, e);
       if (!l.archive) {
@@ -324,14 +362,15 @@ std::unique_ptr<InputSet> InputSet::Open(const fs::path& doax2, const fs::path& 
   auto impl = NewImpl(disc, game);
   const std::vector<ArcId> disc_arcs = NeededArcs(impl->disc.entries);
   const std::vector<ArcId> game_arcs = NeededArcs(impl->game.entries);
+  static constexpr ArcId kOptionalDiscArcs[] = {ArcId::kItm};
   std::error_code ec;
-  if (!disc_arcs.empty()) {
+  if (!disc_arcs.empty() || !doax2.empty()) {
     if (!fs::exists(doax2, ec)) {
       Fail(impl->disc, InputStatus::kNotFound, Utf8(doax2) + " does not exist");
     } else if (fs::is_directory(doax2, ec)) {
-      OpenFolder(impl->disc, doax2, disc_arcs);
+      OpenFolder(impl->disc, doax2, disc_arcs, kOptionalDiscArcs);
     } else {
-      OpenImage(impl->disc, doax2, disc_arcs);
+      OpenImage(impl->disc, doax2, disc_arcs, kOptionalDiscArcs);
     }
   }
   OpenGame(impl->game, game_root, game_arcs);
@@ -350,7 +389,8 @@ std::unique_ptr<InputSet> InputSet::OpenImageSource(std::shared_ptr<const afs::S
   }
   auto impl = NewImpl(disc, game);
   const std::vector<ArcId> disc_arcs = NeededArcs(impl->disc.entries);
-  if (!disc_arcs.empty()) OpenImageFrom(impl->disc, std::move(image), label, disc_arcs);
+  static constexpr ArcId kOptionalDiscArcs[] = {ArcId::kItm};
+  OpenImageFrom(impl->disc, std::move(image), label, disc_arcs, kOptionalDiscArcs);
   OpenGame(impl->game, game_root, NeededArcs(impl->game.entries));
   ReadTocs(impl->disc);
   ReadTocs(impl->game);
@@ -379,11 +419,40 @@ std::unique_ptr<InputSet> InputSet::OpenSources(ArchiveSources disc_archives, Ar
 }
 
 InputCheck InputSet::CheckDisc(const CancelToken& cancel, const std::function<void(uint64_t)>& bytes_done) {
-  return impl_->Check(impl_->disc, cancel, bytes_done);
+  return impl_->CheckEntries(impl_->disc, impl_->disc.entries, cancel, bytes_done);
 }
 
 InputCheck InputSet::CheckGame(const CancelToken& cancel, const std::function<void(uint64_t)>& bytes_done) {
-  return impl_->Check(impl_->game, cancel, bytes_done);
+  return impl_->CheckEntries(impl_->game, impl_->game.entries, cancel, bytes_done);
+}
+
+bool InputSet::HasArchive(ArcId arc) const {
+  const Side& side = ArcIsDisc(arc) ? impl_->disc : impl_->game;
+  return side.arcs.count(arc) != 0 || side.optional_errors.count(arc) != 0;
+}
+
+InputCheck InputSet::CheckOptionalArchive(ArcId arc, std::span<const EntryRef> entries, const CancelToken& cancel,
+                                          const std::function<void(uint64_t)>& bytes_done) {
+  const Side& side = ArcIsDisc(arc) ? impl_->disc : impl_->game;
+  if (side.status != InputStatus::kOk) {
+    InputCheck r;
+    r.status = side.status;
+    r.detail = side.detail;
+    return r;
+  }
+  if (const auto err_it = side.optional_errors.find(arc); err_it != side.optional_errors.end()) {
+    InputCheck r;
+    r.status = InputStatus::kReadError;
+    r.detail = err_it->second;
+    return r;
+  }
+  if (!side.arcs.count(arc)) {
+    InputCheck r;
+    r.status = InputStatus::kNoArchives;
+    r.detail = std::string("no ") + ArcFileName(arc);
+    return r;
+  }
+  return impl_->CheckEntries(side, entries, cancel, bytes_done, arc);
 }
 
 std::shared_ptr<const std::vector<uint8_t>> InputSet::Read(const EntryRef& entry) {
@@ -394,7 +463,7 @@ std::shared_ptr<const std::vector<uint8_t>> InputSet::Read(const EntryRef& entry
   if (l.size > 0 && !l.archive->src->Read(l.offset, bytes->data(), bytes->size())) {
     throw InputChanged(EntryLabel(entry) + ": cannot be read from " + l.archive->where);
   }
-  if (gamefiles::Sha1Hex(bytes->data(), bytes->size()) != entry.sha1) {
+  if (!entry.sha1 || gamefiles::Sha1Hex(bytes->data(), bytes->size()) != entry.sha1) {
     throw InputChanged(EntryLabel(entry) + ": the bytes differ from the checked entry (SHA-1)");
   }
   return bytes;

@@ -10,7 +10,7 @@ REXCVAR_DEFINE_BOOL(doa4_vanilla_only, false, "DOA4", "Vanilla DoA4 content only
 // Extras tab, second row: hide duplicate imported costumes (doa4_duplicate_costumes.h). Latched once at start-up in a
 // lobby process (including DOA ONLINE); a legacy match process ignores it. Never carried into a session.
 REXCVAR_DEFINE_BOOL(doa4_hide_duplicate_costumes, false, "DOA4",
-                    "Hide duplicate imported costumes (DOA4 > DOA2U > DOA3; applies at the next start)");
+                    "Hide duplicate imported costumes (DOA4 > DOAX2 > DOA2U > DOA3; applies at the next start)");
 
 // Extras tab: game tweaks (doa4_tweaks.h). Applied at load (OnPostLoadXexImage).
 REXCVAR_DEFINE_BOOL(doa4_tag_all_stages, false, "DOA4",
@@ -241,3 +241,8 @@ REXCVAR_DEFINE_STRING(doa4_chat_close_key, "Escape", "DOA4",
 // DOA ONLINE Create Lobby: maximum allowed ping to the lobby creator (rpo_max_ping.h). Host-only, never carried.
 REXCVAR_DEFINE_INT32(online_create_max_ping, 0, "DOA4",
                      "DOA ONLINE: max ping to lobby creator (0=Off, 50/100/150/200 ms)");
+// Extras tab, Imported costumes: toggle DOAX2 swimsuit accessories picker & rendering (offline; DOA ONLINE rooms never show
+// accessories). Host-only (never carried into a session): turning off keeps DOAX2 swimsuits usable without showing the
+// Level 3 accessory picker or rendering accessories.
+REXCVAR_DEFINE_BOOL(doa4_doax2_accessories, true, "DOA4",
+                    "Enable DOAX2 swimsuit accessories picker and rendering (offline)");

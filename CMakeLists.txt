@@ -96,6 +96,10 @@ src/doa4_texture_guard_hooks.cpp
     src/doa4_discord_proto.cpp
     src/doa4_update_notice.cpp
     src/doa4_suits_manifest.cpp
+    src/doa4_acc_manifest.cpp
+    src/doa4_acc_runtime.cpp
+    src/doa4_acc_select.cpp
+    src/doa4_acc_overlay.cpp
     src/doa4_costumes.cpp
     src/doa4_file_rows.cpp
     src/doa4_library.cpp
@@ -116,6 +120,7 @@ src/doa4_texture_guard_hooks.cpp
     src/doa4_costume_art_texture.cpp
     src/doa4_costume_moves.cpp
     src/doa4_costume_moves_hooks.cpp
+    src/doa4_suit_pack.cpp
     src/doa4_suits.cpp
     src/doa4_suits_hooks.cpp
     src/doa4_suits_labels.cpp
@@ -476,7 +481,7 @@ set(DOA4_RELEASE_REPO "dwreckgg/doa4-online" CACHE STRING "GitHub repository of 
 set(DOA4_RELEASE_CHANNEL "alpha" CACHE STRING "Release channel (the tag prefix)")
 set(DOA4_RELEASE_PORT_COMMIT "" CACHE STRING "Port git commit SHA for official CI release cross-play build ID")
 set(DOA4_RELEASE_SDK_COMMIT "" CACHE STRING "SDK git commit SHA for official CI release cross-play build ID")
-set(DOA4_NETPLAY_VERSION "0.4.45" CACHE STRING "major.minor.patch of the next release, set by hand")
+set(DOA4_NETPLAY_VERSION "0.4.46" CACHE STRING "major.minor.patch of the next release, set by hand")
 target_compile_definitions(dead_or_alive_4 PRIVATE
     DOA4_RELEASE_TAG="${DOA4_RELEASE_TAG}"
     DOA4_RELEASE_REPO="${DOA4_RELEASE_REPO}"
@@ -789,6 +794,16 @@ set(DOA4_SUITCONV_SOURCES
     src/doa4_suitconv_slimgrid.cpp
     src/doa4_suitconv_slimscan.cpp
     src/doa4_suitconv_slimwrite.cpp
+    src/doa4_suitconv_skirt.cpp
+    src/doa4_suitconv_bustcover.cpp
+    src/doa4_suitconv_sarong.cpp
+    src/doa4_suitconv_sheet.cpp
+    src/doa4_suitconv_leisheet.cpp
+    src/doa4_suitconv_ayanesheet.cpp
+    src/doa4_acc_recipe.cpp
+    src/doa4_accconv.cpp
+    src/doa4_accconv_job.cpp
+    src/doa4_acc_splice.cpp
 )
 target_sources(dead_or_alive_4_common PRIVATE ${DOA4_SUITCONV_SOURCES})
 # Extras copies (the start-up builder that calls the slim core): not a converter file, so not in the list above; the

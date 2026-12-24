@@ -59,6 +59,7 @@
 
 #include "doa2u_bridge.h"
 #include "doa2u_runtime.h"
+#include "doa4_acc_camera_bridge.h"
 #include "doa4_alpha_colours.h"
 #include "doa4_alpha_select.h"
 #include "doa4_guest.h"
@@ -520,8 +521,11 @@ REX_HOOK_RAW(sub_82378918) {
 // panel loop (lr doa4::kPortraitLoopEndReturn; ruling P15, doa4_doa2u_hooks.cpp's sub_8252B020 wrapper). A guest
 // function takes one hook, so the DOA2U runtime is reached from this one.
 REX_HOOK_RAW(sub_82733A90) {
-  if (uint32_t(ctx.lr) == doa4::kPortraitLoopEndReturn && doa4::doa2u::Active() && doa4::source_portrait_loop_end_hook)
-    doa4::source_portrait_loop_end_hook(ctx, base);
+  if (uint32_t(ctx.lr) == doa4::kPortraitLoopEndReturn) {
+    doa4::acc_camera::LoopEndRestore(ctx, base);
+    if (doa4::doa2u::Active() && doa4::source_portrait_loop_end_hook)
+      doa4::source_portrait_loop_end_hook(ctx, base);
+  }
   if (g_enabled.load(std::memory_order_relaxed)) CheckReleased(base);
   __imp__sub_82733A90(ctx, base);
 }

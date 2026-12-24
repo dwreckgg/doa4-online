@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.46 (2026-12-24)
+
+### Added
+- **367 DOAX2 swimsuits (was 58):** They fill 113 costume slots; suits that differ only in colour share one slot, and two players can wear the same swimsuit offline in different colours. The import now takes about 240 MB on Windows (about 560 MB on Linux).
+  - **Please import your DOAX2 swimsuits again** (**Esc -> Extras -> Import again...**). Until then your old import keeps working, without the new suits, accessories and fixes. Seven suits of the old set are gone: each was on a character who does not have it in DOAX2 (for example Kasumi in one of Lei Fang's).
+- **DOAX2 swimsuit accessories (offline):** After picking a swimsuit you can add hats, glasses, shoes and more in three rows, **HEAD**, **EYES** and **FEET**. Online matches show the swimsuits without accessories. The switch is in **Esc -> Extras**.
+- **Hide duplicate imported costumes:** A new switch in **Esc -> Extras**. If you imported from several games, an outfit they share is listed only once.
+
+### Changed
+- **0 frames of input delay needs a very good connection:** Auto now picks 0 frames only on a steady ping up to about 16 ms (it was 30 ms) and 1 frame or more above it. With a higher ping the intro, the pauses between rounds and the winner scene ran slower than 60 FPS.
+- **Lobbies in Search:** A full lobby with at least one public slot is now listed too. A lobby made with friend slots only is hidden from Search. If no public slot is free you get a message that says so, and Quick Match offers a lobby you can enter.
+- **Leaving at the KO counts as a loss.** A player whose connection drops and who is back within 20 seconds is not charged.
+- **VSync at 120 FPS and above** has no effect; the menu says so now. The special low-latency VSync mode of 0.4.1 and 0.4.2 is no longer in the game: measured again for this version, plain VSync at 60 Hz has less lag without it.
+
+### Fixed
+- **Online matches:** Closing the window no longer crashes at random. Vibration goes to the right player in private matches. Joining a lobby is retried by itself when a message gets lost. **Max Ping** measures and keeps the ping correctly.
+- **Online ranking:** Rematches are rated, and one lost message no longer leaves a match unrated.
+- **120 / 240 FPS:** The real picture now goes out before the predicted ones, so input lag is a little lower and steadier (at 120 FPS, button to picture in a fight: typically 4.6 ms, was 5.3; the slowest frames 5.5 ms, were 8.3). At 240 FPS a single late frame no longer lowers the frame rate for seconds.
+- **Linux (Vulkan):** 120 and 240 FPS work with VSync switched on. Before, nearly all of the extra pictures were lost and the game stuttered.
+- **Controllers:** Opposite directions on the D-pad or keyboard cancel out. Very short button taps are no longer missed. Plugging in a controller (a Switch controller above all) no longer freezes a running match. Vibration stops after a quarter of a second when the game freezes.
+- **Sound:** No more click when the limiter steps in on loud scenes. Switching from surround speakers to headphones no longer leaves the sound quiet (Windows).
+- **DOA2U costumes:** The visor and the forearm strips of Ayane's COS. 20 show a metal reflection, no longer a picture of a beach (`#77`).
+- **Settings, updates and imports:** One typing mistake in the settings file no longer loses all settings. An update that was cut off is repaired at the next start. A failed costume import no longer costs you the costumes you had.
+
+### Improved
+- **Quicker start with imported costumes:** The imported files are checked on several processor cores at once. With all DOA2U, DOA3 and DOAX2 costumes imported, our test PC was ready about 13 seconds sooner.
+- **Performance:** Rebuilt Windows and Linux performance optimization profiles (PGO) for `0.4.46`.
+
 ## 0.4.45 (2026-12-22)
 
 ### Added
