@@ -501,6 +501,7 @@ struct ListedRoom {
   uint8_t total = 0;
   uint16_t max_ping_ms = 0;       // what a join here must measure against; 0 = join without a probe
   uint16_t room_max_ping_ms = 0;  // the room's own Max Ping (an invited friend joins without a probe, the room keeps its cap)
+  bool invited = false;           // listed by a lookup with an invitation (Friends menu), which the store then forgets
 };
 std::map<uint64_t, ListedRoom> LastRoomList();  // the kept entries of the latest ROOM_LIST, by sid
 
@@ -817,7 +818,7 @@ ConnType ConnTypeOfXuid(uint64_t xuid);
 void SetCreateMaxPing(uint16_t ms);
 uint16_t CreateMaxPing();
 
-// One-shot reason of the latest refused join, latched by FinishJoin for the statuses 4 (no public slot free) and 11 (ping
+// One-shot reason of the latest refused join, latched by FinishJoin for the statuses 4 (no slot free) and 11 (ping
 // too high) only. The next join, search or lobby of the player's own drops one nobody took; so does a lost connection.
 std::optional<JoinRefusal> TakeJoinRefusal();
 

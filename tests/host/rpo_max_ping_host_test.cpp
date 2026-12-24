@@ -484,6 +484,7 @@ void TestUtf16BeEncoderAndRefusalDialog() {
   // The notice's text by the refusal's reason.
   CHECK(DecodeUtf16BeAscii(FormatJoinRefusalUtf16Be({.no_public_slot = true})) ==
         "No public slots are available in this lobby.");
+  CHECK(DecodeUtf16BeAscii(FormatJoinRefusalUtf16Be({.lobby_full = true})) == "This lobby is full.");
   CHECK(FormatJoinRefusalUtf16Be({185, 150}) == detail);
   CHECK(FormatJoinRefusalUtf16Be({0xFFFF, 150}) == plain);
   CHECK(DecodeUtf16BeAscii(FormatJoinRefusalUtf16Be({.no_public_slot = true}, 9)) == "No public");

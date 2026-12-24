@@ -144,11 +144,13 @@ class CreateLobbyMaxPingMenuState {
 std::vector<uint8_t> EncodeUtf16BeNullTerminated(std::string_view text, size_t max_chars = 255);
 std::vector<uint8_t> FormatPingRefusalUtf16Be(uint16_t measured_rtt_ms, uint16_t max_ping_ms, size_t max_chars = 255);
 
-// A refused join the player is told the reason of: no public slot was free, or the ping over the lobby's limit.
+// A refused join the player is told the reason of: no public slot was free, no slot at all for a player with an
+// invitation (it opens the private ones too), or the ping over the lobby's limit.
 struct JoinRefusal {
   uint16_t measured_rtt_ms = 0xFFFF;
   uint16_t max_ping_ms = 0;
   bool no_public_slot = false;
+  bool lobby_full = false;
   bool operator==(const JoinRefusal&) const = default;
 };
 std::vector<uint8_t> FormatJoinRefusalUtf16Be(const JoinRefusal& refusal, size_t max_chars = 255);
