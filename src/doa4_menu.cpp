@@ -321,6 +321,7 @@ constexpr const char* kFollowSpeedNote =
 constexpr const char* kFollowSpeedSessionNote = "In an online match a change here lasts until it ends.";
 constexpr float kLanguageComboWidth = 220.0f;
 constexpr const char* kSkipIntroLabel = "Skip the intro at start-up";
+constexpr const char* kEarnedExtrasLabel = "Earn extra and imported costumes like the game's own";
 constexpr const char* kSkipIntroNote = "Starts at the title screen. Applies at the next start.";
 constexpr const char* kSkippableEndingsLabel = "Story endings can be skipped the first time";
 constexpr const char* kSkippableEndingsNote = "Every story ending can be skipped, even before you have seen it.";
@@ -1359,6 +1360,7 @@ float MenuDialog::WidestRow(const friends_view::View& friends_view) {
   w.push_back(toggle(kStoryRandomCpuCostumesLabel));  // kStoryRandomCpuCostumesNote below it is wrapped: not measured
   w.push_back(row({text("Applies after a restart"), button("Restart now")}));
   for (const tweaks::Tweak& t : tweaks::AllTweaks()) w.push_back(toggle(t.label));
+  w.push_back(toggle(kEarnedExtrasLabel));  // its note is wrapped: not measured
   for (const bool running : {false, true}) w.push_back(text(AlphaRestartNote(running)));  // the "Restart now" button: above
   for (const char* t : extras_copies::kRestartNote) w.push_back(text(t));  // under the extra-costume boxes
   w.push_back(button(extras_copies::kRestartButton));  // CalcTextSize hides the "##extrascopies" part
@@ -2620,9 +2622,12 @@ void MenuDialog::DrawExtrasTab() {
           ImGui::Unindent();
         }
         ImGui::SeparatorText("Extra costumes");
-        ImGui::TextWrapped(
-            "Added after each character's own costumes. Turning one on also unlocks that character's other costumes. "
-            "Re-enter character select to see the change.");
+        DrawEarnedExtras(extras_locked || rpo_room_locked);
+        ImGui::TextWrapped("%s", unlocks::EarnedExtras()
+                                     ? "Added after each character's own costumes, to be earned like them. "
+                                       "Re-enter character select to see the change."
+                                     : "Added after each character's own costumes. Turning one on also unlocks that "
+                                       "character's other costumes. Re-enter character select to see the change.");
         if (rpo_room_locked) {
           ImGui::TextColored(kNoteColor, "Leave the DOA ONLINE room to change extra costumes.");
         }
@@ -3121,6 +3126,26 @@ void MenuDialog::PickLanguage(uint8_t id) {
   }
   if (!language::ValidText(id)) return;
   if (SaveThenSet("doa4_language", std::to_string(id), false)) language::RequestLiveText(id);
+}
+
+// "Earn extra costumes" (doa4_earned_extra_costumes, doa4_unlocks.h SetEarnedExtras): live, offline only. Locked near a
+// session like the other Extras rows; saved like a presentation setting (host-only, never carried).
+void MenuDialog::DrawEarnedExtras(bool locked) {
+  bool on = rex::cvar::Query<bool>("doa4_earned_extra_costumes");
+  ImGui::BeginDisabled(locked);
+  if (ImGui::Checkbox(kEarnedExtrasLabel, &on) &&
+      SetPresentationSetting("doa4_earned_extra_costumes", on ? "true" : "false", false)) {
+    unlocks::SetEarnedExtras(on);
+    REXLOG_INFO("[doa4][EXTRAS] earn extra costumes: {}", on ? "on" : "off");
+  }
+  ImGui::EndDisabled();
+  ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+  ImGui::TextWrapped(
+      "On: the extra costumes below, the DOAX2 swimsuits and the DOA2U and DOA3 outfits each unlock one at a time, in list "
+      "order, by clearing Story Mode and Time Attack with that character, as the game's own costumes do. Turning on "
+      "an extra costume no longer unlocks all of that character's costumes, or Helena herself. Costumes already "
+      "unlocked stay unlocked.");
+  ImGui::PopStyleColor();
 }
 
 // Not locked in a session: a session skips every movie on both PCs whatever the box says (doa4_intro_skip.h).

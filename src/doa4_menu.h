@@ -268,6 +268,8 @@ class MenuDialog : public doa4::ui::ImGuiDialog, public rex::ui::IUIEventListene
   void DrawLanguageSettings();
   // The Game tab's "Skip the intro at start-up" box (doa4_skip_intro, read at the next start; doa4_intro_skip.h).
   void DrawIntroSettings();
+  // The Extras tab's "Earn extra and imported costumes" box (doa4_earned_extra_costumes; doa4_unlocks.h SetEarnedExtras).
+  void DrawEarnedExtras(bool locked);
   void DrawAspectSettings();
   void DrawDiscordSettings();
   void DrawOverlaySettings();

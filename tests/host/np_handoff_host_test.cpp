@@ -354,6 +354,8 @@ static const char* const kPortNotCarried[] = {"doa4_game_files", "doa4_suits_imp
                                               "doa4_doa3_import_pending", "doa4_doa3_source",
                                               // never sent: a lobby-only setting; a match process ignores it
                                               "doa4_vanilla_only",
+                                              // never sent: offline only; a session runs the game's rule on its own save copy
+                                              "doa4_earned_extra_costumes",
                                               // never sent: lobby-only imported costume deduplication (DOA4 > DOA2U > DOA3)
                                               "doa4_hide_duplicate_costumes",
                                               // never sent: the button pictures of this PC (doa4_button_prompts.h)
