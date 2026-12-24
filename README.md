@@ -95,7 +95,7 @@ All retail DOA ONLINE room modes are playable:
   - **DOAX2 swimsuits** (all 58 suits)
   - **DOA2U costumes** (including hairstyles, underwear variants, and accessories)
   - **DOA3 costumes** (including hairstyle variants)
-  - **Spartan-458 Custom Costumes** (COS. 8–11)
+  - **Spartan-458 Custom Costumes** (COS. 8–15, with the four Christmas costumes)
   - **Extras costumes** (Helena's opera dress, Kokoro's kimonos, Christie's cutscene costume)
   - The **`RANDOM` costume slot** at the end of each character's list
 - **Automatic catalog sync:** Players exchange compact costume catalogs when joining a room. Anyone who owns the same custom costume sees it regardless of install order; players without it seamlessly see **COS. 1** with no desyncs.
@@ -146,7 +146,7 @@ For unranked 2-player direct matches outside the public server (where **Alpha-15
 - **Live frame data display (`F2`):** Toggleable local-only HUD (**Off / Simple / Detailed**) with optional **3D fighter tint** showing real-time startup, frame advantage, move properties, and spacing in any mode ([details below](#live-frame-data-display)).
 - **Alternate stage tier starting points:** Press **Up/Down** on Stage Select to start directly on lower tiers: *Seaside Market – Beach*, *Ninja Hideout – Cavern*, and *Temple – Basement* (works offline and online, with dedicated lower-tier camera previews and Sparring reset support).
 - **Time Attack (Tag) — All Stages:** Choose between retail stages or all 16 stages when entering Tag Time Attack, complete with separate offline personal-best records and dedicated online World Ranking boards (toggle with **Y**).
-- **`RANDOM` costume slot & costume set filter:** Switch between **ALL**, **DOA2U**, **DOA3**, **DOA4**, **DOAX2**, and **CUSTOM** costume sets on Character Select (with per-character, per-set cursor memory). The **`RANDOM`** slot at the end of each list rolls from the active set (or all unlocked/installed costumes on **ALL**) and automatically re-rolls on offline Versus rematches.
+- **`RANDOM` costume slot & costume set filter:** Switch between **ALL**, **DOA2U**, **DOA3**, **DOA4**, **DOAX2**, and **CUSTOM** costume sets on Character Select (with per-character, per-set cursor memory). Inside a set the numbers start at COS. 1 again; the COS. numbers in this README are those of **ALL**. The **`RANDOM`** slot at the end of each list rolls from the active set (or all unlocked/installed costumes on **ALL**) and automatically re-rolls on offline Versus rematches.
 
 ### Live frame data display
 
@@ -213,13 +213,33 @@ Build the costumes of *Dead or Alive 3* (including hairstyle variants, shadows, 
 - **How to import:** Offered during first-run setup or anytime via **Esc -> Extras -> Import DOA3 (Japan) costumes...**. Runs in the background while you play; click **Restart now** when finished.
 - **Shared importer bundle:** Uses the same one-time `DOA2U-importer-<id>.zip` bundle as DOA2U (downloaded and SHA-256-verified automatically if you haven't already imported DOA2U).
 - **Time & space:** Cold import takes **~3 minutes** on a fast PC (longer on slower CPUs); warm re-imports finish in a few seconds. Output goes to `user/costumes/doa3`.
-- **Character Select filter:** Use **Left / Right** on the costume-set box in the upper right of the character portrait to switch between **ALL**, **DOA2U**, **DOA3**, **DOA4**, **DOAX2**, and **CUSTOM** (the colour and Christmas costumes, and costume packs of your own) sets, with cursor memory per character and set-scoped **RANDOM**.
+- **Character Select filter:** Use **Left / Right** on the costume-set box in the upper right of the character portrait to switch between **ALL**, **DOA2U**, **DOA3**, **DOA4**, **DOAX2**, and **CUSTOM** (Alpha-152's and Spartan-458's extra colours, the Christmas costumes, and costume packs of your own) sets, with cursor memory per character and set-scoped **RANDOM**.
 
 ### Custom Costumes
 
-Alpha-152 and Spartan-458 include extra colour variants built locally on first launch (~1 second, ~94 MB in `user/colour_costumes`):
+Alpha-152 and Spartan-458 include extra colour variants and ten Christmas costumes, built locally on first launch (~1.5 seconds, ~193 MB in `user/colour_costumes`). They need no import: the game makes them from your own DOA4 files and art that comes with the program.
+
+**Extra colours**
+
 - **Alpha-152** *(requires **Alpha-152 playable** in Extras; offline & private matches only)*: COS. 2 red, COS. 3 blue, COS. 4 lilac, COS. 5 light blue, COS. 6 dark purple (with matching teleport glow).
 - **Spartan-458** *(works offline, in DOA ONLINE, and in private matches)*: COS. 8 Halo 3 pink, COS. 9 Halo 3 orchid, COS. 10 Halo 2 orange, COS. 11 Halo 2 cyan.
+
+**Christmas costumes**
+
+- **Spartan-458** *(offline and in DOA ONLINE)*:
+  - COS. 12 **Santa:** a hat that swings, a candy cane on her thigh, and presents on her back. The presents fall off one or two at a time, only from blows that knock her over (light blows never take one), and are back at the next match.
+  - COS. 13 **Christmas Tree:** a star on her head. Her taunt switches the lights on instead of cloaking her, for as long as the cloak would last.
+  - COS. 14 **Ugly Sweater**
+  - COS. 15 **Nutcracker**
+- **Alpha-152** *(offline only; requires **Alpha-152 playable** in Extras)*, each with its own smoke and kick trail:
+  - COS. 7 **Santa** (with a hat that swings)
+  - COS. 8 **Candy Cane**
+  - COS. 9 **Evergreen**
+  - COS. 10 **Snow Queen**
+  - COS. 11 **Tree Lights:** she changes colour by herself, and her smoke and kick trail follow.
+  - COS. 12 **Rudolph:** antlers, a red nose and brown bells.
+
+In a DOA ONLINE room, a player who runs an older version, or who is missing the costume's file, sees Spartan-458's plain costume instead.
 
 Turn off all non-retail custom costumes offline with **Esc -> Extras -> Vanilla DoA4 content only**. If you imported from several games, **Hide duplicate imported costumes** below it shows an outfit they share only once (DOA4 > DOAX2 > DOA2U > DOA3).
 

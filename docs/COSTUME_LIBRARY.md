@@ -26,6 +26,7 @@ costumes of the normal release.
 Sources are read in this order: `doax2_suits` first, then the folders under `costumes` sorted by name
 (byte order, so `B` comes before `a`). Inside a source, costumes keep the manifest's order. A character's
 select list shows her own costumes, then the colour costumes, then the library costumes in that order.
+With the costume-set box on Character Select, the costumes of your own folders are in the **CUSTOM** set.
 
 A folder under `costumes` with no `manifest.txt` is skipped (the log names it). The game reads the
 library once, at start: restart the game after changing it.
