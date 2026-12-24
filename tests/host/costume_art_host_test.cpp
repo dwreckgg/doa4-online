@@ -3,6 +3,12 @@
 // open_reference, which a Python script wrote. No SDK and no game data; opens no file and no socket.
 #include "../../src/doa4_costume_art.h"
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -19,22 +25,41 @@
 #include "miniz.h"
 
 namespace {
-// The allocations that still work before all of them fail; below 0 none fails.
+// The allocations that still work before one fails, and with it every later one unless g_fail_once; below 0 none fails.
 int g_allocations_left = -1;
+bool g_fail_once = false;
 bool g_allocation_failed = false;
+
+void* Allocate(size_t size) {
+  if (g_allocations_left == 0) {
+    g_allocation_failed = true;
+    if (g_fail_once) g_allocations_left = -1;
+    return nullptr;
+  }
+  if (g_allocations_left > 0) --g_allocations_left;
+  return std::malloc(size ? size : 1);
+}
 }  // namespace
 
 void* operator new(size_t size) {
-  if (g_allocations_left == 0) {
-    g_allocation_failed = true;
-    throw std::bad_alloc();
-  }
-  if (g_allocations_left > 0) --g_allocations_left;
-  if (void* p = std::malloc(size ? size : 1)) return p;
+  if (void* p = Allocate(size)) return p;
   throw std::bad_alloc();
 }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
+// miniz's malloc: the runner compiles miniz.c with -Dmalloc=costume_art_test_malloc.
+extern "C" void* costume_art_test_malloc(size_t size) { return Allocate(size); }
+
+#if defined(_WIN32)
+// Stands in front of bcrypt.dll's function of this name, so that a hash can fail. Elsewhere a hash cannot fail.
+static bool g_hash_fails = false;
+extern "C" LONG WINAPI BCryptFinishHash(void* hash, unsigned char* digest, ULONG size, ULONG flags) {
+  if (g_hash_fails) return static_cast<LONG>(0xC0000001);  // STATUS_UNSUCCESSFUL
+  static const auto real = reinterpret_cast<decltype(&BCryptFinishHash)>(
+      reinterpret_cast<void*>(GetProcAddress(LoadLibraryA("bcrypt.dll"), "BCryptFinishHash")));
+  return real(hash, digest, size, flags);
+}
+#endif
 
 namespace {
 
@@ -372,6 +397,9 @@ void read_refusals() {
   CHECK_REFUSED(ReadWhy(Flipped(file, zipped_at), "zipped"), "inflate");
   CHECK_REFUSED(ReadWhy(With32(file, Row(0) + kPacked, static_cast<uint32_t>(zipped.packed.size() - 1)), "zipped"),
                 "inflate");
+  // One byte more: the first of the next section. The stream still inflates to its size and its SHA-1.
+  CHECK_REFUSED(ReadWhy(With32(file, Row(0) + kPacked, static_cast<uint32_t>(zipped.packed.size() + 1)), "zipped"),
+                "bytes after its stream");
 
   // A stream of 100 bytes in a section that says 99, then 101. The SHA-1 is that of the 99 bytes, or of the 100 and a
   // zero byte: what a reader without the size check would have in its hands.
@@ -383,6 +411,13 @@ void read_refusals() {
   wrong.raw.push_back(0);
   wrong.sha1 = Sha1Of(wrong.raw);
   CHECK_REFUSED(ReadWhy(PackOf({wrong}), "wrong"), "inflate");
+
+#if defined(_WIN32)
+  g_hash_fails = true;
+  const std::string unhashed = ReadWhy(file, "plain");
+  g_hash_fails = false;
+  CHECK_REFUSED(unhashed, "could not be made");
+#endif
 }
 
 // ---- the splice ----
@@ -482,9 +517,22 @@ void splice_refusals() {
   }
 }
 
-// None of the three throws: the memory runs out at each allocation in turn, up to the first call that has enough.
+// Open, Read and Splice leave the reason alone when they refuse nothing.
+void why_unwritten() {
+  g_group = "why_unwritten";
+  const Bytes file = PackOf({Zipped("zipped", Bytes(500, 't'))});
+  std::string why = "as it was";
+  const auto pack = Pack::Open(file, &why);
+  CHECK(pack && why == "as it was");
+  CHECK(pack && pack->Read("zipped", &why) && why == "as it was");
+  CHECK(Splice(Counting(256), Ops(5).Copy(10, 5).bytes, {}, &why) && why == "as it was");
+}
+
+// None of the three throws: the memory runs out at each allocation in turn, up to the first call that has enough. With
+// `once` only that one allocation fails: the words of another refusal then have the memory they need.
 template <typename Call>
-void CheckOutOfMemory(Call call, int line) {
+void CheckOutOfMemory(Call call, bool once, int line) {
+  g_fail_once = once;
   int refused = 0;
   bool clean = true;
   for (int n = 0; n < 100; ++n) {
@@ -503,10 +551,10 @@ void CheckOutOfMemory(Call call, int line) {
       break;
     }
     ++refused;
-    clean = clean && !made && !why.empty();
+    clean = clean && !made && why == "out of memory";
   }
   Check(refused > 0, "an allocation failed", line);
-  Check(clean, "each failed allocation is a refusal with a reason, not an exception", line);
+  Check(clean, "each failed allocation is a refusal that says so, not an exception", line);
 }
 
 void out_of_memory() {
@@ -514,12 +562,14 @@ void out_of_memory() {
   const Bytes file = PackOf({Zipped("zipped", Bytes(500, 't')), Plain("plain", Counting(100))});
   const Bytes source = Counting(256);
   const Ops ops = Ops(100).Copy(0, 100);
-  CheckOutOfMemory([&](std::string* why) { return Pack::Open(file, why).has_value(); }, __LINE__);
   std::string opened;
   const auto pack = Pack::Open(file, &opened);
-  CheckOutOfMemory([&](std::string* why) { return pack && pack->Read("zipped", why).has_value(); }, __LINE__);
-  CheckOutOfMemory([&](std::string* why) { return pack && pack->Read("plain", why).has_value(); }, __LINE__);
-  CheckOutOfMemory([&](std::string* why) { return Splice(source, ops.bytes, {}, why).has_value(); }, __LINE__);
+  for (const bool once : {false, true}) {
+    CheckOutOfMemory([&](std::string* why) { return Pack::Open(file, why).has_value(); }, once, __LINE__);
+    CheckOutOfMemory([&](std::string* why) { return pack && pack->Read("zipped", why).has_value(); }, once, __LINE__);
+    CheckOutOfMemory([&](std::string* why) { return pack && pack->Read("plain", why).has_value(); }, once, __LINE__);
+    CheckOutOfMemory([&](std::string* why) { return Splice(source, ops.bytes, {}, why).has_value(); }, once, __LINE__);
+  }
 }
 
 }  // namespace
@@ -532,6 +582,7 @@ int main() {
   splice_good();
   splice_add();
   splice_refusals();
+  why_unwritten();
   out_of_memory();
   if (g_fails == 0) {
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);

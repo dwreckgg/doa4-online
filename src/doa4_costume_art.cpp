@@ -117,13 +117,19 @@ std::optional<Bytes> Pack::Read(std::string_view name, std::string* why) const t
     raw.resize(s->raw);
     mz_ulong raw_size = s->raw;
     mz_ulong packed_size = static_cast<mz_ulong>(s->bytes.size());
-    if (mz_uncompress2(raw.data(), &raw_size, s->bytes.data(), &packed_size) != MZ_OK || raw_size != s->raw) {
+    const int status = mz_uncompress2(raw.data(), &raw_size, s->bytes.data(), &packed_size);
+    if (status == MZ_MEM_ERROR) return RefuseNoMemory(why);
+    if (status != MZ_OK || raw_size != s->raw) {
       return Refuse(why, "section " + std::string(name) + " does not inflate to its size");
     }
+    // packed_size is now what the stream took.
+    if (packed_size != s->bytes.size()) {
+      return Refuse(why, "section " + std::string(name) + " has bytes after its stream");
+    }
   }
-  if (gamefiles::Sha1Hex(raw.data(), raw.size()) != Hex(s->sha1)) {
-    return Refuse(why, "section " + std::string(name) + " has another SHA-1");
-  }
+  const std::string sha1 = gamefiles::Sha1Hex(raw.data(), raw.size());
+  if (sha1.empty()) return Refuse(why, "the SHA-1 of section " + std::string(name) + " could not be made");
+  if (sha1 != Hex(s->sha1)) return Refuse(why, "section " + std::string(name) + " has another SHA-1");
   return raw;
 } catch (const std::exception&) {
   return RefuseNoMemory(why);

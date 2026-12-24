@@ -13,7 +13,7 @@
 //       2 copy and add  u32 source_offset, u32 stride (1 to 8), u32 add[stride]: word i of the run, big-endian, becomes
 //                       word + add[i % stride] (wrapping), big-endian; length and source_offset are multiples of 4
 // `raw` and `out_size` are at most 64 MiB. Every number is checked before it is used, and a refusal returns nothing but
-// its reason.
+// its reason. Accepted, because it can do no harm: sections that overlap, and any bytes after a name's first zero.
 
 #pragma once
 
@@ -34,8 +34,8 @@ class Pack {
   // Checks the magic, the table and that every section lies inside `file`. `file` must outlive the Pack. Never throws.
   static std::optional<Pack> Open(std::span<const uint8_t> file, std::string* why);
   bool Has(std::string_view name) const;
-  // Inflates the section; nullopt + *why when it is missing, does not inflate to its size, or its SHA-1 differs.
-  // Never throws.
+  // Inflates the section; nullopt + *why when it is missing, when its packed bytes are not exactly one stream of its
+  // size, or when its SHA-1 differs or cannot be made. Never throws.
   std::optional<Bytes> Read(std::string_view name, std::string* why) const;
 
  private:
@@ -51,6 +51,7 @@ class Pack {
 };
 
 // Builds a costume file's bytes from the splice sections; textures are not touched here. Never throws.
+// It checks bounds, not identity: the caller checks the source's SHA-1 before and the result's after.
 std::optional<Bytes> Splice(std::span<const uint8_t> source, std::span<const uint8_t> ops,
                             std::span<const uint8_t> literals, std::string* why);
 
