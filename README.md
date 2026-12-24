@@ -192,6 +192,7 @@ Build **367 swimsuits** (grouped into 113 colour-variant slots) from *Dead or Al
 - **How to import:** Offered during first-run setup, or anytime via **Esc -> Extras -> Import DOAX2 swimsuits...** (**Import again...** to refresh).
 - **Time & space:** ~30–60 seconds on a modern multi-core PC; writes ~230 MB to `user/doax2_suits` on Windows (~560 MB on Linux or on a drive that is not NTFS; needs ~1 GB free). An import made by an older version (~3.4 GB) keeps working; use **Import again...** to shrink it. Restart when prompted (**Restart now**).
 - **Bonus:** Importing unlocks all retail DOA4 costumes for the nine girls who receive swimsuits without altering your save.
+- **Accessories (offline):** After picking a swimsuit, choose hats, glasses, shoes and more in the **HEAD**, **EYES** and **FEET** rows. DOA ONLINE matches show the swimsuits without them. Turn the picker off under **Esc -> Extras -> DOAX2 swimsuit accessories**.
 - **Online:** Works in both **DOA ONLINE** (automatic per-player catalog sync; players without a suit see **COS. 1**) and private lobby-code sessions (best when both players use the same importer version).
 
 ### DOA2U costumes
