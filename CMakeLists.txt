@@ -112,6 +112,7 @@ src/doa4_texture_guard_hooks.cpp
     src/doa4_colour_costumes.cpp
     src/doa4_colour_make.cpp
     src/doa4_costume_art.cpp
+    src/doa4_costume_art_data.cpp
     src/doa4_costume_art_texture.cpp
     src/doa4_suits.cpp
     src/doa4_suits_hooks.cpp
@@ -489,6 +490,14 @@ set_source_files_properties(
     src/net/np_session.cpp
     PROPERTIES COMPILE_DEFINITIONS
     "DOA4_RELEASE_TAG=\"${DOA4_RELEASE_TAG}\";DOA4_RELEASE_REPO=\"${DOA4_RELEASE_REPO}\";DOA4_RELEASE_CHANNEL=\"${DOA4_RELEASE_CHANNEL}\";DOA4_RELEASE_PORT_COMMIT=\"${DOA4_RELEASE_PORT_COMMIT}\";DOA4_RELEASE_SDK_COMMIT=\"${DOA4_RELEASE_SDK_COMMIT}\"")
+
+# The art pack comes into doa4_costume_art_data.cpp by #embed, which ccache (the release workflow's) does not look at:
+# without the pack's SHA-1 on that file's command line it answers a changed pack with the old one's object.
+set(DOA4_ART_PACK ${CMAKE_CURRENT_SOURCE_DIR}/assets/costume_art/christmas.d4art)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${DOA4_ART_PACK})
+file(SHA1 ${DOA4_ART_PACK} _doa4_art_pack_sha1)
+set_source_files_properties(src/doa4_costume_art_data.cpp PROPERTIES
+    COMPILE_DEFINITIONS "DOA4_ART_PACK_SHA1=${_doa4_art_pack_sha1}")
 
 # ---- rpo test build (begin) ----
 # Real online Task 22 (plan D22, rulings R282 and R283): the two-PC test build compiles with DOA4_RPO_TEST_BUILD (an
