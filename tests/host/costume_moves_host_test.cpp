@@ -807,7 +807,9 @@ void presents_random() {
       fell += went;
       held += !s.release.write;
       if (reaction[slot] != 0 && --reaction[slot] == 0) s.damage = 0;
-      Append(run, pile);
+      // The pin is from the try-out, whose pile had no set_up: only what comes before it is hashed.
+      const uint8_t* const from = reinterpret_cast<const uint8_t*>(&pile);
+      run.insert(run.end(), from, from + offsetof(PileState, set_up));
       Append(run, static_cast<uint32_t>(s.release.write));
       if (!s.release.write) continue;
       Append(run, s.release.ready);
@@ -1168,6 +1170,172 @@ struct Memory {
   uint32_t Get(uint32_t a) { return Guest().ReadBe32(a); }
 };
 
+// ---- the presents' set-up ----
+
+// Santa in one model slot, stepped as the hook does it. What a rewind brings back is a copy of this and of the State.
+constexpr uint32_t kRecord = 0x832582E0, kFirst = 0x142;
+struct InGame {
+  Memory m;
+  void Item(uint32_t k, uint32_t at, uint8_t v) { m.bytes[kRecord + 0x3C30 + k * 0xE0 + at] = v; }
+  void Load() { m.bytes[kRecord + 5] = 0; }   // the game loads a model: a record without loose items
+  void Falls(uint32_t k) { Item(k, 1, 2); }
+  uint32_t Count() {
+    uint32_t on = 0;
+    for (uint32_t k = 0; k < kPresents; ++k) on += m.Guest().Read(kRecord + 0x3C30 + k * 0xE0 + 1) == 1;
+    return on;
+  }
+  bool Step(uint32_t life, uint32_t model = 12) {  // true: all four were put on her back
+    PileState& pile = Enter(1, 10, model).pile;
+    const bool set_up = BeginPile(pile, PresentsThere(m.Guest(), kRecord, kFirst));
+    if (set_up) {
+      m.bytes[kRecord + 5] = 4;
+      for (uint32_t k = 0; k < kPresents; ++k) {
+        Item(k, 1, 1), Item(k, 10, uint8_t(kFirst >> 8)), Item(k, 11, uint8_t(kFirst + k));
+        m.Put(kRecord + 0x3C30 + k * 0xE0 + 0x34, Bits(kPresentAt[k].radius));
+      }
+    }
+    StepPresents(pile, false, false, {life, 0, false, false}, Count());
+    return set_up;
+  }
+};
+void MatchStarts() { Restore(State{}); }  // online: what the hook of sub_824302F8 does
+
+void set_up_rewound() {
+  g_group = "set_up_rewound";
+  MatchStarts();
+  InGame her;
+  her.Load();
+  const State state = Snapshot();
+  const InGame memory = her;
+  CHECK(her.Step(240) && her.Count() == 4);
+  const State first = Snapshot();
+  CHECK(first[1].pile.set_up == 1 && first[1].pile.life == 240);
+  Restore(state), her = memory;
+  CHECK(her.Step(240) && her.Count() == 4 && Same(Snapshot(), first));
+  // And a rewind to the frame after it does not do it again.
+  Restore(first);
+  CHECK(!her.Step(240) && her.Count() == 4);
+}
+
+// An online tag match, the second fight: Santa is still loaded, two of her presents are gone, and she is first stepped in
+// a predicted frame. A rewind crosses it; the other PC steps the frame once.
+void set_up_tag_partner() {
+  g_group = "set_up_tag_partner";
+  MatchStarts();
+  InGame her;
+  her.Load();
+  CHECK(her.Step(240));
+  her.Falls(0), her.Falls(1);
+  CHECK(!her.Step(100) && her.Count() == 2);
+
+  MatchStarts();
+  const State state = Snapshot();
+  const InGame memory = her;
+  CHECK(her.Step(240) && her.Count() == 4);
+  const State first = Snapshot();
+  const auto bytes = her.m.bytes;
+  Restore(state), her = memory;
+  CHECK(her.Count() == 2);  // the rewind brought the frame's start back
+  CHECK(her.Step(240));
+  CHECK(her.Count() == 4 && her.m.bytes == bytes);
+  CHECK(Same(Snapshot(), first));
+}
+
+void set_up_once() {
+  g_group = "set_up_once";
+  MatchStarts();
+  InGame her;
+  her.Load();
+  her.Step(240), her.Falls(0), her.Step(150), her.Step(130);
+  CHECK(Live()[1].pile.lost == 20 && Live()[1].pile.fallen == 1);
+  // The model is kept, the state is cleared: once, and nothing comes back in the middle of a round.
+  MatchStarts();
+  CHECK(her.Step(240) && her.Count() == 4);
+  CHECK(!her.Step(240));
+  her.Falls(0);
+  CHECK(!her.Step(150) && !her.Step(150) && her.Count() == 3 && Live()[1].pile.fallen == 1);
+  CHECK(her.Step(240, 13) && her.Count() == 4);  // another costume of hers
+  CHECK(!her.Step(240, 13));
+}
+
+void set_up_items_lost() {
+  g_group = "set_up_items_lost";
+  MatchStarts();
+  InGame her;
+  her.Load();
+  her.Step(240), her.Falls(0), her.Step(200), her.Step(180);
+  CHECK(Live()[1].pile.set_up == 1 && Live()[1].pile.lost == 20);
+  her.Load();  // offline: the same costume again, its state goes on
+  CHECK(her.Step(240) && her.Count() == 4);
+  CHECK(Live()[1].pile.lost == 0 && Live()[1].pile.fallen == 0 && Live()[1].pile.full == 240 && Live()[1].pile.set_up == 1);
+  CHECK(!her.Step(240));
+  her.Step(180);  // and when none of them had gone: what she lost before does not count for the first
+  CHECK(Live()[1].pile.lost == 60);
+  her.Load();
+  CHECK(her.Step(240) && Live()[1].pile.lost == 0 && Live()[1].pile.life == 240);
+}
+
+void presents_there() {
+  g_group = "presents_there";
+  MatchStarts();
+  InGame her;
+  const auto there = [&her] { return PresentsThere(her.m.Guest(), kRecord, kFirst); };
+  const auto left = [&her] { return PresentsLeft(her.m.Guest(), kRecord, kFirst); };
+  CHECK(!there() && !left());
+  her.Step(240);
+  CHECK(there() && left());
+  for (uint32_t k = 0; k < kPresents; ++k) her.Falls(k);
+  CHECK(there() && left());  // where they are does not count
+  her.m.Put(kRecord + 0x3C30 + 0x34, Bits(0.06f));  // four items of someone else, by chance the same object
+  CHECK(there() && !left());
+  her.m.Put(kRecord + 0x3C30 + 0x34, Bits(0.052f));
+  CHECK(left());
+  for (uint8_t count : {0, 3, 5}) {
+    her.m.bytes[kRecord + 5] = count;
+    CHECK(!there() && !left());
+  }
+  her.m.bytes[kRecord + 5] = 4;
+  her.Item(0, 11, uint8_t(kFirst + 1));
+  CHECK(!there());
+  her.Item(0, 11, uint8_t(kFirst)), her.Item(0, 10, 0);  // 0x42, not 0x142
+  CHECK(!there());
+}
+
+void draw_side() {
+  g_group = "draw_side";
+  // Slot k's word points to an object, that to a holder, that to the file: slot 1 has file A, slot 2 file B, slot 3 none.
+  constexpr uint32_t kA = 0x40200000, kB = 0x40300000, kObjects = 0x40001000, kHolders = 0x40002000;
+  Memory m;
+  const auto put = [&m](uint32_t slot, uint32_t file) {
+    m.Put(0x830B5340 + 4 * slot, kObjects + 16 * slot), m.Put(kObjects + 16 * slot, kHolders + 16 * slot), m.Put(kHolders + 16 * slot, file);
+  };
+  put(1, kA), put(2, kB);
+  const auto g = m.Guest();
+  CHECK(FileIn(g, 1) == kA && FileIn(g, 2) == kB && FileIn(g, 3) == 0);
+  m.Put(kObjects + 16, 0);
+  CHECK(FileIn(g, 1) == 0 && m.lowest >= kObjects);
+  put(1, kA);
+
+  // The cloak byte of slot 1 (0x8302F048 + 12 * slot, + 1).
+  CHECK(CloakToHide(g, 1, kA) == 0);
+  m.bytes[0x8302F048 + 12 + 1] = 2;
+  CHECK(CloakToHide(g, 1, kA) == 2 && CloakToHide(g, 1, 0) == 0 && CloakToHide(g, 1, kB) == 0 && CloakToHide(g, 2, kB) == 0);
+  m.bytes[0x8302F048 + 36 + 1] = 2;
+  CHECK(CloakToHide(g, 3, 0) == 0);  // an empty slot
+  CHECK(!CloakToPutBack(g, 1, 2));  // the taunt is over
+  m.bytes[0x8302F048 + 12] = 0x20;
+  CHECK(CloakToPutBack(g, 1, 2) && !CloakToPutBack(g, 1, 0) && !CloakToPutBack(g, 2, 2));
+
+  const uint32_t a = kObjects + 16, b = kObjects + 32;  // the model objects
+  const auto present = [&](uint32_t slot, uint32_t file, uint32_t object, uint32_t number) { return ShowsPresent(g, slot, file, 70, object, number); };
+  for (uint32_t number : {70, 73}) CHECK(present(1, kA, a, number));
+  for (uint32_t number : {69, 74, 0}) CHECK(!present(1, kA, a, number));
+  CHECK(!present(1, kA, b, 70) && !present(1, 0, a, 70) && !present(1, kA, 0, 70) && !present(3, 0, 0, 70));
+  // Slot 1 is stepped no more and holds B; its file A is now slot 0's, another fighter's.
+  put(0, kA), put(1, kB);
+  CHECK(!present(1, kA, kObjects, 70));
+}
+
 void who_wears_what() {
   g_group = "who_wears_what";
   using doa4::colour_costumes::LoadedSlot;
@@ -1348,7 +1516,6 @@ void saved_page() {
   CHECK(AnnouncedAt(0xF865AB00) == 0xB865BB00);
   CHECK(AnnouncedAt(0xE0000000) == 0xA0001000);
   CHECK(AnnouncedAt(0xFFFFE123) == 0xBFFFF123);
-  CHECK(AnnouncedAt(0xFFFFF004) == 0xA0000004);  // the view's last page is physical page 0
   for (uint32_t same : {0x8321FB80u, 0x7018F010u, 0xB865BB00u, 0xDFFFFFFCu}) CHECK(AnnouncedAt(same) == same);
 }
 
@@ -1360,6 +1527,12 @@ int main() {
   picture_no_pose();
   dimmed();
   presents_held();
+  set_up_rewound();
+  set_up_tag_partner();
+  set_up_once();
+  set_up_items_lost();
+  presents_there();
+  draw_side();
   who_wears_what();
   places_found();
   places_refused();

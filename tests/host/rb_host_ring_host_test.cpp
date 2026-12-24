@@ -44,14 +44,14 @@ doa4::rb::HostSnap MakeSnap(uint32_t save_frame, int64_t np_frame, uint32_t tag)
   s.moves[0].costume = tag;
   s.moves[1].hat.v[20].z = float(tag) * 0.5f;
   s.moves[2].light.level = tag + 1;
-  s.moves[3].pile.same_blow = tag + 2;
+  s.moves[3].pile.set_up = tag + 2;
   return s;
 }
 
 // The first, an inner and the last number of what moves on the costumes, one in each model slot.
 bool MovesAre(const doa4::rb::HostSnap* s, uint32_t tag) {
   return s != nullptr && s->moves[0].costume == tag && s->moves[1].hat.v[20].z == float(tag) * 0.5f &&
-         s->moves[2].light.level == tag + 1 && s->moves[3].pile.same_blow == tag + 2;
+         s->moves[2].light.level == tag + 1 && s->moves[3].pile.set_up == tag + 2;
 }
 
 void TestMovesState() {

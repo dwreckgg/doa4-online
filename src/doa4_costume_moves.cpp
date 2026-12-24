@@ -293,6 +293,13 @@ uint8_t StrengthOf(const Release& release, uint32_t nth) {
   return static_cast<uint8_t>(std::clamp(release.strength + 20, 55, 255));
 }
 
+bool BeginPile(PileState& pile, bool there) {
+  if (pile.set_up && there) return false;
+  pile = {};
+  pile.set_up = 1;
+  return true;
+}
+
 Release StepPile(PileState& pile, const Blow& blow, uint32_t on_her_back) {
   const bool endless = blow.life > 10000;
   pile.full = endless ? 240 : std::max(pile.full, blow.life);

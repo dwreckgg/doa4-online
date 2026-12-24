@@ -54,6 +54,7 @@ struct PileState {
   uint32_t damage = 0;          // the blow that is being taken off her life
   uint32_t fallen = 0;          // presents that were off her back at the last step
   uint32_t same_blow = 0;       // 1: one went in the reaction she is still in
+  uint32_t set_up = 0;          // 1: all four were put on her back since this state began
 };
 struct SlotState {
   uint32_t costume = 0;  // 0: none of ours, else the colour costume's Slot + 1
@@ -64,7 +65,7 @@ struct SlotState {
 };
 using State = std::array<SlotState, kModelSlots>;
 static_assert(std::is_trivially_copyable_v<State>);
-static_assert(sizeof(State) == kModelSlots * 4 * (2 + (1 + 12 + 2 * 3 * kRings) + 2 + 6));
+static_assert(sizeof(State) == kModelSlots * 4 * (2 + (1 + 12 + 2 * 3 * kRings) + 2 + 7));
 
 State& Live();
 State Snapshot();
@@ -164,6 +165,11 @@ inline constexpr Present kPresentAt[kPresents] = {
     {{0.0940f, 0.4214f, -0.2620f}, 64444, 2549, 0.0610f, 0.0630f, 0.0970f},
     {{0.0000f, 0.2684f, -0.2720f}, 0, 0, 0.0788f, 0.0825f, 0.1165f},
 };
+
+// Whether all four are to be put on her back before this step; the pile then begins anew. there: the game's memory shows
+// them as ours (PresentsThere). Nothing else is asked: a rewind brings back this state and that memory, so the replayed
+// step answers as the first one did, and as the other PC's.
+bool BeginPile(PileState& pile, bool there);
 
 // What the game says of her in this step.
 struct Blow {

@@ -696,11 +696,11 @@ src/doa4_costume_moves_hooks.cpp|REX_STORE_U32(l.places.bulbs[m] + k * kBulbStri
 src/doa4_costume_moves_hooks.cpp|REX_STORE_U32(kCloakFlag + slot * 4, 0);|1|store-check|REX_STORE_* reaches the patched init.h's store check
 src/doa4_costume_moves_hooks.cpp|REX_STORE_U32(kCloakCount + slot * 4, 0);|1|store-check|REX_STORE_* reaches the patched init.h's store check
 src/doa4_costume_moves_hooks.cpp|REX_STORE_U8(record + kItemCount, uint8_t(kPresents));|1|store-check|REX_STORE_* reaches the patched init.h's store check
-src/doa4_costume_moves_hooks.cpp|if (before && hold(shown.first_present.load(std::memory_order_relaxed))) REX_STORE_U8(record + kItemCount, 0);|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|if (left) REX_STORE_U8(record + kItemCount, 0);|1|store-check|REX_STORE_* reaches the patched init.h's store check
 src/doa4_costume_moves_hooks.cpp|REX_STORE_U8(item, nth < release.ready ? 5 : 0);|1|store-check|REX_STORE_* reaches the patched init.h's store check
 src/doa4_costume_moves_hooks.cpp|REX_STORE_U8(item + 4, StrengthOf(release, nth));|1|store-check|REX_STORE_* reaches the patched init.h's store check
-src/doa4_costume_moves_hooks.cpp|REX_STORE_U8(at, 0);|1|store-check|REX_STORE_* reaches the patched init.h's store check
-src/doa4_costume_moves_hooks.cpp|if (kept[s] && (REX_LOAD_U8(at) & 0x20)) REX_STORE_U8(at + 1, kept[s]);  // not when it ended meanwhile|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|if (kept[s]) REX_STORE_U8(kTaunt + s * kTauntEach + 1, 0);|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|if (CloakToPutBack(guest, s, kept[s])) REX_STORE_U8(kTaunt + s * kTauntEach + 1, kept[s]);|1|store-check|REX_STORE_* reaches the patched init.h's store check
 src/doa4_suitconv_bust.cpp|void Put32(std::vector<uint8_t>& b, size_t at, uint64_t v) {|1|not-a-write|helper definition (host-only suitconv vector buffer)
 src/doa4_suitconv_bust.cpp|void Put32F(std::vector<uint8_t>& b, size_t at, double x) { Put32(b, at, std::bit_cast<uint32_t>(num::PackF32(x))); }|1|host-buffer|host-only suitconv vector buffer
 src/doa4_suitconv_bust.cpp|Put32(b, b.size() - 4, v);|1|host-buffer|host-only suitconv vector buffer

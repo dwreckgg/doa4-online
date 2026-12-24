@@ -52,16 +52,12 @@ REX_EXTERN(__imp__sub_8234F9A8);
 namespace doa4::costume_moves {
 namespace {
 
-constexpr uint32_t kModelObjects = 0x830B5340;                                         // by model slot
 constexpr uint32_t kCloakFlag = 0x830C9550, kCloakCount = 0x830C9540;                  // words by model slot; 0 = no cloak
-constexpr uint32_t kTaunt = 0x8302F048, kTauntEach = 12;                               // by model slot: +0 request (0x20), +1 cloaked
 constexpr uint32_t kBones = 0x8302F090, kBonesPerFighter = 0x800, kHeadBone = 0x40;    // 32 matrices a fighter; 1 = the head
 constexpr uint32_t kStandsStill = 0x82FCCC3F;                                          // Seen::held; her cloth and items read it too
 constexpr uint32_t kFrameCounter = 0x831013E4;                                         // for the log
 constexpr uint32_t kFighters = 0x83033B40, kFighterStride = 156;                       // the two in front
-// A model slot's record: + 5 how many loose items, + 0x3C30 four of them. An item: +0 what it may do (5 = come off, 0 =
-// nothing), +1 where it is (0 gone, 1 on its bone, 2 loose), +4 the strength of the blow that takes it, +10 its object.
-constexpr uint32_t kRecords = 0x8321FB80, kRecordStride = 0x38760, kItemCount = 5, kItems = 0x3C30, kItemStride = 0xE0;
+constexpr uint32_t kRecords = 0x8321FB80, kRecordStride = 0x38760;                     // by model slot
 constexpr uint32_t kDescBytes = 60, kGameFrame = 0x200;
 
 // ---- the costumes that have moving parts ----
@@ -92,7 +88,6 @@ struct Loaded {
   Places places;
 };
 Loaded g_loaded[kModelSlots];
-std::array<bool, kModelSlots> g_set_up_again{};  // an online match started: her presents are to be put on her back anew
 
 // ---- the game's memory ----
 
@@ -125,20 +120,13 @@ void CallGame(PPCContext& ctx, F f) {
   ctx.fpscr.SetCSR(csr);
 }
 
-// The model file in a slot, 0 for none.
-uint32_t FileIn(uint8_t* base, uint32_t slot) {
-  const uint32_t object = REX_LOAD_U32(kModelObjects + slot * 4);
-  const uint32_t holder = object ? REX_LOAD_U32(object) : 0;
-  return holder ? REX_LOAD_U32(holder) : 0;
-}
-
 // The model in this slot, when it is a costume of ours that has moving parts and its file is what the art pack says; its
 // state is then entered. Null, and the slot's state empty, for everyone else.
 const Loaded* Wearing(uint8_t* base, uint32_t slot) {
   const GuestBytes guest = Guest(base);
   const colour_costumes::Slot* costume = WornBy(g_wardrobe, guest, slot);
   const Moving* moving = costume ? g_moving[size_t(*costume)].get() : nullptr;
-  const uint32_t file = moving ? FileIn(base, slot) : 0;
+  const uint32_t file = moving ? FileIn(guest, slot) : 0;
   Loaded& l = g_loaded[slot];
   if (file) {
     const uint32_t model = ModelIn(guest, slot);
@@ -248,8 +236,10 @@ void PutOnHerBack(PPCContext& ctx, uint8_t* base, uint32_t record, uint32_t firs
   REX_STORE_U8(record + kItemCount, uint8_t(kPresents));
 }
 
-// A run that shows that the two-PC checks see a costume that touches the match: a present that falls draws one of the
-// fight's random numbers. Never in a release.
+// A run that shows that the two-PC checks see a costume that touches what the match compares: a present that falls draws
+// one of the fight's random numbers. Online it never reaches the fight: the draw comes after the fight's step
+// (sub_824F4878: the tasks, then fx_StepAllEffects), and the first task of the next tick seeds that generator again
+// (sub_82403CE8). So it shows as one tick's different `gen` hash in rp_fight_hash.txt, one per fall. Never in a release.
 bool TestDraw() {
 #ifdef DOA4_RPO_RELEASE
   return false;
@@ -265,25 +255,27 @@ bool TestDraw() {
 
 void StepHerPresents(PPCContext& ctx, uint8_t* base, uint32_t fighter, uint32_t slot) {
   const Loaded* const l = Wearing(base, slot);
+  const GuestBytes guest = Guest(base);
   Shown& shown = g_shown[slot];
   const uint32_t record = kRecords + slot * kRecordStride, items = record + kItems;
-  const uint32_t before = shown.presents_file.load(std::memory_order_relaxed);
-  const auto hold = [&](uint32_t first) { return REX_LOAD_U8(record + kItemCount) == kPresents && REX_LOAD_U16(items + 10) == first; };
   if (!l || l->moving->data.first_present < 0) {
-    if (before && hold(shown.first_present.load(std::memory_order_relaxed))) REX_STORE_U8(record + kItemCount, 0);
+    for (const auto& m : g_moving) {  // hers may still hang there, in a slot the game has emptied
+      const bool left = m && m->data.first_present >= 0 && PresentsLeft(guest, record, uint32_t(m->data.first_present));
+      if (left) REX_STORE_U8(record + kItemCount, 0);
+    }
     shown.presents_file.store(0, std::memory_order_release);
     return;
   }
   const uint32_t first = uint32_t(l->moving->data.first_present);
-  PileState& pile = Live()[slot].pile;
-  if (before != l->file || !hold(first) || g_set_up_again[slot]) {
-    if (!hold(first) && REX_LOAD_U8(record + kItemCount) != 0) return;  // she has loose items of her own: none known
-    PutOnHerBack(ctx, base, record, first);
-    pile = {};
-    g_set_up_again[slot] = false;
-    shown.first_present.store(first, std::memory_order_relaxed);
-    shown.presents_file.store(l->file, std::memory_order_release);
+  const bool there = PresentsThere(guest, record, first);
+  if (!there && REX_LOAD_U8(record + kItemCount) != 0) {  // she has loose items of her own: none known
+    shown.presents_file.store(0, std::memory_order_release);
+    return;
   }
+  PileState& pile = Live()[slot].pile;
+  if (BeginPile(pile, there)) PutOnHerBack(ctx, base, record, first);
+  shown.first_present.store(first, std::memory_order_relaxed);
+  shown.presents_file.store(l->file, std::memory_order_release);
 
   uint32_t on = 0;
   for (uint32_t k = 0; k < kPresents; ++k) on += REX_LOAD_U8(items + k * kItemStride + 1) == 1;
@@ -315,20 +307,16 @@ void StepHerPresents(PPCContext& ctx, uint8_t* base, uint32_t fighter, uint32_t 
 // The byte itself (a second taunt turns it off, a replay keeps it) is put back.
 struct Unhide {
   explicit Unhide(uint8_t* b) : base(b) {
+    const GuestBytes guest = Guest(base);
     for (uint32_t s = 0; s < kModelSlots; ++s) {
-      const uint32_t at = kTaunt + s * kTauntEach + 1, file = g_shown[s].lights_file.load(std::memory_order_relaxed);
-      if (!file || !(kept[s] = REX_LOAD_U8(at))) continue;
-      if (FileIn(base, s) == file) {
-        REX_STORE_U8(at, 0);
-      } else {
-        kept[s] = 0;
-      }
+      kept[s] = CloakToHide(guest, s, g_shown[s].lights_file.load(std::memory_order_relaxed));
+      if (kept[s]) REX_STORE_U8(kTaunt + s * kTauntEach + 1, 0);
     }
   }
   ~Unhide() {
+    const GuestBytes guest = Guest(base);
     for (uint32_t s = 0; s < kModelSlots; ++s) {
-      const uint32_t at = kTaunt + s * kTauntEach;
-      if (kept[s] && (REX_LOAD_U8(at) & 0x20)) REX_STORE_U8(at + 1, kept[s]);  // not when it ended meanwhile
+      if (CloakToPutBack(guest, s, kept[s])) REX_STORE_U8(kTaunt + s * kTauntEach + 1, kept[s]);
     }
   }
   Unhide(const Unhide&) = delete;
@@ -338,11 +326,10 @@ struct Unhide {
 };
 
 bool IsPresent(uint8_t* base, uint32_t model_object, uint32_t number) {
-  const uint32_t holder = model_object ? REX_LOAD_U32(model_object) : 0, file = holder ? REX_LOAD_U32(holder) : 0;
-  if (!file) return false;
-  for (const Shown& s : g_shown) {
-    if (s.presents_file.load(std::memory_order_acquire) != file) continue;
-    if (number - s.first_present.load(std::memory_order_relaxed) < kPresents) return true;
+  const GuestBytes guest = Guest(base);
+  for (uint32_t s = 0; s < kModelSlots; ++s) {
+    const uint32_t file = g_shown[s].presents_file.load(std::memory_order_acquire);
+    if (ShowsPresent(guest, s, file, g_shown[s].first_present.load(std::memory_order_relaxed), model_object, number)) return true;
   }
   return false;
 }
@@ -388,8 +375,7 @@ const colour_costumes::Slot* WornBy(const GuestBytes& guest, uint32_t model_slot
 
 void OnlineMatchStarts() {
   if (!Installed()) return;
-  Restore(State{});
-  g_set_up_again.fill(true);
+  Restore(State{});  // her presents too are then put on her back anew
 }
 
 }  // namespace doa4::costume_moves

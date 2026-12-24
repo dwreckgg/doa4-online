@@ -12,6 +12,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -99,6 +100,55 @@ inline bool ObjectHasMark(const GuestBytes& g, uint32_t file, uint32_t number, u
   }
   return false;
 }
+
+// ---- the presents among her loose items ----
+
+// A model slot's record: + 5 how many loose items, + 0x3C30 four of them. An item: +0 what it may do (5 = come off, 0 =
+// nothing), +1 where it is (0 gone, 1 on its bone, 2 loose), +4 the strength of the blow that takes it, +10 its object,
+// +0x34 half its width.
+inline constexpr uint32_t kItemCount = 5, kItems = 0x3C30, kItemStride = 0xE0;
+
+// The record's loose items are the presents of a costume whose objects of them begin at this number. The game makes the
+// record anew, with the items of the costume's own list, whenever it loads a model.
+inline bool PresentsThere(const GuestBytes& g, uint32_t record, uint32_t first_present) {
+  const uint32_t object = uint32_t(g.Read(record + kItems + 10)) << 8 | g.Read(record + kItems + 11);
+  return g.Read(record + kItemCount) == kPresents && object == first_present;
+}
+// The same where a fighter of whom nothing is known has the record: the item is also as wide as the present is.
+inline bool PresentsLeft(const GuestBytes& g, uint32_t record, uint32_t first_present) {
+  return PresentsThere(g, record, first_present) && g.ReadBe32(record + kItems + 0x34) == std::bit_cast<uint32_t>(kPresentAt[0].radius);
+}
+
+// ---- the draw side ----
+
+inline constexpr uint32_t kModelObjects = 0x830B5340;           // by model slot
+inline constexpr uint32_t kTaunt = 0x8302F048, kTauntEach = 12;  // by model slot: +0 request (0x20), +1 cloaked
+
+// The model file of a model object, 0 for none; and the one in a slot.
+inline uint32_t FileOf(const GuestBytes& g, uint32_t model_object) {
+  const uint32_t holder = model_object ? g.ReadBe32(model_object) : 0;
+  return holder ? g.ReadBe32(holder) : 0;
+}
+inline uint32_t FileIn(const GuestBytes& g, uint32_t slot) { return FileOf(g, g.ReadBe32(kModelObjects + slot * 4)); }
+
+// The slot's cloak byte when it is to read 0 while a fighter is drawn, else 0. lights_file: the file the slot had lights
+// in at its last step, 0 for none; the slot must still hold it.
+inline uint8_t CloakToHide(const GuestBytes& g, uint32_t slot, uint32_t lights_file) {
+  const uint8_t cloaked = lights_file ? g.Read(kTaunt + slot * kTauntEach + 1) : uint8_t{0};
+  return cloaked && FileIn(g, slot) == lights_file ? cloaked : uint8_t{0};
+}
+// Whether it is put back: not when the taunt ended meanwhile.
+inline bool CloakToPutBack(const GuestBytes& g, uint32_t slot, uint8_t hidden) {
+  return hidden && (g.Read(kTaunt + slot * kTauntEach) & 0x20);
+}
+// Whether object `number` of this model is a present of the slot. presents_file, first_present: as lights_file.
+inline bool ShowsPresent(const GuestBytes& g, uint32_t slot, uint32_t presents_file, uint32_t first_present, uint32_t model_object,
+                         uint32_t number) {
+  return presents_file && number - first_present < kPresents && FileOf(g, model_object) == presents_file &&
+         FileIn(g, slot) == presents_file;
+}
+
+// ---- where the moving parts are ----
 
 // Where the vertices are that move or change colour.
 struct Places {
