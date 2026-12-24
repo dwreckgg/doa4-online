@@ -25,6 +25,7 @@
 - **Settings, updates and imports:** One typing mistake in the settings file no longer loses all settings. An update that was cut off is repaired at the next start. A failed costume import no longer costs you the costumes you had.
 
 ### Improved
+- **Quicker start with imported costumes:** The imported files are checked on several processor cores at once. With all DOA2U, DOA3 and DOAX2 costumes imported, our test PC was ready about 13 seconds sooner.
 - **Performance:** Rebuilt Windows and Linux performance optimization profiles (PGO) for `0.4.46`.
 
 ## 0.4.45 (2026-12-22)
