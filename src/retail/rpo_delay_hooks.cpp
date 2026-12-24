@@ -58,7 +58,7 @@
 #include "../doa4_sdk.h"
 #include "../doa4_unlocked_fps.h"
 
-#include "../net/np_rules.h"  // RoomAutoDelay / RollbackDelayFromRtt (the delay rule's A)
+#include "../net/np_rules.h"  // RoomAutoDelay / RollbackDelayFromPing (the delay rule's A)
 #include "rp_hash.h"
 #include "rp_net.h"
 #include "rpo_addr.h"   // NumberOfXuid
@@ -161,7 +161,8 @@ std::optional<int> AutoPick(uint8_t* base, uint32_t participants) {
     }
   }
   const int room_auto = doa4::np::rules::RoomAutoDelay(static_cast<int>(*largest));
-  const int rb_auto = doa4::np::rules::RollbackDelayFromRtt(static_cast<int>(largest_median.value_or(*largest)));
+  const int rb_auto = doa4::np::rules::RollbackDelayFromPing(static_cast<int>(largest_median.value_or(*largest)),
+                                                             static_cast<int>(*largest));
   return delay::PickAutoDelay(fight_scene, all_rollback, room_auto, rb_auto);
 }
 

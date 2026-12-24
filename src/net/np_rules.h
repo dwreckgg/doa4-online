@@ -215,8 +215,16 @@ uint8_t RollbackMenuDelay(uint8_t base_delay, bool fight_or_unconfirmed, float p
 
 // Rollback-mode Auto input delay from measured ping (RTT ms): accounts for ~15 ms lobby-to-fight RTT rise so both
 // fast and slower/Proton peers hold a locked 60 fps while still saving 1-3 frames vs lockstep
-// (1f <=65 ms, 2f <=100 ms, 3f <=155 ms, 4f <=180 ms, 5f <=215 ms, 6f <=250 ms, 7f >250 ms; 2f when unmeasured).
+// (0f <=16 ms, 1f <=55 ms, 2f <=100 ms, 3f <=155 ms, 4f <=180 ms, 5f <=215 ms, 6f <=250 ms, 7f >250 ms; 2f when
+// unmeasured).
 int RollbackDelayFromRtt(int rtt_ms);
+// The largest ping for 0 frames. Only the fight itself is predicted: in the intro, between the rounds and in the winner
+// scene each tick waits for the input the other copy took for the same tick, one way of the ping plus what the two
+// copies' frames are apart. Whole matches on 2026-12-23 held 60 at a measured 17 ms, with up to 12.6 ms of waiting in
+// the 16.7 ms of a tick, and fell to 40-57 at 21 ms.
+inline constexpr int kRollbackZeroDelayMaxMs = 16;
+// The same from a median and a p90 ping: 0 frames only when the p90 is inside the limit too (a negative one is not).
+int RollbackDelayFromPing(int median_ms, int p90_ms);
 
 // True when a rollback session should predict/roll back: in an active fight round (fight_state == 2) AND past the
 // pre-fight CRI loading / intro phase (fight_phase >= 2; phase 1 still streams stage/character assets via CRI).

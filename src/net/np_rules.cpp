@@ -703,7 +703,7 @@ uint8_t RollbackMenuDelay(uint8_t base_delay, bool fight_or_unconfirmed, float p
 
 int RollbackDelayFromRtt(int rtt_ms) {
   if (rtt_ms < 0) return 2;
-  if (rtt_ms <= 30) return 0;
+  if (rtt_ms <= kRollbackZeroDelayMaxMs) return 0;
   if (rtt_ms <= 55) return 1;
   if (rtt_ms <= 100) return 2;
   if (rtt_ms <= 155) return 3;
@@ -711,6 +711,12 @@ int RollbackDelayFromRtt(int rtt_ms) {
   if (rtt_ms <= 215) return 5;
   if (rtt_ms <= 250) return 6;
   return 7;
+}
+
+int RollbackDelayFromPing(int median_ms, int p90_ms) {
+  const int delay = RollbackDelayFromRtt(median_ms);
+  const bool steady = p90_ms >= 0 && p90_ms <= kRollbackZeroDelayMaxMs;
+  return delay == 0 && !steady ? 1 : delay;
 }
 
 bool RollbackFightActive(uint8_t fight_state, uint8_t fight_phase) {
