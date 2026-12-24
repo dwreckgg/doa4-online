@@ -3872,6 +3872,11 @@ bool IsFriendXuid(uint64_t xuid) {
   return FR().store.IsFriendXuid(xuid);
 }
 
+bool InvitedTo(uint64_t sid) {
+  const std::vector<wire::FriendInviteEntry> held = FriendsSnapshot().invites;
+  return std::any_of(held.begin(), held.end(), [sid](const auto& i) { return SidValue(i.sid) == sid; });
+}
+
 void SetFriendNoticePrefs(bool notices_on, bool online_notices_on) {
   FriendsRt& fr = FR();
   fr.notices_on.store(notices_on, std::memory_order_relaxed);

@@ -4387,6 +4387,35 @@ static void FullLobbyJoinRefusal() {
   live::ResetForTest();
 }
 
+// The invitation the server pushed is known by its lobby until it runs out or is dismissed.
+static void InvitedToKnowsTheHeldInvitation() {
+  FakeServer fake({});
+  fake.set_handler([&](const doa4::rpo::fake::Received& r) -> std::vector<doa4::rpo::fake::Reply> {
+    if (r.type != wire::kTypeRoomSearch) return FakeServer::DefaultReply(r);
+    wire::FriendInvitePush push;
+    push.invite.sid = live::SidBytes(kRoomSid);
+    push.invite.inviter_number = kHostNumber;
+    push.invite.inviter_name = "HOST";
+    push.invite.expires_s = 300;
+    return {{wire::kTypeFriendInvitePush, wire::Encode(push)},
+            {wire::kTypeRoomList, wire::Encode(wire::RoomList{r.seq, {}})}};
+  });
+  CHECK(fake.Start());
+  GateFresh();
+  CHECK(StartOnline(fake));
+  At(1000);
+  CHECK(!live::InvitedTo(kRoomSid));
+  const uint32_t t = live::BeginSearch();
+  CHECK(t != 0 && WaitUntil([&] { return live::Ready(t); }, 500));
+  live::FinishSearch(t);
+  CHECK(live::InvitedTo(kRoomSid) && !live::InvitedTo(kRoomSid + 1));
+  At(1000 + 299000);
+  CHECK(live::InvitedTo(kRoomSid));
+  At(1000 + 301000);
+  CHECK(!live::InvitedTo(kRoomSid));
+  live::ResetForTest();
+}
+
 static void FriendsPreflightProbeAndInviteBypass() {
   using doa4::rpo::fake::Received;
   using doa4::rpo::fake::Reply;
@@ -5053,6 +5082,7 @@ int main() {
   FriendsProbeWithTwoPollers();
   CreateMaxPingAndJoinPaths();
   FullLobbyJoinRefusal();
+  InvitedToKnowsTheHeldInvitation();
   FriendsPreflightProbeAndInviteBypass();
   ReviewFixJoinAndPreflightCases();
 

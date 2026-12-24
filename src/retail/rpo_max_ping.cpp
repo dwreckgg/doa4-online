@@ -328,4 +328,20 @@ bool ShouldSwapJoinRefusalDialog(bool online, uint32_t lr, uint32_t r3, uint32_t
   return current_page == kJoinNoticePageAddr || current_page == kJoinSearchLostNoticePageAddr;
 }
 
+std::vector<uint8_t> QuickMatchResults(std::span<const uint8_t> results, const std::function<bool(uint64_t)>& invited) {
+  // XSESSION_INFO first (the sid leads it), then the open public slots at +0x44 and the open private ones at +0x48.
+  const auto number = [](std::span<const uint8_t> be) {
+    uint64_t v = 0;
+    for (const uint8_t b : be) v = v << 8 | b;
+    return v;
+  };
+  std::vector<uint8_t> kept;
+  for (size_t at = 0; at + kSearchResultBytes <= results.size(); at += kSearchResultBytes) {
+    const std::span<const uint8_t> e = results.subspan(at, kSearchResultBytes);
+    if (number(e.subspan(0x44, 4)) != 0 || (number(e.subspan(0x48, 4)) != 0 && invited(number(e.first(8)))))
+      kept.insert(kept.end(), e.begin(), e.end());
+  }
+  return kept.empty() ? std::vector<uint8_t>(results.begin(), results.end()) : kept;
+}
+
 }  // namespace doa4::rpo

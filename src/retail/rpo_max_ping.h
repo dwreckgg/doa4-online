@@ -5,7 +5,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -153,5 +155,12 @@ std::vector<uint8_t> FormatJoinRefusalUtf16Be(const JoinRefusal& refusal, size_t
 
 // Returns true iff a sub_823B2578 call is a DOA ONLINE join-failure dialog that may consume TakeJoinRefusal().
 bool ShouldSwapJoinRefusalDialog(bool online, uint32_t lr, uint32_t r3, uint32_t r4, uint32_t current_page);
+
+// Quick Match offers the first of the game's search results only. `results` is the game's own array (kSearchResultBytes
+// each, big-endian) after its ping prune and its sort by ping; the answer is the entries to keep, in order: those this
+// player can enter, or all when there is none. The open slots are the fields the game shows (and sorts by); a free
+// private slot counts when `invited` says this player holds an invitation to that sid.
+inline constexpr size_t kSearchResultBytes = 0x88;
+std::vector<uint8_t> QuickMatchResults(std::span<const uint8_t> results, const std::function<bool(uint64_t)>& invited);
 
 }  // namespace doa4::rpo

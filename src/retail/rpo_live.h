@@ -790,6 +790,7 @@ std::vector<RoomMemberQuickAdd> CurrentRoomNonFriends();
 bool CurrentRoomHasOpenSlot();
 bool InOnlineMatch();
 bool IsFriendXuid(uint64_t xuid);
+bool InvitedTo(uint64_t sid);  // an invitation to that lobby is held and has not run out
 void SetFriendNoticePrefs(bool notices_on, bool online_notices_on);
 std::string CurrentFriendToast();
 void ShowToast(std::string text);  // queues text for the same on-screen toast (any thread)
