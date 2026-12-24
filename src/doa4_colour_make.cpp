@@ -42,6 +42,7 @@ enum class SlotState : uint8_t { kUndecided, kGood, kMade, kNotMade };
 struct Work {
   std::array<SlotState, kSlotCount> state{};  // kUndecided until the slot's outcome is known
   std::array<std::string, kSlotCount> cause;  // of kNotMade
+  std::array<std::optional<CheckedFile>, kSlotCount> checked;  // MakeReport::checked
   std::vector<std::string> other;             // notes that are not a slot's (the sweep, the folder, the manifest)
 };
 
@@ -57,10 +58,11 @@ std::string Sha1Of(const std::vector<uint8_t>& bytes) {
   return gamefiles::Sha1Hex(bytes.empty() ? &kNone : bytes.data(), bytes.size());
 }
 
-// Whether `file` in the folder is the slot's good file. The file is closed again before this returns.
-bool Passes(const fs::path& folder, const SlotDef& d, const std::string& file) {
+// Whether `file` in the folder is the slot's good file; `checked` as in OpenChecked. The file is closed again before this
+// returns.
+bool Passes(const fs::path& folder, const SlotDef& d, const std::string& file, std::optional<CheckedFile>* checked) {
   std::string why;
-  return OpenChecked(folder, d, file, &why) != nullptr;
+  return OpenChecked(folder, d, file, checked, &why) != nullptr;
 }
 
 // The manifest's usable lines. No line for any slot when there is no manifest, when it is over the size limit, or when
@@ -169,10 +171,11 @@ void Sweep(const SlotTable& slots, const fs::path& folder, std::vector<std::stri
   for (const fs::path& p : old) fs::remove(p, ec);
 }
 
-// One slot to make: its source (checked), then the generator's result or the cause it gave.
+// One slot to make: its sources (checked; metal is null for a slot with one source), then the generator's result or the
+// cause it gave.
 struct Job {
   size_t slot = 0;
-  std::shared_ptr<const std::vector<uint8_t>> source;
+  std::shared_ptr<const std::vector<uint8_t>> source, metal;
   std::optional<std::vector<uint8_t>> made;
   std::string cause;
 };
@@ -257,8 +260,8 @@ void Body(const SlotTable& slots, const std::array<MakeDef, kSlotCount>& defs, c
   for (size_t i = 0; i < kSlotCount; ++i) {
     const std::string own = SlotFile(slots[i]);
     const bool line = !first.file[i].empty();
-    const bool by_line = line && Passes(folder, slots[i], first.file[i]);
-    const bool good = by_line || ((!line || first.file[i] != own) && Passes(folder, slots[i], own));
+    const bool by_line = line && Passes(folder, slots[i], first.file[i], &w.checked[i]);
+    const bool good = by_line || ((!line || first.file[i] != own) && Passes(folder, slots[i], own, &w.checked[i]));
     if (good) w.state[i] = SlotState::kGood;
     to_make += good ? 0 : 1;
     unnamed += by_line ? 0 : 1;
@@ -291,7 +294,7 @@ void Body(const SlotTable& slots, const std::array<MakeDef, kSlotCount>& defs, c
     }
   }
 
-  // On this thread, in table order: the space check, then the source and its check.
+  // On this thread, in table order: the space check, then the sources and their checks.
   std::vector<Job> jobs;
   if (to_make > 0) {
     const bool check_space = bool(opt.free_bytes);
@@ -306,13 +309,18 @@ void Body(const SlotTable& slots, const std::array<MakeDef, kSlotCount>& defs, c
       }
       reserved += slots[i].size;
       bool missing = false, differs = false;
+      const MakeDef& def = defs[i];
       std::shared_ptr<const std::vector<uint8_t>> source =
-          sources.Get(defs[i].source_file, defs[i].source_size, defs[i].source_sha1, &missing, &differs);
-      if (!source) {
-        NotMade(w, i, missing ? "source missing" : "source differs");  // never passed to the generator
+          sources.Get(def.source_file, def.source_size, def.source_sha1, &missing, &differs);
+      std::shared_ptr<const std::vector<uint8_t>> metal;
+      if (source && def.metal_sha1) metal = sources.Get(def.metal_file, def.metal_size, def.metal_sha1, &missing, &differs);
+      if (missing || differs) {  // never passed to the generator
+        // The metal is looked for only when the body is good.
+        const std::string file = source ? std::to_string(def.metal_file) + " (metal)" : std::to_string(def.source_file);
+        NotMade(w, i, "source " + file + (missing ? " missing" : " differs"));
         continue;
       }
-      jobs.push_back(Job{i, std::move(source), std::nullopt, {}});
+      jobs.push_back(Job{i, std::move(source), std::move(metal), std::nullopt, {}});
     }
   }
 
@@ -321,8 +329,9 @@ void Body(const SlotTable& slots, const std::array<MakeDef, kSlotCount>& defs, c
     const auto run = [&slots, &opt](Job& job) {
       try {
         std::string why;
-        std::optional<std::vector<uint8_t>> made =
-            opt.generate(slots[job.slot].name, std::span<const uint8_t>(*job.source), &why);
+        std::span<const uint8_t> metal;
+        if (job.metal) metal = *job.metal;
+        std::optional<std::vector<uint8_t>> made = opt.generate(slots[job.slot].name, *job.source, metal, &why);
         if (made) {
           job.made = std::move(made);
         } else {
@@ -333,6 +342,8 @@ void Body(const SlotTable& slots, const std::array<MakeDef, kSlotCount>& defs, c
       } catch (...) {
         job.cause = "generator: unknown exception";
       }
+      job.source.reset();  // the last slot made from a file frees it
+      job.metal.reset();
     };
     std::atomic<size_t> next{0};
     const auto worker = [&jobs, &next, &run] {
@@ -365,7 +376,6 @@ void Body(const SlotTable& slots, const std::array<MakeDef, kSlotCount>& defs, c
   for (Job& job : jobs) {
     const size_t i = job.slot;
     const SlotDef& d = slots[i];
-    job.source.reset();
     if (!job.made) {
       NotMade(w, i, job.cause.empty() ? std::string("generator: unknown exception") : job.cause);
       continue;
@@ -384,7 +394,7 @@ void Body(const SlotTable& slots, const std::array<MakeDef, kSlotCount>& defs, c
     const fs::path tmp = folder / PathFromUtf8(SlotFile(d) + "." + tag + ".tmp");
     if (WriteThenRename(tmp, target, job.made->data(), job.made->size(), &error, &rename_refused)) {
       w.state[i] = SlotState::kMade;
-    } else if (rename_refused && Passes(folder, d, SlotFile(d))) {
+    } else if (rename_refused && Passes(folder, d, SlotFile(d), &w.checked[i])) {
       w.state[i] = SlotState::kGood;  // another process made it meanwhile
     } else {
       NotMade(w, i, "cannot write: " + error);
@@ -410,9 +420,9 @@ void Body(const SlotTable& slots, const std::array<MakeDef, kSlotCount>& defs, c
     for (size_t i = 0; i < kSlotCount; ++i) {
       const std::string own = SlotFile(slots[i]);
       std::string file;
-      if (!lines.file[i].empty() && Passes(folder, slots[i], lines.file[i])) {
+      if (!lines.file[i].empty() && Passes(folder, slots[i], lines.file[i], &w.checked[i])) {
         file = lines.file[i];
-      } else if (lines.file[i] != own && Passes(folder, slots[i], own)) {
+      } else if (lines.file[i] != own && Passes(folder, slots[i], own, &w.checked[i])) {
         file = own;
       }
       if (!file.empty()) {
@@ -518,7 +528,7 @@ const std::array<MakeDef, kSlotCount>& MakeDefs() {
     std::array<MakeDef, kSlotCount> defs{};
     for (size_t i = 0; i < kSlotCount; ++i) {
       const colourgen::SourceDef& s = colourgen::kSources[i];
-      defs[i] = MakeDef{s.slot, s.file, s.size, s.sha1};
+      defs[i] = MakeDef{s.slot, s.file, s.size, s.sha1, s.metal_file, s.metal_size, s.metal_sha1};
     }
     return defs;
   }();
@@ -554,6 +564,7 @@ MakeReport MakeMissing(const SlotTable& slots, const std::array<MakeDef, kSlotCo
       ++report.not_made;
     }
   }
+  report.checked = std::move(w.checked);
   try {
     // One note per slot not made, in the table's order whatever the workers' order was; then the others. Text from
     // outside the program (system text, the generator's reason, an exception's) goes through Printable.

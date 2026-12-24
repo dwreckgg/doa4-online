@@ -24,9 +24,12 @@
 //   make_spartan_synthetic  a synthetic 70-texture XPR2: only the twelve paint ranges change, each to this file's own
 //                           tile(encode(repaint(decode(blocks it chose)))); a shared range; the caller's control word
 //   make_spartan_refusals   every layout and recipe refusal, one input each; properties of other textures never refuse
-//   make_by_name            the seven slot names give their recipe's output; other names refuse
+//   make_by_name            the first seven slots' names give their recipe's output; other names refuse
 //   source_table            cg::kSources agrees with colour_costumes::Slots() (names, order, stand-in files) and with
-//                           the chrthree.afs numbering; Make accepts every Slots() name on its kind's synthetic source
+//                           the chrthree.afs numbering; the metal of Spartan's art slots; Make accepts every colour
+//                           slot's name on its kind's synthetic source and refuses the art slots' names
+//   slot_generator          MakeSlotFile (doa4_colour_generator.h, what the app passes to MakeMissing): a colour slot's
+//                           name goes to cg::Make, an art slot's to the pack built into this program
 //   light_exhaustive        SHA-1 of RecolourLightDxt1 over 327,680 synthetic DXT1 blocks, per recipe, equals kLightPin
 //                           (colourgen_pins.h: the reference efc_recolour.py's own block rule on the same set)
 //   light_samples           one literal block per case (four-colour kept, swapped, equal after the recolour with blue
@@ -34,13 +37,14 @@
 //                           eight blocks again in one call
 //   light_refusals          size 7, size 9, a recipe with hue 361: false and the buffer unchanged, beside the accepted
 //                           control (size 8, kAlphaRed) that changes the same bytes
-//   light_recipe_names      AlphaRecipeFor: the three Alpha names give their recipes and Make's file; every Slots() row of
-//                           character 16 has a recipe; other names (a trailing space, a Spartan name, a prefix, an
-//                           embedded NUL) give nullopt
+//   light_recipe_names      AlphaRecipeFor: the Alpha colours' names give their recipes and Make's file; the light of
+//                           every Alpha slot that uses one (LightSlotFor) has a recipe; other names (a trailing space, a
+//                           Spartan name, a prefix, an embedded NUL) give nullopt
 //   real_files             gated on DOA4_SUITS_GAME_DIR (the game folder holding chrthree.afs, read only): each
-//                           slot's retail source entry has kSources' size and SHA-1, and Make of it has Slots()' size
-//                           and SHA-1; then the seven again on four threads, byte-equal. Unset: SKIPPED (one skipped
-//                           section); set but unreadable: one failed check. Prints time lines (never asserted). On a
+//                           slot's retail source entries have kSources' size and SHA-1, and MakeSlotFile of them has
+//                           Slots()' size and SHA-1; then every slot again on four threads, byte-equal. Unset: SKIPPED
+//                           (one skipped section); set but unreadable: one failed check. Prints time lines (never
+//                           asserted). On a
 //                           SHA-1 miss, with DOA4_COLOURGEN_APPROVED_DIR (a folder of <slot>.tpr) set, "diag" lines
 //                           compare the made file with the approved one (no check). First the teleport light: cmn.afs
 //                           entry 2 (efc0.tpr), textures 0 and 1 checked for layout and recoloured with each recipe;
@@ -51,7 +55,7 @@
 //                           so only a worker can see a recolour run outside num::RunUnderConvertEnv
 //   real_make_missing      gated on DOA4_SUITS_GAME_DIR and DOA4_COLOURGEN_UD (a test user-data folder; the game
 //                           folder set and this one unset or not creatable: one failed check):
-//                           colour_costumes::MakeMissing makes the seven files into
+//                           colour_costumes::MakeMissing makes every slot's file into
 //                           <DOA4_COLOURGEN_UD>/colourgen_make_test/colour_costumes, Load serves them, a second
 //                           call touches nothing, two deleted files are made again; only
 //                           <DOA4_COLOURGEN_UD>/colourgen_make_test is removed (at the start and at the end)
@@ -62,6 +66,7 @@
 
 #include "../../src/doa4_afs_overlay.h"
 #include "../../src/doa4_colour_costumes.h"
+#include "../../src/doa4_colour_generator.h"
 #include "../../src/doa4_colour_make.h"
 #include "../../src/doa4_colourgen.h"
 #include "../../src/doa4_gamefiles.h"
@@ -1443,7 +1448,7 @@ static void TestMakeSpartanRefusals() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// make_by_name: the seven slot names, each giving MakeAlpha / MakeSpartan with its own recipe (the seven direct outputs
+// make_by_name: the first seven slots' names, each giving MakeAlpha / MakeSpartan with its own recipe (the seven direct outputs
 // are first shown pairwise different within each kind, so two swapped names are visible); unknown names refuse.
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1511,6 +1516,7 @@ static void TestSourceTable() {
   CKF(std::size(cg::kSources) == cc::kSlotCount && slots.size() == cc::kSlotCount, "kSources %zu rows, Slots() %zu",
       std::size(cg::kSources), slots.size());
   if (std::size(cg::kSources) != slots.size()) return;
+  int metal = 0;
   for (size_t i = 0; i < slots.size(); ++i) {
     const cg::SourceDef& s = cg::kSources[i];
     CKF(std::string_view(s.slot) == slots[i].name, "row %zu: kSources '%s', Slots() '%s'", i, s.slot, slots[i].name);
@@ -1519,7 +1525,17 @@ static void TestSourceTable() {
     CKF(s.file == 405 + s.afs_entry, "row %zu (%s): file %u is not 405 + entry %u", i, s.slot, unsigned(s.file),
         unsigned(s.afs_entry));
     CKF(IsLowerHex40(s.sha1), "row %zu (%s): SHA-1 '%s' is not 40 lower-case hex digits", i, s.slot, s.sha1);
+    // the second source, the metal: Spartan's art slots only
+    if (slots[i].character == 18 && doa4::costume_art::IsArtSlot(s.slot)) {
+      ++metal;
+      CKF(s.metal_file == 405 + s.metal_entry && s.metal_entry != s.afs_entry && s.metal_size != 0 &&
+              IsLowerHex40(s.metal_sha1),
+          "row %zu (%s): metal file %u, entry %u", i, s.slot, unsigned(s.metal_file), unsigned(s.metal_entry));
+    } else {
+      CKF(!s.metal_sha1 && !s.metal_file && !s.metal_entry && !s.metal_size, "row %zu (%s) has metal", i, s.slot);
+    }
   }
+  CKF(metal == 4, "%d rows with metal", metal);
   // rows of one file agree on entry, size and SHA-1 (and the table has such rows: Alpha's rows share file 427)
   int shared_pairs = 0, disagree = 0;
   for (size_t i = 0; i < slots.size(); ++i)
@@ -1532,16 +1548,48 @@ static void TestSourceTable() {
         std::printf("   rows %zu and %zu (file %u) disagree\n", i, j, unsigned(a.file));
       }
     }
-  CKF(shared_pairs >= 3, "%d pairs of rows share a file (Alpha's three rows give 3)", shared_pairs);
+  CKF(shared_pairs >= 3, "%d pairs of rows share a file (three of Alpha's rows give 3)", shared_pairs);
   CKF(disagree == 0, "%d pairs of rows of one file disagree on entry, size or SHA-1", disagree);
-  // Make by the names of Slots(): each is accepted on the synthetic source of its kind (character 16 = Alpha-152)
+  // Make by the names of Slots(): a colour is accepted on the synthetic source of its kind (character 16 = Alpha-152), a
+  // costume of the art pack is not Make's
   const Bytes asrc = Pack(GoodLayout());
   const Bytes ssrc = SpPack(GoodSpLayout());
+  int art = 0;
   for (const cc::SlotDef& d : slots) {
     CKF(d.character == 16 || d.character == 18, "%s: character %u", d.name, unsigned(d.character));
     std::string why;
     const std::optional<Bytes> got = cg::Make(d.name, Sp(d.character == 16 ? asrc : ssrc), &why);
-    CKF(got.has_value(), "Make('%s') on its kind's synthetic source: refused: %s", d.name, why.c_str());
+    const bool is_art = doa4::costume_art::IsArtSlot(d.name);
+    art += is_art ? 1 : 0;
+    CKF(got.has_value() == !is_art, "Make('%s') on its kind's synthetic source: %s", d.name, got ? "made" : why.c_str());
+  }
+  CKF(art == 10, "%d art slots", art);
+}
+
+static void TestSlotGenerator() {
+  Group("slot_generator");
+  // A colour: Make's own result, and its own reason. The metal of another slot changes nothing.
+  const Bytes asrc = Pack(GoodLayout());
+  const Bytes none;
+  std::string why, want_why;
+  const std::optional<Bytes> want = cg::Make("alpha_red", Sp(asrc), &want_why);
+  const std::optional<Bytes> got = cc::MakeSlotFile("alpha_red", Sp(asrc), Sp(none), &why);
+  CK(want.has_value() && got.has_value() && *got == *want);
+  CK(!cg::Make("alpha_red", Sp(none), &want_why) && !cc::MakeSlotFile("alpha_red", Sp(none), Sp(none), &why) &&
+     !why.empty() && why == want_why);
+  CK(!cg::Make("no_such_slot", Sp(asrc), &want_why) && !cc::MakeSlotFile("no_such_slot", Sp(asrc), Sp(none), &why) &&
+     !why.empty() && why == want_why);
+  // An art slot: refused by the art pack's own reasons, never by Make's "no such name". That it gives the costume, from
+  // both sources, real_files checks.
+  const doa4::costume_art::Pack* pack = doa4::costume_art::BuiltIn(&why);
+  CKF(pack != nullptr, "the built-in pack: %s", why.c_str());
+  if (!pack) return;
+  for (const char* slot : {"alpha_santa", "spartan_santa"}) {
+    std::string pack_why, make_why;
+    CK(!doa4::costume_art::Make(*pack, slot, Sp(asrc), Sp(none), &pack_why) && !pack_why.empty());
+    CK(!cg::Make(slot, Sp(asrc), &make_why) && make_why != pack_why);  // fixture: the two reasons can be told apart
+    CK(!cc::MakeSlotFile(slot, Sp(asrc), Sp(none), &why));
+    CKF(why == pack_why, "%s: '%s', the pack's '%s'", slot, why.c_str(), pack_why.c_str());
   }
 }
 
@@ -1696,10 +1744,13 @@ static void TestLightRecipeNames() {
           kExtraLightPin[i - 3]);
     }
   }
-  // one name-to-recipe table (ruling TC30): every Alpha slot of the real slot table has a recipe
-  for (const doa4::colour_costumes::SlotDef& d : doa4::colour_costumes::Slots()) {
+  // one name-to-recipe table (ruling TC30): every colour of Alpha's in the real slot table has a recipe, and so has the
+  // light of every slot that uses one; a costume of the art pack has no recipe of its own
+  for (const cc::SlotDef& d : cc::Slots()) {
     if (d.character != 16) continue;
-    CKF(cg::AlphaRecipeFor(d.name).has_value(), "Slots() row %s has no Alpha recipe", d.name);
+    CKF(cg::AlphaRecipeFor(d.name).has_value() == !doa4::costume_art::IsArtSlot(d.name), "Slots() row %s", d.name);
+    const char* light = cc::LightSlotFor(d.slot);
+    CKF(!light || cg::AlphaRecipeFor(light).has_value(), "the light of Slots() row %s, %s, has no recipe", d.name, light);
   }
   for (const std::string_view bad : {std::string_view("alpha_red "), std::string_view("spartan_h3_pink"),
                                      std::string_view(" alpha_red"), std::string_view("Alpha_Red"),
@@ -1711,8 +1762,8 @@ static void TestLightRecipeNames() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// real_files: the seven slots made from the retail chrthree.afs (gated on DOA4_SUITS_GAME_DIR), each source entry
-// checked against kSources before Make sees it, each result against Slots()' size and SHA-1 (the gate); a second pass
+// real_files: every slot made from the retail chrthree.afs (gated on DOA4_SUITS_GAME_DIR), each source entry checked
+// against kSources before MakeSlotFile sees it, each result against Slots()' size and SHA-1 (the gate); a second pass
 // on four threads must give the same bytes. Nothing is written; the made files live in memory only.
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1861,12 +1912,13 @@ static void Diagnose(const char* name, const Bytes& got, bool spartan) {
   }
 }
 
-// The four-thread pass calls Make only through this, so a pass that skips a call is visible in the count.
+// The four-thread pass calls MakeSlotFile only through this, so a pass that skips a call is visible in the count.
 static std::atomic<int> g_worker_calls[cc::kSlotCount];
 
-static std::optional<Bytes> WorkerMake(size_t i, const char* name, std::span<const uint8_t> src, std::string* why) {
+static std::optional<Bytes> WorkerMake(size_t i, const char* name, std::span<const uint8_t> src,
+                                       std::span<const uint8_t> metal, std::string* why) {
   g_worker_calls[i].fetch_add(1);
-  return cg::Make(name, src, why);
+  return cc::MakeSlotFile(name, src, metal, why);
 }
 
 // The teleport light on the retail efc0.tpr (cmn.afs entry 2, read only): textures 0 and 1 (fetch words read as
@@ -1992,7 +2044,7 @@ static void TestRealFiles() {
   };
   std::map<uint32_t, Entry> entries;            // each distinct entry read once, kept for both passes
   std::optional<Bytes> made[cc::kSlotCount];    // pass 1's accepted results
-  const Bytes* source_of[cc::kSlotCount] = {};
+  const Bytes *source_of[cc::kSlotCount] = {}, *metal_of[cc::kSlotCount] = {};
   double gen_total = 0;
   const auto p1 = std::chrono::steady_clock::now();
   double diag_time = 0;
@@ -2017,12 +2069,28 @@ static void TestRealFiles() {
         static_cast<unsigned long long>(s.size));
     CKF(sha_ok, "%s: source entry %u SHA-1 %s, kSources %s", d.name, unsigned(s.afs_entry), e.sha1.c_str(), s.sha1);
     if (!size_ok || !sha_ok) continue;  // no generator call on a source that failed its size or SHA-1
+    // the metal: another slot's source, or read here
+    static const Bytes kNoMetal;
+    metal_of[i] = &kNoMetal;
+    if (s.metal_sha1) {
+      Entry& m = entries[s.metal_entry];
+      if (m.bytes.empty() && s.metal_entry < toc->count) {
+        m.bytes.assign(toc->sizes[s.metal_entry], 0);
+        m.read_ok = archive->Read(toc->offsets[s.metal_entry], m.bytes.data(), m.bytes.size());
+        if (m.read_ok) m.sha1 = Sha1(m.bytes);
+      }
+      const bool metal_ok = m.read_ok && m.bytes.size() == s.metal_size && m.sha1 == s.metal_sha1;
+      CKF(metal_ok, "%s: metal entry %u size %zu SHA-1 %s, kSources %llu %s", d.name, unsigned(s.metal_entry),
+          m.bytes.size(), m.sha1.c_str(), static_cast<unsigned long long>(s.metal_size), s.metal_sha1);
+      if (!metal_ok) continue;
+      metal_of[i] = &m.bytes;
+    }
     source_of[i] = &e.bytes;
     std::string why;
     const auto t2 = std::chrono::steady_clock::now();
-    std::optional<Bytes> got = cg::Make(d.name, Sp(e.bytes), &why);
+    std::optional<Bytes> got = cc::MakeSlotFile(d.name, Sp(e.bytes), Sp(*metal_of[i]), &why);
     const auto t3 = std::chrono::steady_clock::now();
-    CKF(got.has_value(), "%s: Make refused the retail source: %s", d.name, why.c_str());
+    CKF(got.has_value(), "%s: refused the retail source: %s", d.name, why.c_str());
     if (!got) continue;
     const std::string sha = Sha1(*got);
     const auto t4 = std::chrono::steady_clock::now();
@@ -2037,14 +2105,14 @@ static void TestRealFiles() {
     else
       std::printf("   time %s: read+hash %.2f generate %.2f hash %.2f\n", d.name, Secs(t0, t1), Secs(t2, t3),
                   Secs(t3, t4));
-    if (sha != d.sha1) {
+    if (sha != d.sha1 && !doa4::costume_art::IsArtSlot(d.name)) {  // the diagnosis knows the colours' layout only
       const auto d0 = std::chrono::steady_clock::now();
       Diagnose(d.name, *got, d.character != 16);
       diag_time += Secs(d0, std::chrono::steady_clock::now());
     }
     made[i] = std::move(got);
   }
-  std::printf("   time one thread, seven files: generate %.2f all %.2f\n", gen_total,
+  std::printf("   time one thread, every slot: generate %.2f all %.2f\n", gen_total,
               Secs(p1, std::chrono::steady_clock::now()) - diag_time);
 
   // pass 2: the same calls on four workers taking slots from one counter; results kept per slot index
@@ -2063,7 +2131,7 @@ static void TestRealFiles() {
           if (!made[i]) continue;
           try {
             std::string why;
-            std::optional<Bytes> r = WorkerMake(i, slots[i].name, Sp(*source_of[i]), &why);
+            std::optional<Bytes> r = WorkerMake(i, slots[i].name, Sp(*source_of[i]), Sp(*metal_of[i]), &why);
             if (!r) fail2[i] = "refused: " + why;
             made2[i] = std::move(r);
           } catch (const std::exception& ex) {
@@ -2075,13 +2143,13 @@ static void TestRealFiles() {
       });
     for (std::thread& t : workers) t.join();
   }
-  std::printf("   time four threads, seven files: generate %.2f\n", Secs(q0, std::chrono::steady_clock::now()));
+  std::printf("   time four threads, every slot: generate %.2f\n", Secs(q0, std::chrono::steady_clock::now()));
   int eligible = 0;
   for (size_t i = 0; i < slots.size(); ++i) {
     if (!made[i]) continue;
     ++eligible;
     const int calls = g_worker_calls[i].load();
-    CKF(calls == 1, "%s: the workers called Make %d times", slots[i].name, calls);
+    CKF(calls == 1, "%s: the workers called the generator %d times", slots[i].name, calls);
     size_t differ = 0, first = SIZE_MAX;
     if (made2[i] && made2[i]->size() == made[i]->size())
       for (size_t k = 0; k < made[i]->size(); ++k)
@@ -2095,6 +2163,7 @@ static void TestRealFiles() {
         first == SIZE_MAX ? size_t(0) : first);
   }
   std::printf("   four-thread pass: %d slots\n", eligible);
+  CKF(eligible == int(slots.size()), "%d of %zu slots reached the second pass", eligible, slots.size());
 #ifdef _WIN32
   PROCESS_MEMORY_COUNTERS pmc{};
   pmc.cb = sizeof(pmc);
@@ -2227,11 +2296,12 @@ static void TestLightPerturbedFp() {
 // ---------------------------------------------------------------------------------------------------------------
 // real_make_missing: gated on DOA4_SUITS_GAME_DIR as real_files is (unset: this group prints SKIPPED and adds no
 // skipped section of its own), plus DOA4_COLOURGEN_UD, a test user-data folder (game folder set but this unset or not
-// creatable: one failed check). colour_costumes::MakeMissing with the real slot table, MakeDefs(), Make, the folder's
-// real free space and four workers makes the seven files into <DOA4_COLOURGEN_UD>/colourgen_make_test/colour_costumes
+// creatable: one failed check). colour_costumes::MakeMissing with the real slot table, MakeDefs(), MakeSlotFile, the
+// folder's real free space and four workers makes every slot's file into
+// <DOA4_COLOURGEN_UD>/colourgen_make_test/colour_costumes
 // (the group removes only <DOA4_COLOURGEN_UD>/colourgen_make_test, never <DOA4_COLOURGEN_UD>/colour_costumes) from the retail
 // chrthree.afs (found through a planted file table: the source files at kSources' entries, the slots' own entries in
-// avt.afs); Load then serves seven files; a second call makes nothing and touches nothing; with two files deleted a
+// avt.afs); Load then serves them all; a second call makes nothing and touches nothing; with two files deleted a
 // third call makes those two. The folder is removed at the end: the made files stay nowhere. Times are printed, never
 // asserted.
 // ---------------------------------------------------------------------------------------------------------------
@@ -2282,7 +2352,10 @@ static void TestRealMakeMissing() {
     mem[at + 2] = uint8_t(entry >> 8);
     mem[at + 3] = uint8_t(entry);
   };
-  for (const cg::SourceDef& s : cg::kSources) plant(s.file, 5, s.afs_entry);   // chrthree.afs
+  for (const cg::SourceDef& s : cg::kSources) {  // chrthree.afs
+    plant(s.file, 5, s.afs_entry);
+    if (s.metal_sha1) plant(s.metal_file, 5, s.metal_entry);
+  }
   for (const cc::SlotDef& d : slots) plant(d.tpr_file, 0, d.tpr_file - 914u);  // avt.afs: file = 914 + entry
   const doa4::GuestBytes guest{[&mem](uint32_t a) {
                                  const auto it = mem.find(a);
@@ -2292,9 +2365,10 @@ static void TestRealMakeMissing() {
   std::atomic<int> calls{0};
   std::vector<size_t> starts;
   cc::MakeOptions opt;
-  opt.generate = [&calls](std::string_view slot, std::span<const uint8_t> source, std::string* why) {
+  opt.generate = [&calls](std::string_view slot, std::span<const uint8_t> source, std::span<const uint8_t> metal,
+                          std::string* why) {
     calls.fetch_add(1);
-    return cg::Make(slot, source, why);
+    return cc::MakeSlotFile(slot, source, metal, why);
   };
   opt.free_bytes = [](const fs::path& p) {
     std::error_code e;
@@ -2329,7 +2403,7 @@ static void TestRealMakeMissing() {
   CK(starts.size() == 1 && starts[0] == cc::kSlotCount);
   // (2) Load serves all files
   {
-    const cc::Status s = cc::Load(slots, folder, *game, guest);
+    const cc::Status s = cc::Load(slots, folder, *game, guest, &r1);  // as the app does
     size_t from_files = 0;
     for (const cc::LoadedSlot& l : s.slots) from_files += (!l.stand_in && l.tpr) ? 1 : 0;
     CKF(s.usable && s.slots.size() == cc::kSlotCount && from_files == cc::kSlotCount && s.notes.empty(),
@@ -2345,8 +2419,8 @@ static void TestRealMakeMissing() {
   CK(r2.good == cc::kSlotCount && r2.made == 0 && r2.not_made == 0 && r2.notes.empty());
   CK(calls.load() == 0);
   CK(before.size() == cc::kSlotCount + 1 && times() == before);
-  // (4) two files deleted: those two are made
-  const bool removed = fs::remove(folder / "alpha_blue.tpr", ec) && fs::remove(folder / "spartan_h2_cyan.tpr", ec);
+  // (4) two files deleted, a colour and an art costume: those two are made
+  const bool removed = fs::remove(folder / "alpha_blue.tpr", ec) && fs::remove(folder / "spartan_santa.tpr", ec);
   CK(removed);
   const cc::MakeReport r3 = cc::MakeMissing(slots, cc::MakeDefs(), folder, *game, guest, opt);
   print("third call", r3);
@@ -2402,6 +2476,7 @@ int main() {
   RunGroup(TestMakeSpartanRefusals, "make_spartan_refusals");
   RunGroup(TestMakeByName, "make_by_name");
   RunGroup(TestSourceTable, "source_table");
+  RunGroup(TestSlotGenerator, "slot_generator");
   RunGroup(TestLightExhaustive, "light_exhaustive");
   RunGroup(TestLightSamples, "light_samples");
   RunGroup(TestLightRefusals, "light_refusals");

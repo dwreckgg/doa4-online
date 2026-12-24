@@ -847,6 +847,28 @@ void test_default_row_v2_packing_and_validation() {
   }
 }
 
+// Every costume that is not the game's own costs 25 bytes of the 32,768, over all characters together. One too many and
+// the catalog that is published is empty: the other PC then sees none of them.
+cat::Catalog CustomCostumes(size_t count) {
+  cat::Catalog c;
+  for (size_t i = 0; i < count; ++i) {  // 24 characters in turn
+    const uint8_t at = uint8_t(i / 24);
+    c.entries.push_back(MakeCustomAppended(uint8_t(i % 24), at, at, 1, 1, uint8_t(i)));
+  }
+  return c;
+}
+
+void test_size_limit_over_all_characters() {
+  const std::vector<uint8_t> fits = cat::Encode(CustomCostumes(1200));
+  CHECK(fits.size() == 2 + 24 * 2 + 1200 * 25);
+  const auto back = cat::Decode(fits);
+  CHECK(back.has_value() && back->entries.size() == 1200);
+  CHECK(cat::Encode(CustomCostumes(1400)).empty());
+  // The last count that fits, and the first that does not.
+  CHECK(cat::Encode(CustomCostumes(1308)).size() == 2 + 24 * 2 + 1308 * 25);
+  CHECK(cat::Encode(CustomCostumes(1309)).empty());
+}
+
 }  // namespace
 
 int main() {
@@ -859,6 +881,7 @@ int main() {
   test_resolve_remote_costume_retail_passthrough_vs_custom();
   test_resolve_remote_costume_viewer_has_replaced_slot();
   test_default_row_v2_packing_and_validation();
+  test_size_limit_over_all_characters();
   std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
   return g_failures ? 1 : 0;
 }

@@ -65,11 +65,13 @@ inline constexpr uint8_t kAlphaCharacter = 16;
 inline constexpr uint32_t kRowCharacter = 5, kRowModel = 6;
 inline constexpr uint32_t kNoModel = 0x100;  // ModelForPlayer for a slot with no load row: outside every model index
 
-// Install's input: per model index, her colour row (and the slot's name for the log), or none.
+// Install's input: per model index, her colour row and which slot it is, or none.
 using ByModel = std::array<std::optional<colour_costumes::AlphaRow>, 256>;
 struct RowMap {
   ByModel by_model{};
-  std::array<std::string, 256> names{};
+  std::array<std::string, 256> names{};   // the slot's own name, as the log prints it
+  std::array<std::string, 256> lights{};  // the slot whose teleport light it uses (colour_costumes::LightSlotFor), or ""
+  std::array<std::optional<colour_costumes::Slot>, 256> slots{};
 };
 struct Rows : RowMap {
   bool installed = false;
@@ -87,6 +89,9 @@ inline RowMap RowsByModel(const std::vector<costumes::Applied>& applied) {
       if (!row) continue;
       m.by_model[a.model] = row;
       m.names[a.model] = d.name;
+      const char* light = colour_costumes::LightSlotFor(d.slot);
+      m.lights[a.model] = light ? light : "";
+      m.slots[a.model] = d.slot;
     }
   }
   return m;
@@ -108,10 +113,9 @@ inline void Put32(const GuestBytes& g, uint32_t a, uint32_t v) {
 }  // namespace detail
 
 // SetUpSuits, after Apply, only when the colour entries were installed and their rows are in the tables.
-inline void Install(const ByModel& by_model, const std::array<std::string, 256>& names = {}) {
+inline void Install(const RowMap& rows) {
   Rows& s = detail::State();
-  s.by_model = by_model;
-  s.names = names;
+  static_cast<RowMap&>(s) = rows;
   s.installed = true;
   detail::InstalledFlag().store(true, std::memory_order_release);
 }
@@ -119,6 +123,10 @@ inline bool Installed() { return detail::InstalledFlag().load(std::memory_order_
 // The slot name of a model's row ("alpha_red") in `rows`, empty for a model with none or when `rows` is not installed.
 inline std::string RowName(const Rows& rows, uint32_t model) {
   return rows.installed && model < 256 ? rows.names[model] : std::string();
+}
+// The slot whose teleport light a model uses, as RowName: empty for a model that keeps the game's light.
+inline std::string LightName(const Rows& rows, uint32_t model) {
+  return rows.installed && model < 256 ? rows.lights[model] : std::string();
 }
 // The slot name of a model's row ("alpha_red"), empty for a model with none.
 inline std::string RowName(uint32_t model) { return Installed() ? RowName(detail::State(), model) : std::string(); }

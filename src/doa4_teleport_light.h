@@ -436,9 +436,10 @@ class FighterScope {
 
 // D6: the recipe index of `fighter`'s light: her load slot (alpha_colours::SlotForPlayer: the player record for fighters
 // 0 and 1, which in Tag holds the active partner's slot, ruling TC35) -> the model that slot has loaded, when it is a
-// model (< 256) and the load row's character is 16 -> the model's slot name in `rows` (RowName) -> a name with an Alpha
-// recipe (colourgen::AlphaRecipeFor) -> its position among colour_costumes::Slots() rows with character 16 (red 0,
-// blue 1, lilac 2). So the light has a recipe exactly when the outline has a row (BeginFighterDraw's lookup).
+// model (< 256) and the load row's character is 16 -> the slot whose light the model uses, in `rows` (LightName) -> a
+// name with an Alpha recipe (colourgen::AlphaRecipeFor) -> its position among colour_costumes::Slots() rows with
+// character 16 (red 0, blue 1, lilac 2, light blue 3, fallen angel 4: below kAlphaRecipeStride). A costume that borrows a
+// colour's light has that colour's index; one with a row for the outline and no light of ours keeps the game's light.
 inline std::optional<uint32_t> RecipeIndexFor(const GuestBytes& g, uint32_t fighter, const alpha_colours::Rows& rows) {
   const uint32_t slot = alpha_colours::SlotForPlayer(g, fighter);
   const uint32_t model = alpha_colours::ModelForPlayer(g, fighter);
@@ -446,7 +447,7 @@ inline std::optional<uint32_t> RecipeIndexFor(const GuestBytes& g, uint32_t figh
   if (g.Read(costumes::kLoadSlots + costumes::kLoadSlotBytes * slot + alpha_colours::kRowCharacter) !=
       alpha_colours::kAlphaCharacter)
     return std::nullopt;
-  const std::string name = alpha_colours::RowName(rows, model);
+  const std::string name = alpha_colours::LightName(rows, model);
   if (name.empty() || !colourgen::AlphaRecipeFor(name)) return std::nullopt;
   uint32_t index = 0;
   for (const colour_costumes::SlotDef& d : colour_costumes::Slots()) {
@@ -458,7 +459,7 @@ inline std::optional<uint32_t> RecipeIndexFor(const GuestBytes& g, uint32_t figh
 }
 
 // The inverse of RecipeIndexFor's index: the recipe of the index-th colour_costumes::Slots() row with character 16
-// (colourgen::AlphaRecipeFor of its name), nullopt past the last one.
+// (colourgen::AlphaRecipeFor of its name), nullopt for a row without a recipe of its own and past the last one.
 inline std::optional<colourgen::AlphaRecipe> RecipeForIndex(uint32_t index) {
   uint32_t i = 0;
   for (const colour_costumes::SlotDef& d : colour_costumes::Slots()) {

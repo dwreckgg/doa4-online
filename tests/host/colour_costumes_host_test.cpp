@@ -9,10 +9,12 @@
 // and MakeMissing against the same synthetic folders with a test generator; each of those tests prints "-- <its name>"
 // when it starts. With the image, the source files of colourgen::kSources are looked up in its file table. And the
 // decisions the app's wiring reads (same header): RowsOn, MustRefuse, FreeBytesFrom, IsPassingNote, RefusalMessage.
+// How often a file is hashed is counted through SourcesHashed (doa4_colour_costumes_internal.h).
 // Set but unusable, a tier FAILS. No game byte and no colour file is in this repository. Built and run by
 // run_colour_costumes_test.bat. Prints "colour_costumes: N checks run" before its verdict line.
 
 #include "../../src/doa4_colour_costumes.h"
+#include "../../src/doa4_colour_costumes_internal.h"
 #include "../../src/doa4_colour_make.h"
 #include "../../src/doa4_colourgen.h"
 
@@ -24,7 +26,6 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
-#include <initializer_list>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -49,6 +50,7 @@
 #include "../../src/doa4_suits_picks.h"
 #include "../../src/doa4_tweaks.h"
 #include "../../src/doa4_utf8.h"
+#include "costume_file_pins.h"
 #include "doa4_test_image.h"
 
 #include <exception>
@@ -77,8 +79,9 @@ static const doa4_test::CostumeImage* g_image = nullptr;
 
 // ---- fixtures ---------------------------------------------------------------------------------------------------------
 
-// The ledger (Task 2's value table, printed by a script from it): name, character, replaces, tpr_file, cat_file,
-// stand_in_file, size, SHA-1. Written here on its own, so a changed number in the module is a failure.
+// The ledger (Task 2's value table, printed by a script from it; the ten Christmas costumes from their own plan): name,
+// character, replaces, tpr_file, cat_file, stand_in_file, size, SHA-1. Written here on its own, so a changed number in the
+// module is a failure.
 struct LedgerRow {
   const char* name;
   int character, replaces, tpr_file, cat_file, stand_in_file;
@@ -95,7 +98,20 @@ static const LedgerRow kLedger[kSlotCount] = {
     {"spartan_h2_cyan", 18, -1, 1293, 448, 447, 18741248ull, "9dde70ca7fc656da0e4026e6c2b0d9d9cc7c5c50"},
     {"alpha_light_blue", 16, -1, 1294, 428, 427, 3758080ull, "4c7ac74e90aa15962bb07c0b5f145e38374683f1"},
     {"alpha_fallen_angel", 16, -1, 1295, 428, 427, 3758080ull, "42e1656dbf561f0e01e5c21f69550d8ff9cc2ffb"},
+    {"spartan_santa", 18, -1, 1296, 436, 435, 19195904ull, "0d2cbd6916462f6fc2cd0ccdd4b5d7cd3dbb09ea"},
+    {"spartan_tree", 18, -1, 1297, 436, 435, 19101696ull, "fa6d637d384392184df434dc6398d41c913f7ff0"},
+    {"spartan_sweater", 18, -1, 1298, 436, 435, 18741248ull, "6092727b3385becaaa7fd9e451751acbde29201e"},
+    {"spartan_nutcracker", 18, -1, 1299, 436, 435, 18741248ull, "f4a453b4ebab74f96d1f8f4677cef05c005d4422"},
+    {"alpha_santa", 16, -1, 1300, 428, 427, 3897344ull, "4ab1dc121401472b86aa0741c2d10e9ea0600f60"},
+    {"alpha_candy_cane", 16, -1, 1301, 428, 427, 3758080ull, "9fd5d50f58dfeeda5db0b1342f94454aa87af3c2"},
+    {"alpha_evergreen", 16, -1, 1302, 428, 427, 3758080ull, "2f2f1ea2154dc7a2a3e70abb4e318ad1a36e6892"},
+    {"alpha_snow_queen", 16, -1, 1303, 428, 427, 3758080ull, "12faf57f13a4e300b7624d645d0f4e36ff1a13cf"},
+    {"alpha_tree_lights", 16, -1, 1304, 428, 427, 3758080ull, "751d9e3a4fe2e69a713742120f52295dc4db4f68"},
+    {"alpha_rudolph", 16, -1, 1305, 428, 427, 4503552ull, "7e317fafffb39366989ec7a776f72d276fb54732"},
 };
+// The first of the ten Christmas costumes (made with the art pack), and the first of Alpha's among them.
+static constexpr size_t kFirstArt = 9, kFirstAlphaArt = 13;
+static_assert(kSlotCount == 19);
 // The retail stand-in entries (chrthree.afs of the game folder), from the same ledger: stand-in file, size, SHA-1.
 struct StandInRow {
   int file;
@@ -112,14 +128,28 @@ static const StandInRow kStandInLedger[kSlotCount] = {
     {447, 18741248ull, "9c4fc2f8019a2b12a1c5bfd9374a4d2d8f1b40ea"},
     {427, 3758080ull, "b2d94ab7b1da6d4ccdf0e136140d58216639a209"},
     {427, 3758080ull, "b2d94ab7b1da6d4ccdf0e136140d58216639a209"},
+    {435, 18741248ull, "623593d063db61591fde91a3c12e28eba768e24a"},
+    {435, 18741248ull, "623593d063db61591fde91a3c12e28eba768e24a"},
+    {435, 18741248ull, "623593d063db61591fde91a3c12e28eba768e24a"},
+    {435, 18741248ull, "623593d063db61591fde91a3c12e28eba768e24a"},
+    {427, 3758080ull, "b2d94ab7b1da6d4ccdf0e136140d58216639a209"},
+    {427, 3758080ull, "b2d94ab7b1da6d4ccdf0e136140d58216639a209"},
+    {427, 3758080ull, "b2d94ab7b1da6d4ccdf0e136140d58216639a209"},
+    {427, 3758080ull, "b2d94ab7b1da6d4ccdf0e136140d58216639a209"},
+    {427, 3758080ull, "b2d94ab7b1da6d4ccdf0e136140d58216639a209"},
+    {427, 3758080ull, "b2d94ab7b1da6d4ccdf0e136140d58216639a209"},
 };
+// The second source of Spartan's four Christmas costumes: the metal under the paint (also spartan_h3_pink's source).
+static const StandInRow kMetalLedger = {439, 18741248ull, "2f8b20c08c23ec96635bbc10d042c77260e27062"};
 // Task 1B's proven avt.afs entries (files 914 + entry), the ones assigned to the slots.
-static constexpr uint32_t kProvenFirst = 373, kProvenLast = 381;
+static constexpr uint32_t kProvenFirst = 373, kProvenLast = 391;
 static constexpr uint32_t kAvtFirstFile = 914;
 // Where Task 2 mapped the chrthree files: (file, entry); the pink/orchid plan's Task 3 put pink on COS. 3 (439/440 =
-// entries 34/35) in place of h3_red's COS. 5 (443/444).
-static const std::map<int, uint32_t> kChrthreeEntry = {{427, 22}, {428, 23}, {437, 32}, {438, 33}, {439, 34},
-                                                       {440, 35}, {445, 40}, {446, 41}, {447, 42}, {448, 43}};
+// entries 34/35) in place of h3_red's COS. 5 (443/444). 435/436 is Spartan's COS. 1.
+static const std::map<int, uint32_t> kChrthreeEntry = {{427, 22}, {428, 23}, {435, 30}, {436, 31}, {437, 32}, {438, 33},
+                                                       {439, 34}, {440, 35}, {445, 40}, {446, 41}, {447, 42}, {448, 43}};
+// The order library::Order lists the slots in: by character, each one's in the table's order.
+static const size_t kOrderIdx[kSlotCount] = {0, 1, 2, 7, 8, 13, 14, 15, 16, 17, 18, 3, 4, 5, 6, 9, 10, 11, 12};
 
 struct FakeGuest {
   std::map<uint32_t, uint8_t> bytes;
@@ -250,11 +280,43 @@ static void PrintNotes(const char* test, const Status& s) {
 }
 
 // The synthetic stand-in entries' bytes (distinct per entry), and each slot's synthetic colour file (distinct per slot).
-static std::vector<uint8_t> StandInBytes(uint32_t entry) { return Content(int(100 + entry), 3000 + 11 * entry); }
-// A colour file has the size of its slot's stand-in entry (a stand-in of another size is not usable: the rule in Load);
-// the seed differs, so its bytes differ from the stand-in's and from every other slot's.
-static std::vector<uint8_t> StandInFor(size_t slot);
-static std::vector<uint8_t> ColourBytes(size_t slot) { return Content(int(1 + slot), StandInFor(slot).size()); }
+// Spartan's COS. 1 (entry 30, under her Christmas costumes) is as long as the longest of her other bodies: each of her
+// colours fits in a slot made from it, as in the game, where all five have one size.
+static std::vector<uint8_t> StandInBytes(uint32_t entry) {
+  return Content(int(100 + entry), 3000 + 11 * (entry == 30 ? 42 : entry));
+}
+// The entry a slot is made from, which is its stand-in too.
+static std::vector<uint8_t> SourceBytes(size_t slot) {
+  const auto it = kChrthreeEntry.find(Slots()[slot].stand_in_file);
+  return it == kChrthreeEntry.end() ? std::vector<uint8_t>() : StandInBytes(it->second);
+}
+// The second source: Spartan's four Christmas costumes only.
+static std::vector<uint8_t> MetalBytes(size_t slot) {
+  return slot >= kFirstArt && slot < kFirstAlphaArt ? StandInBytes(34) : std::vector<uint8_t>();
+}
+// A colour file is as big as its slot's stand-in entry, except where the real one is bigger too (both Santas, the Tree
+// and Rudolph); the seed differs, so its bytes differ from the stand-in's and from every other slot's.
+static size_t Grows(size_t slot) { return slot == 9 ? 700 : slot == 10 ? 400 : slot == 13 ? 300 : slot == 18 ? 900 : 0; }
+static std::vector<uint8_t> ColourBytes(size_t slot) { return Content(int(1 + slot), SourceBytes(slot).size() + Grows(slot)); }
+// The bytes a slot without a good file is served: its stand-in entry, then zeros up to the slot's size.
+static std::vector<uint8_t> StandInFor(size_t slot) {
+  std::vector<uint8_t> bytes = SourceBytes(slot);
+  bytes.resize(bytes.size() + Grows(slot), 0);
+  return bytes;
+}
+// The bytes of a slot that shows the file of another one (`lender`): those, then zeros up to its own size.
+static std::vector<uint8_t> BorrowedBytes(size_t slot, size_t lender) {
+  std::vector<uint8_t> bytes = ColourBytes(lender);
+  const size_t size = ColourBytes(slot).size();
+  CHECK(bytes.size() <= size);  // never cut off
+  bytes.resize(size, 0);
+  return bytes;
+}
+static std::set<size_t> SlotsFrom(size_t first) {
+  std::set<size_t> out;
+  for (size_t i = first; i < kSlotCount; ++i) out.insert(i);
+  return out;
+}
 
 // Slots() with each size and SHA-1 replaced by the synthetic file's (the file numbers stay the real ones).
 static const SlotTable& TestSlots() {
@@ -309,22 +371,23 @@ struct World {
   fs::path File(size_t slot) const { return colours / (std::string(Slots()[slot].name) + ".tpr"); }
 };
 
-// The stand-in bytes slot i must be served (its stand-in file's synthetic entry).
-static std::vector<uint8_t> StandInFor(size_t slot) {
-  const auto it = kChrthreeEntry.find(Slots()[slot].stand_in_file);
-  return it == kChrthreeEntry.end() ? std::vector<uint8_t>() : StandInBytes(it->second);
+static const std::set<size_t> kSpartanSlots = {3, 4, 5, 6, 9, 10, 11, 12};
+static void RemoveFiles(const World& w, const std::set<size_t>& slots) {
+  for (const size_t i : slots) CHECK(fs::remove(w.File(i)));
 }
 
-// Every slot: listed in order, from its file (stand_in false, the colour bytes) unless `stand_ins` names it.
-static void CheckSlots(const Status& s, const std::set<size_t>& stand_ins) {
+// Every slot: listed in order, from its file (stand_in false, the colour bytes) unless `stand_ins` names it, or `borrowed`
+// does: slot -> the slot whose file it shows.
+static void CheckSlots(const Status& s, const std::set<size_t>& stand_ins, const std::map<size_t, size_t>& borrowed = {}) {
   CHECK(s.slots.size() == kSlotCount);
   for (size_t i = 0; i < kSlotCount && i < s.slots.size(); ++i) {
     const LoadedSlot& l = s.slots[i];
     CHECK(l.def == &TestSlots()[i]);
-    const bool want_stand_in = stand_ins.count(i) != 0;
+    const auto lender = borrowed.find(i);
+    const bool want_stand_in = stand_ins.count(i) != 0 || lender != borrowed.end();
     CHECK(l.stand_in == want_stand_in);
     if (want_stand_in) {
-      CHECK(Holds(l.tpr, StandInFor(i)));
+      CHECK(Holds(l.tpr, lender != borrowed.end() ? BorrowedBytes(i, lender->second) : StandInFor(i)));
       CHECK(!Holds(l.tpr, ColourBytes(i)));
     } else {
       CHECK(Holds(l.tpr, ColourBytes(i)));
@@ -342,7 +405,7 @@ static void TestLoadAllGood() {
   CHECK(s.usable);
   CHECK(s.notes.empty());
   CheckSlots(s, {});
-  CHECK(s.Summary() == "colour costumes: 9 slots, 9 from files, 0 stand-ins");
+  CHECK(s.Summary() == "colour costumes: 19 slots, 19 from files, 0 stand-ins");
   // Every slot is a table row, in order.
   const std::vector<costumes::Extra> extras = TableExtras(s);
   CHECK(extras.size() == kSlotCount);
@@ -368,8 +431,8 @@ static void TestLoadNoFolder() {
   PrintNotes("TestLoadNoFolder", s);
   CHECK(s.usable);
   CHECK(s.notes.size() == 1);
-  CheckSlots(s, {0, 1, 2, 3, 4, 5, 6, 7, 8});
-  CHECK(s.Summary() == "colour costumes: 9 slots, 0 from files, 9 stand-ins");
+  CheckSlots(s, SlotsFrom(0));
+  CHECK(s.Summary() == "colour costumes: 19 slots, 0 from files, 19 stand-ins");
   // Every slot is still listed, each overlaid with its stand-in.
   CHECK(TableExtras(s).size() == kSlotCount);
   const auto r = Replacements(s, g.guest);
@@ -386,12 +449,12 @@ static void TestLoadNoManifest() {
   CHECK(s.usable);
   CHECK(s.notes.size() == 1);
   CHECK(Contains(NoteAt(s, 0), "manifest.txt"));
-  CheckSlots(s, {0, 1, 2, 3, 4, 5, 6, 7, 8});
+  CheckSlots(s, SlotsFrom(0));
   // A manifest past the size limit is unreadable too.
   WriteText(w.colours / "manifest.txt", std::string(size_t(kManifestLimit) + 1, '#'));
   const Status big = Load(TestSlots(), w.colours, w.game, g.guest);
   CHECK(big.usable && big.notes.size() == 1);
-  CheckSlots(big, {0, 1, 2, 3, 4, 5, 6, 7, 8});
+  CheckSlots(big, SlotsFrom(0));
 }
 
 static void TestLoadWrongSize() {
@@ -447,13 +510,14 @@ static void TestStandInUnreadable() {
     CHECK(Contains(s.Summary(), "not installed"));
   }
   {
-    // One slot needs its stand-in, and its entry (40, spartan_h3_orchid's) is past the archive's end; the others are good.
+    // Spartan has no file, and one of her slots' entries (40, spartan_h3_orchid's) is past the archive's end. Alpha's files
+    // are good, and pink before it has its stand-in: neither is shown in orchid's place.
     World w(40);
-    fs::remove(w.File(4));
+    RemoveFiles(w, kSpartanSlots);
     const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
     PrintNotes("TestStandInUnreadable (b)", s);
     CHECK(!s.usable);
-    CHECK(s.notes.size() == 2);  // the missing file, then the stand-in
+    CHECK(s.notes.size() == kSpartanSlots.size() + 1);  // the missing files, then the stand-in
     CHECK(NotesNaming(s, "spartan_h3_orchid") == 2);
     CHECK(TableExtras(s).empty());
     CHECK(Replacements(s, g.guest).empty());
@@ -468,7 +532,7 @@ static void TestStandInUnreadable() {
   {
     // A stand-in file number with no location (past the file table): that slot has no bytes.
     World w;
-    fs::remove(w.File(6));
+    RemoveFiles(w, kSpartanSlots);
     SlotTable t = TestSlots();
     t[6].stand_in_file = 1700;
     const Status s = Load(t, w.colours, w.game, g.guest);
@@ -608,8 +672,41 @@ static void TestAlphaRows() {
         light_blue->refract[2] == 2.35f && light_blue->outline[3] == 10.0f);
   CHECK(fallen_angel && fallen_angel->refract[0] == 0.18f && fallen_angel->refract[1] == 0.03f &&
         fallen_angel->refract[2] == 0.32f && fallen_angel->outline[3] == 10.0f);
-  for (Slot sp : {Slot::kSpartanH3Pink, Slot::kSpartanH3Orchid, Slot::kSpartanH2Orange, Slot::kSpartanH2Cyan}) {
-    CHECK(!AlphaRowFor(sp).has_value());
+  // The Christmas costumes: the user's settled try-out rows (the first one of a costume whose colour changes).
+  struct Want {
+    Slot slot;
+    float refract[3], outline[3];
+  };
+  static const Want kWant[] = {
+      {Slot::kAlphaSanta, {1.10f, 0.16f, 0.18f}, {0.80f, 0.78f, 0.80f}},
+      {Slot::kAlphaCandyCane, {2.05f, 1.75f, 1.80f}, {0.95f, 0.05f, 0.09f}},
+      {Slot::kAlphaEvergreen, {0.15f, 0.82f, 0.28f}, {0.90f, 0.50f, 0.05f}},
+      {Slot::kAlphaSnowQueen, {1.10f, 1.75f, 2.45f}, {0.42f, 0.58f, 0.78f}},
+      {Slot::kAlphaTreeLights, {1.15f, 0.15f, 0.17f}, {0.90f, 0.12f, 0.12f}},
+      {Slot::kAlphaRudolph, {0.50f, 0.29f, 0.14f}, {0.95f, 0.64f, 0.30f}},
+  };
+  for (const Want& want : kWant) {
+    const auto row = AlphaRowFor(want.slot);
+    CHECK(row.has_value());
+    if (!row) continue;
+    CHECK(std::equal(want.refract, want.refract + 3, row->refract) && row->refract[3] == 0.4f);
+    CHECK(std::equal(want.outline, want.outline + 3, row->outline) && row->outline[3] == 10.0f);
+  }
+  // Every Alpha slot has a row (RowsByModel skips a model without one), no Spartan slot has.
+  for (const SlotDef& d : Slots()) CHECK(AlphaRowFor(d.slot).has_value() == (d.character == 16));
+}
+
+// The teleport light: one of the five recipes (colourgen::AlphaRecipeFor's names) for eight of Alpha's slots, the game's own
+// light for the rest.
+static void TestLightSlots() {
+  static const char* const kLight[kSlotCount] = {
+      "alpha_red", "alpha_blue", "alpha_lilac", nullptr, nullptr, nullptr, nullptr, "alpha_light_blue", "alpha_fallen_angel",
+      nullptr, nullptr, nullptr, nullptr,                                    // Spartan's four
+      "alpha_red", "alpha_red", nullptr, "alpha_light_blue", nullptr, nullptr};  // Santa, Candy Cane, _, Snow Queen, _, _
+  for (size_t i = 0; i < kSlotCount; ++i) {
+    const char* light = LightSlotFor(Slots()[i].slot);
+    CHECK((light == nullptr) == (kLight[i] == nullptr));
+    if (light && kLight[i]) CHECK(std::string(light) == kLight[i]);
   }
 }
 
@@ -642,6 +739,7 @@ static void TestNoCostumeNamesSafeFile() {
 static void TestSlotTableValues() {
   const SlotTable& t = Slots();
   std::set<std::string> names;
+  std::set<uint16_t> tpr_files;
   for (size_t i = 0; i < kSlotCount; ++i) {
     const SlotDef& d = t[i];
     const LedgerRow& want = kLedger[i];
@@ -658,11 +756,22 @@ static void TestSlotTableValues() {
     // number or -1.
     CHECK(d.character == 16 || d.character == 18);
     CHECK(d.replaces >= -1);
-    // A file number in Task 1B's proven set (files 1287-1293).
+    // A file number in the proven set (files 1287-1305).
     CHECK(d.tpr_file >= kAvtFirstFile + kProvenFirst && d.tpr_file <= kAvtFirstFile + kProvenLast);
     if (d.name) names.insert(d.name);
+    tpr_files.insert(d.tpr_file);
   }
   CHECK(names.size() == kSlotCount);
+  CHECK(tpr_files.size() == kSlotCount);  // two slots on one entry would show the same costume
+  // The ten made with the art pack: the sizes and SHA-1s costume_art_host_test.cpp checks a finished file against.
+  CHECK(std::size(costume_file_pins::kRealCostumes) == kSlotCount - kFirstArt);
+  for (size_t i = kFirstArt; i < kSlotCount; ++i) {
+    const costume_file_pins::RealCostume& pin = costume_file_pins::kRealCostumes[i - kFirstArt];
+    CHECK(t[i].name != nullptr && std::string(t[i].name) == pin.slot && t[i].size == pin.bytes && t[i].sha1 != nullptr &&
+          std::string(t[i].sha1) == pin.sha1);
+    // Any colour of the same character is short enough to be shown in its place (Load, when the stand-in cannot be served).
+    for (size_t c = 0; c < kFirstArt; ++c) CHECK(t[c].character != t[i].character || t[c].size <= t[i].size);
+  }
   // F19: no slot's character has a costume box (CarrySuits matches a box by its list-pointer patch kCostumeList + 4c).
   std::set<int> box_characters;
   for (const doa4::tweaks::Tweak& tw : doa4::tweaks::AllTweaks()) {
@@ -684,8 +793,8 @@ static void TestSlotTableValues() {
 static void TestSlotTableOnImage() {
   FakeGuest g = ImageGuest();
   const SlotTable& t = Slots();
-  static const uint32_t kCatEntry[kSlotCount] = {23, 23, 23, 35, 41, 33, 43, 23, 23};
-  static const uint32_t kStandInEntry[kSlotCount] = {22, 22, 22, 34, 40, 32, 42, 22, 22};
+  static const uint32_t kCatEntry[kSlotCount] = {23, 23, 23, 35, 41, 33, 43, 23, 23, 31, 31, 31, 31, 23, 23, 23, 23, 23, 23};
+  static const uint32_t kStandInEntry[kSlotCount] = {22, 22, 22, 34, 40, 32, 42, 22, 22, 30, 30, 30, 30, 22, 22, 22, 22, 22, 22};
   for (size_t i = 0; i < kSlotCount; ++i) {
     const auto tpr = costumes::FileLocation(g.guest, t[i].tpr_file);
     const auto cat = costumes::FileLocation(g.guest, t[i].cat_file);
@@ -865,9 +974,10 @@ static void TestManifestGrains() {
 // Spartan pink/orchid plan, Review Focus 1: a colour folder made for the OLD table (its manifest names spartan_h3_red and
 // spartan_h3_blue, the two slots Pink and Orchid replaced) beside the new table. Those two lines are unknown slots (one
 // note each, ignored), the two new slots have no line and show their stand-ins (the new bases' retail entries 34 and 40),
-// the other five load. The old files hold bytes the new slots WOULD accept, so only the name rule refuses them; the
-// folder holds no file under a new name (as the play copy's old folder). Mutants (task-3-report.md): an unknown
-// "spartan_h3_" name falling to the first such slot, and a slot with no line taking the file on its own line number.
+// as does every slot added since; the other five load. The old files hold bytes the new slots WOULD accept, so only the
+// name rule refuses them; the folder holds no file under a new name (as the play copy's old folder). Mutants
+// (task-3-report.md): an unknown "spartan_h3_" name falling to the first such slot, and a slot with no line taking the
+// file on its own line number.
 static void TestOldManifestBesideNewTable() {
   World w;
   FakeGuest g = PlantedGuest();
@@ -891,13 +1001,15 @@ static void TestOldManifestBesideNewTable() {
   const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
   PrintNotes("old manifest", s);
   CHECK(s.usable);
-  CHECK(s.notes.size() == 6);
+  CHECK(s.notes.size() == 2 + kSlotCount - 5);
   CHECK(NoteAt(s, 0) == "manifest line 4 ignored (no colour slot is called spartan_h3_red)");
   CHECK(NoteAt(s, 1) == "manifest line 5 ignored (no colour slot is called spartan_h3_blue)");
   CHECK(NoteAt(s, 2) == "spartan_h3_pink: no manifest line; stand-in");
   CHECK(NoteAt(s, 3) == "spartan_h3_orchid: no manifest line; stand-in");
-  CHECK(s.Summary() == "colour costumes: 9 slots, 5 from files, 4 stand-ins");
-  CheckSlots(s, {3, 4, 7, 8});
+  CHECK(s.Summary() == "colour costumes: 19 slots, 5 from files, 14 stand-ins");
+  std::set<size_t> stand_ins = SlotsFrom(7);
+  stand_ins.insert({3, 4});
+  CheckSlots(s, stand_ins);
   // The stand-ins are the new bases' retail entries (pink: COS. 3 = entry 34, orchid: COS. 6 = entry 40), not h3_red's
   // COS. 5 (entry 38).
   CHECK(s.slots.size() == kSlotCount && Holds(s.slots[3].tpr, StandInBytes(34)) && Holds(s.slots[4].tpr, StandInBytes(40)));
@@ -992,7 +1104,7 @@ static void TestNotInstalledNoExtras() {
 }
 
 // Second half, on the image: Apply as SetUpSuits calls it, with one swimsuit (Kasumi, appended, so Apply runs whatever
-// the colours do). Not installed: no record, list entry or Applied row for Alpha (16) or Spartan (18); installed: all seven.
+// the colours do). Not installed: no record, list entry or Applied row for Alpha (16) or Spartan (18); installed: every slot.
 static void TestNotInstalledNoRecords() {
   World w;
   FakeGuest planted = PlantedGuest();
@@ -1017,8 +1129,8 @@ static void TestNotInstalledNoRecords() {
     }
     CHECK(kasumi_rows == 1);  // Apply ran
     CHECK(rows_16_18 == (installed ? kSlotCount : 0));
-    CHECK(r.guard.records[16] == (installed ? 5u : 2u));
-    CHECK(r.guard.records[18] == (installed ? 12u : 8u));
+    CHECK(r.guard.records[16] == (installed ? 13u : 2u));  // her eleven slots (red's too: it only takes over a list entry)
+    CHECK(r.guard.records[18] == (installed ? 16u : 8u));
     // Not installed: Alpha's and Spartan's list words, counts and record blocks are the image's; installed: all moved.
     const FakeGuest image = ImageGuest();
     for (const uint32_t c : {16u, 18u}) {
@@ -1031,8 +1143,8 @@ static void TestNotInstalledNoRecords() {
       CHECK(same == !installed);
     }
     CHECK(doa4::costume_lists::Read(g.guest, 5).maximum == doa4::costume_lists::Read(image.guest, 5).maximum + 1);
-    CHECK(costumes::CountSuits(r.applied)[16] == (installed ? 2 : 0));
-    CHECK(costumes::CountSuits(r.applied)[18] == (installed ? 4 : 0));
+    CHECK(costumes::CountSuits(r.applied)[16] == (installed ? 10 : 0));
+    CHECK(costumes::CountSuits(r.applied)[18] == (installed ? 8 : 0));
   }
 }
 
@@ -1065,8 +1177,8 @@ static void TestAppendedModels() {
   for (const auto& [c, models] : costumes::AppendedModels(applied)) CHECK(models.size() == counts[c]);
 }
 
-// The same on the image, after Apply with the real slot table's rows: Alpha 3, 4 (red's model 2 replaced COS. 2), Spartan
-// 8-11.
+// The same on the image, after Apply with the real slot table's rows: Alpha 3 to 12 (red's model 2 replaced COS. 2),
+// Spartan 8 to 15.
 static void TestAppendedModelsOnImage() {
   World w;
   FakeGuest planted = PlantedGuest();
@@ -1074,7 +1186,8 @@ static void TestAppendedModelsOnImage() {
   FakeGuest g = ImageGuest();
   const costumes::ApplyResult r = costumes::Apply(g.guest, g.alloc, TableExtras(colours), {});
   CHECK(r.applied.size() == kSlotCount && r.refused.empty());
-  const std::map<uint32_t, std::vector<uint8_t>> want = {{16, {3, 4}}, {18, {8, 9, 10, 11}}};
+  const std::map<uint32_t, std::vector<uint8_t>> want = {{16, {3, 4, 5, 6, 7, 8, 9, 10, 11, 12}},
+                                                         {18, {8, 9, 10, 11, 12, 13, 14, 15}}};
   CHECK(costumes::AppendedModels(r.applied) == want);
 }
 
@@ -1138,12 +1251,16 @@ static void TestLibraryEntries() {
   }
   CHECK(identities.size() == kSlotCount);
   // The ledger's values (kLedger above): Alpha red takes over costume 1, the others append; Alpha's records keep her retail
-  // cat 428, each Spartan slot its built-on slot's cat (440, 446, 438, 448), never its own tpr file number.
+  // cat 428, each Spartan slot its built-on slot's cat (440, 446, 438, 448; the Christmas ones 436), never its own tpr file
+  // number.
   if (entries.size() == kSlotCount) {
     CHECK(entries[0].replaces == 1 && entries[1].replaces == -1 && entries[2].replaces == -1);
     CHECK(entries[0].retail_cat == 428 && entries[1].retail_cat == 428 && entries[2].retail_cat == 428);
     CHECK(entries[3].retail_cat == 440 && entries[4].retail_cat == 446 && entries[5].retail_cat == 438 &&
           entries[6].retail_cat == 448);
+    for (size_t i = 7; i < kSlotCount; ++i) {
+      CHECK(entries[i].retail_cat == (i >= kFirstArt && i < kFirstAlphaArt ? 436 : 428));
+    }
     for (size_t i = 3; i < kSlotCount; ++i) CHECK(entries[i].replaces == -1 && entries[i].retail_cat != TestSlots()[i].tpr_file);
   }
   // Held: one source per slot, the same costume as its Entry; slot 2's reads its stand-in's bytes, not the wrong file's.
@@ -1162,13 +1279,12 @@ static void TestLibraryEntries() {
   CHECK(layout.list.size() == kSlotCount && layout.refused.empty());
   const std::vector<afs::Appended> appended = layout.AppendedEntries(held);
   CHECK(appended.size() == 4 * kSlotCount);
-  static const size_t kOrderIdx[kSlotCount] = {0, 1, 2, 7, 8, 3, 4, 5, 6};
   for (size_t k = 0; k < kSlotCount && 4 * k + 3 < appended.size(); ++k) {
     const size_t sidx = kOrderIdx[k];
     CHECK(Holds(appended[4 * k].data, sidx == 2 ? StandInFor(2) : ColourBytes(sidx)));
     CHECK(!appended[4 * k + 1].data && !appended[4 * k + 2].data && !appended[4 * k + 3].data);
   }
-  // No folder at all: every slot served by its stand-in, all seven listed and held.
+  // No folder at all: every slot served by its stand-in, all listed and held.
   World none;
   const Status all_stand_in = Load(TestSlots(), none.root / "no_such_folder", none.game, g.guest);
   CHECK(all_stand_in.usable);
@@ -1245,8 +1361,13 @@ static void TestAppliedRows() {
 }
 
 // On the image, the lobby's rows (Order + TableRows) through Apply as the lobby calls it (bounded records, ruling C64):
-// Alpha red takes over COS. 2's list entry (model 2) and her maximum grows by blue and lilac only; Spartan has four more;
+// Alpha red takes over COS. 2's list entry (model 2) and her maximum grows by the others only; Spartan has eight more;
 // a character with colour slots and a library costume lists the slots first.
+static std::vector<size_t> InOrder(size_t n) {
+  std::vector<size_t> out(n);
+  for (size_t i = 0; i < n; ++i) out[i] = i;
+  return out;
+}
 static void TestLibraryRowsOnImage() {
   World w;
   FakeGuest planted = PlantedGuest();
@@ -1265,10 +1386,10 @@ static void TestLibraryRowsOnImage() {
     const costumes::ApplyResult r =
         costumes::Apply(g.guest, g.alloc, rows, {}, costumes::kMaxCostumesLimit, /*bounded_records=*/true);
     CHECK(r.applied.size() == kSlotCount && r.refused.empty() && r.errors.empty());
-    // library::Order groups by character (16 then 18): Alpha's 8 slots (models 2-9, costumes 1-8), then Spartan's 4.
-    static const size_t kOrderIdx[kSlotCount] = {0, 1, 2, 7, 8, 3, 4, 5, 6};
-    static const uint32_t kModel[kSlotCount] = {2, 3, 4, 5, 6, 8, 9, 10, 11};
-    static const uint32_t kCostume[kSlotCount] = {1, 2, 3, 4, 5, 7, 8, 9, 10};
+    // library::Order groups by character (16 then 18): Alpha's eleven slots are COS. 2 to 12 (costumes 1 to 11, counted
+    // from 0), Spartan's eight COS. 8 to 15 (costumes 7 to 14).
+    static const uint32_t kModel[kSlotCount] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 8, 9, 10, 11, 12, 13, 14, 15};
+    static const uint32_t kCostume[kSlotCount] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 7, 8, 9, 10, 11, 12, 13, 14};
     for (size_t i = 0; i < kSlotCount && i < r.applied.size(); ++i) {
       const costumes::Applied& a = r.applied[i];
       const SlotDef& slot = Slots()[kOrderIdx[i]];
@@ -1279,8 +1400,8 @@ static void TestLibraryRowsOnImage() {
     const doa4::costume_lists::Tables alpha = doa4::costume_lists::Read(g.guest, 16);
     const doa4::costume_lists::Tables spartan = doa4::costume_lists::Read(g.guest, 18);
     CHECK(g.guest.Read(alpha.list + red_index) == 2);       // COS. 2's list entry is the red model
-    CHECK(alpha.maximum == alpha_was.maximum + 4);          // four appended Alpha variants; red adds no costume
-    CHECK(spartan.maximum == spartan_was.maximum + 4);
+    CHECK(alpha.maximum == alpha_was.maximum + 10);         // ten appended Alpha variants; red adds no costume
+    CHECK(spartan.maximum == spartan_was.maximum + 8);
     // Red's record: the library's file number for k 0 (D2), Alpha's retail cat, no part.
     const uint32_t block = g.guest.ReadBe32(costumes::kModelTable + 8 * 16 + 4);
     const auto be16 = [&](uint32_t at) { return uint32_t(g.guest.Read(at)) << 8 | g.guest.Read(at + 1); };
@@ -1288,11 +1409,11 @@ static void TestLibraryRowsOnImage() {
     CHECK(be16(block + 8 * 2 + 4) == 0xFFFF && be16(block + 8 * 2 + 6) == 0xFFFF);
     // Every Applied maps back to its row (the routing the lobby keys its lines on), each a builtin entry.
     const std::vector<size_t> at = AppliedRows(rows, r.applied);
-    CHECK((at == std::vector<size_t>{0, 1, 2, 3, 4, 5, 6, 7, 8}));
+    CHECK(at == InOrder(kSlotCount));
     for (const size_t k : at) CHECK(k < layout.list.size() && layout.list[k].costume.source.empty());
   }
   {
-    // One library costume of Alpha's (her own head, so no head list is read): it follows her eight slots (D1).
+    // One library costume of Alpha's (her own head, so no head list is read): it follows her eleven slots (D1).
     library::Checked mine;
     mine.costume.character = 16;
     mine.costume.head = library::kOwnHead;
@@ -1306,10 +1427,11 @@ static void TestLibraryRowsOnImage() {
     const library::Layout layout = library::Order(LibraryEntries(colours), {mine});
     CHECK(layout.list.size() == kSlotCount + 1 && layout.refused.empty());
     static const char* kOrder[kSlotCount + 1] = {
-        "colour alpha_red",        "colour alpha_blue",      "colour alpha_lilac",
-        "colour alpha_light_blue", "colour alpha_fallen_angel", "lib_alpha",
-        "colour spartan_h3_pink",  "colour spartan_h3_orchid", "colour spartan_h2_orange",
-        "colour spartan_h2_cyan"};
+        "colour alpha_red",         "colour alpha_blue",         "colour alpha_lilac",      "colour alpha_light_blue",
+        "colour alpha_fallen_angel", "colour alpha_santa",       "colour alpha_candy_cane", "colour alpha_evergreen",
+        "colour alpha_snow_queen",  "colour alpha_tree_lights",  "colour alpha_rudolph",    "lib_alpha",
+        "colour spartan_h3_pink",   "colour spartan_h3_orchid",  "colour spartan_h2_orange", "colour spartan_h2_cyan",
+        "colour spartan_santa",     "colour spartan_tree",       "colour spartan_sweater",  "colour spartan_nutcracker"};
     for (size_t k = 0; k < layout.list.size() && k < kSlotCount + 1; ++k) CHECK(layout.list[k].costume.label == kOrder[k]);
     const std::vector<costumes::Extra> rows = layout.TableRows({});
     FakeGuest g = ImageGuest();
@@ -1317,12 +1439,12 @@ static void TestLibraryRowsOnImage() {
         costumes::Apply(g.guest, g.alloc, rows, {}, costumes::kMaxCostumesLimit, /*bounded_records=*/true);
     CHECK(r.applied.size() == kSlotCount + 1 && r.refused.empty());
     if (r.applied.size() == kSlotCount + 1) {
-      CHECK(r.applied[5].label == "lib_alpha" && r.applied[5].costume == 6 && r.applied[5].model == 7);
+      CHECK(r.applied[11].label == "lib_alpha" && r.applied[11].costume == 12 && r.applied[11].model == 13);
       CHECK(r.applied[0].replaced && r.applied[0].model == 2);
     }
-    CHECK(doa4::costume_lists::Read(g.guest, 16).maximum == alpha_was.maximum + 5);
+    CHECK(doa4::costume_lists::Read(g.guest, 16).maximum == alpha_was.maximum + 11);
     const std::vector<size_t> at = AppliedRows(rows, r.applied);
-    CHECK((at == std::vector<size_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}));
+    CHECK(at == InOrder(kSlotCount + 1));
     size_t builtin = 0;
     for (const size_t k : at) builtin += k < layout.list.size() && layout.list[k].costume.source.empty() ? 1 : 0;
     CHECK(builtin == kSlotCount);
@@ -1412,42 +1534,87 @@ static void WriteChrthree(const World& w, uint32_t count, const std::map<uint32_
   Write(w.game / "chrthree.afs", Archive(count, chr));
 }
 
-// A stand-in entry of another size than the slot's file is not usable (a slot record sized for the file would read past
-// it or short of it). The wrong version this excludes: Load serving whatever the archive holds at that entry.
-static void TestStandInWrongSizeNotUsable() {
-  std::printf("-- TestStandInWrongSizeNotUsable\n");
+// A stand-in entry shorter than the slot's file (Spartan's COS. 1 for her Santa costume, for example) is served as long as
+// the slot, with zeros after its own bytes. In the archive another entry's bytes follow it: they must never be served.
+static void TestStandInFilled() {
+  std::printf("-- TestStandInFilled\n");
   FakeGuest g = PlantedGuest();
-  const uint64_t size = TestSlots()[3].size;  // spartan_h3_pink: stand-in file 439, entry 34
-  std::vector<uint8_t> shorter = StandInBytes(34);
-  shorter.pop_back();
-  CHECK(shorter.size() + 1 == size);  // precondition: one byte short of the slot's size
-  {
+  struct Case {
+    size_t entry, slot;  // bytes
+  };
+  // The second one fills its last sector nearly to the end, so entry 35 begins inside the slot's size.
+  for (const Case c : {Case{100, 130}, Case{2040, 2100}, Case{130, 130}}) {
+    const std::vector<uint8_t> entry = Content(61, c.entry), file = Content(62, c.slot);
+    const std::string sha = Sha(file);
+    SlotTable t = TestSlots();  // spartan_h3_pink: stand-in file 439, entry 34
+    t[3].size = c.slot;
+    t[3].sha1 = sha.c_str();
     World w;
-    WriteChrthree(w, 48, {{34, shorter}});
+    WriteChrthree(w, 48, {{34, entry}});
     CHECK(fs::remove(w.File(3)));
-    const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
-    PrintNotes("TestStandInWrongSizeNotUsable", s);
-    const std::string want = "its stand-in is " + std::to_string(size - 1) + " bytes, not " + std::to_string(size);
-    CHECK(!s.usable);
-    CHECK(NotesNaming(s, want) == 1);
-    CHECK(s.notes.size() == 2 && Contains(NoteAt(s, 1), "spartan_h3_pink") && Contains(NoteAt(s, 1), "file 439") &&
-          Contains(NoteAt(s, 1), want));
-    CHECK(TableExtras(s).empty());
+    const Status s = Load(t, w.colours, w.game, g.guest);
+    PrintNotes("TestStandInFilled", s);
+    CHECK(s.usable && s.notes.size() == 1);  // the missing file; a filled stand-in is no fault
+    CHECK(s.slots[3].stand_in && s.slots[3].tpr);
+    if (!s.slots[3].tpr) continue;
+    const afs::Source& served = *s.slots[3].tpr;
+    CHECK(served.size() == c.slot);
+    std::vector<uint8_t> want = entry;
+    want.resize(c.slot, 0);
+    CHECK(Holds(s.slots[3].tpr, want));
+    // Every read inside the slot, whichever side of the entry's end it starts and stops on, into a buffer that is not zero.
+    size_t wrong = 0;
+    const size_t from = c.entry - 20;
+    for (size_t at = from; at <= c.slot; ++at) {
+      for (size_t n = 0; at + n <= c.slot; ++n) {
+        std::vector<uint8_t> got(n + 1, 0xEE);
+        const bool read = served.Read(at, got.data(), n);
+        wrong += read && std::equal(got.begin(), got.end() - 1, want.begin() + ptrdiff_t(at)) && got.back() == 0xEE ? 0 : 1;
+      }
+    }
+    CHECK(wrong == 0);
+    // Past the slot's end: refused, as the end of any other source.
+    uint8_t b[32] = {};
+    CHECK(!served.Read(c.slot, b, 1) && !served.Read(c.slot - 5, b, 6) && !served.Read(c.slot + 1, b, 0) &&
+          !served.Read(UINT64_MAX, b, 2));
   }
   {
-    // One byte longer: refused the same way (the rule is "differs", not "shorter").
-    std::vector<uint8_t> longer = StandInBytes(34);
-    longer.push_back(0);
+    // An archive cut off inside the entry: a read that needs the missing bytes fails, it is not filled with zeros.
+    const EntrySource cut(std::make_shared<afs::MemorySource>(Content(63, 80)), 0, 100);
+    const FilledSource filled(std::make_shared<EntrySource>(cut), 130);
+    uint8_t b[40] = {};
+    CHECK(filled.Read(100, b, 30) && filled.Read(0, b, 40) && !filled.Read(79, b, 40));
+  }
+}
+
+// A stand-in larger than the slot's file is refused: a slot record sized for the file would read it short. The wrong
+// version this excludes: Load serving whatever the archive holds at that entry. Spartan has no good file here, so there is
+// nothing to show instead (TestStandInBorrowed has the other case).
+static void TestStandInLongerNotUsable() {
+  std::printf("-- TestStandInLongerNotUsable\n");
+  FakeGuest g = PlantedGuest();
+  const uint64_t size = TestSlots()[3].size;  // spartan_h3_pink: stand-in file 439, entry 34
+  std::vector<uint8_t> longer = StandInBytes(34);
+  longer.push_back(0);
+  CHECK(longer.size() == size + 1);  // precondition: one byte more than the slot's size
+  {
     World w;
     WriteChrthree(w, 48, {{34, longer}});
-    CHECK(fs::remove(w.File(3)));
+    RemoveFiles(w, kSpartanSlots);
     const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
-    CHECK(!s.usable && NotesNaming(s, "its stand-in is " + std::to_string(size + 1) + " bytes, not " + std::to_string(size)) == 1);
+    PrintNotes("TestStandInLongerNotUsable", s);
+    const std::string want = "its stand-in is " + std::to_string(size + 1) + " bytes, more than " + std::to_string(size);
+    CHECK(!s.usable);
+    CHECK(s.notes.size() == kSpartanSlots.size() + 1);
+    const std::string last = s.notes.empty() ? std::string() : s.notes.back();
+    CHECK(Contains(last, "spartan_h3_pink") && Contains(last, "file 439") && Contains(last, want) &&
+          Contains(last, "no colour slot is installed"));
+    CHECK(TableExtras(s).empty());
   }
   {
     // Control: the same archive with the slot's good file present: the stand-in is never read.
     World w;
-    WriteChrthree(w, 48, {{34, shorter}});
+    WriteChrthree(w, 48, {{34, longer}});
     const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
     CHECK(s.usable && s.notes.empty());
     CheckSlots(s, {});
@@ -1466,8 +1633,9 @@ static void TestStandInWrongSizeNotUsable() {
 }
 
 // ---- making the missing files (doa4_colour_make.cpp) --------------------------------------------------------------------
-// A slot's synthetic source is its stand-in entry (StandInFor). The generator and free_bytes below are fakes. The real
-// generator (colourgen::Make) refuses a source it cannot read with a reason and is not expected to throw; the fake can
+// A slot's synthetic source is its stand-in entry (SourceBytes), Spartan's Christmas slots have MetalBytes as their second.
+// The generator and free_bytes below are fakes. The real generator (doa4_colour_generator.h) refuses a source it cannot
+// read with a reason and is not expected to throw; the fake refuses sources that are not the slot's own, and it can
 // refuse, throw, return wrong bytes or a short result, sleep, and act as another process between a slot's making and its
 // write (`post`). The real free_bytes is std::filesystem::space; the fake returns what a test sets, or throws.
 
@@ -1477,12 +1645,18 @@ using Defs = std::array<MakeDef, kSlotCount>;
 static const Defs& TestDefs() {
   static const Defs defs = [] {
     static std::vector<std::string> shas;
+    static const std::string metal_sha = Sha(StandInBytes(34));
     shas.reserve(kSlotCount);
     Defs d{};
     for (size_t i = 0; i < kSlotCount; ++i) {
-      const std::vector<uint8_t> source = StandInFor(i);
+      const std::vector<uint8_t> source = SourceBytes(i), metal = MetalBytes(i);
       shas.push_back(Sha(source));
-      d[i] = MakeDef{Slots()[i].name, Slots()[i].stand_in_file, source.size(), shas.back().c_str()};
+      d[i] = MakeDef{Slots()[i].name, Slots()[i].stand_in_file, source.size(), shas.back().c_str(), 0, 0, nullptr};
+      if (!metal.empty()) {
+        d[i].metal_file = 439;
+        d[i].metal_size = metal.size();
+        d[i].metal_sha1 = metal_sha.c_str();
+      }
     }
     return d;
   }();
@@ -1503,7 +1677,7 @@ struct Gen {
   std::atomic<int> unknown{0};
   // Runs after the slot's bytes were computed (result set) or its source was refused (result empty, *why set).
   std::function<void(size_t slot, Made& result, std::string* why)> post;
-  Made Run(std::string_view slot, std::span<const uint8_t> source, std::string* why) {
+  Made Run(std::string_view slot, std::span<const uint8_t> source, std::span<const uint8_t> metal, std::string* why) {
     const size_t i = SlotIndex(slot);
     if (i == kSlotCount) {
       unknown.fetch_add(1);
@@ -1511,9 +1685,8 @@ struct Gen {
       return std::nullopt;
     }
     calls[i].fetch_add(1);
-    const std::vector<uint8_t> want = StandInFor(i);
     Made result;
-    if (source.size() == want.size() && std::equal(source.begin(), source.end(), want.begin())) {
+    if (std::ranges::equal(source, SourceBytes(i)) && std::ranges::equal(metal, MetalBytes(i))) {
       result = ColourBytes(i);
     } else if (why) {
       *why = "not this slot's source";
@@ -1522,7 +1695,9 @@ struct Gen {
     return result;
   }
   Generator Fn() {
-    return [this](std::string_view slot, std::span<const uint8_t> source, std::string* why) { return Run(slot, source, why); };
+    return [this](std::string_view slot, std::span<const uint8_t> source, std::span<const uint8_t> metal, std::string* why) {
+      return Run(slot, source, metal, why);
+    };
   }
   int Calls(size_t i) const { return i < kSlotCount ? calls[i].load() : -1; }
   int Total() const {
@@ -1643,12 +1818,7 @@ static std::vector<std::string> StdLines() {
   for (size_t i = 0; i < kSlotCount; ++i) lines.push_back(SlotName(i) + " " + SlotName(i) + ".tpr");
   return lines;
 }
-static void RemoveFiles(const World& w, std::initializer_list<size_t> slots) {
-  size_t removed = 0;
-  for (size_t i : slots) removed += fs::remove(w.File(i)) ? 1 : 0;
-  CHECK(removed == slots.size());
-}
-static void RemoveAllFiles(const World& w) { RemoveFiles(w, {0, 1, 2, 3, 4, 5, 6, 7, 8}); }
+static void RemoveAllFiles(const World& w) { RemoveFiles(w, SlotsFrom(0)); }
 static HANDLE Hold(const fs::path& p, DWORD share) {
   const HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   CHECK(h != INVALID_HANDLE_VALUE);
@@ -1841,7 +2011,7 @@ static void TestIsPassingNote() {
   { const bool passing = IsPassingNote("x" + std::string(kManifestUnreadableNote)); CHECK(passing == false); }
   // The other manifest note, and a slot's note. Excludes: a match on "manifest: ", and "always".
   { const bool passing = IsPassingNote("manifest: alpha_lilac not listed"); CHECK(passing == false); }
-  { const bool passing = IsPassingNote("alpha_red: source differs"); CHECK(passing == false); }
+  { const bool passing = IsPassingNote("alpha_red: source 427 differs"); CHECK(passing == false); }
   { const bool passing = IsPassingNote(""); CHECK(passing == false); }
 }
 
@@ -1942,22 +2112,22 @@ static void TestRefusalMessage() {
 }
 
 // The refusal's cause when the notes come from their producer: Load on a folder set that is not usable for one reason
-// (a stand-in of the wrong size) and degraded for another (no colour folder at all). Load says the benign thing
+// (a stand-in larger than its slot) and degraded for another (no colour folder at all). Load says the benign thing
 // first and the cause last; the message must name the cause. Excludes: the first note taken for the cause.
 static void TestRefusalNamesLoadsCause() {
   std::printf("-- TestRefusalNamesLoadsCause\n");
   FakeGuest g = PlantedGuest();
   const uint64_t size = TestSlots()[3].size;  // spartan_h3_pink: stand-in file 439, entry 34
-  std::vector<uint8_t> shorter = StandInBytes(34);
-  shorter.pop_back();
+  std::vector<uint8_t> longer = StandInBytes(34);
+  longer.push_back(0);
   World w;
-  WriteChrthree(w, 48, {{34, shorter}});
+  WriteChrthree(w, 48, {{34, longer}});
   std::error_code ec;
   fs::remove_all(w.colours, ec);
   CHECK(!ec && !fs::exists(w.colours));  // precondition: there is no colour folder
   const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
   PrintNotes("TestRefusalNamesLoadsCause", s);
-  const std::string cause = "its stand-in is " + std::to_string(size - 1) + " bytes, not " + std::to_string(size);
+  const std::string cause = "its stand-in is " + std::to_string(size + 1) + " bytes, more than " + std::to_string(size);
   // preconditions: not usable; at least two notes; the first is the folder's, the last the stand-in's
   CHECK(!s.usable);
   CHECK(s.notes.size() >= 2 && Contains(NoteAt(s, 0), "is missing; every slot shows its stand-in") &&
@@ -1986,10 +2156,30 @@ static void TestMakeDefsCoverSlots() {
     CHECK(d[i].source_sha1 && std::string_view(d[i].source_sha1) == s.sha1);
     CHECK(d[i].source_file == kStandInLedger[i].file && d[i].source_size == kStandInLedger[i].size && d[i].source_sha1 &&
           std::string_view(d[i].source_sha1) == kStandInLedger[i].sha1);
+    // The metal: Spartan's four Christmas costumes, and no other slot.
+    if (i >= kFirstArt && i < kFirstAlphaArt) {
+      CHECK(d[i].metal_file == kMetalLedger.file && d[i].metal_size == kMetalLedger.size && d[i].metal_sha1 &&
+            std::string_view(d[i].metal_sha1) == kMetalLedger.sha1);
+      CHECK(s.metal_file == d[i].metal_file && s.metal_entry == 34);
+    } else {
+      CHECK(d[i].metal_file == 0 && d[i].metal_size == 0 && d[i].metal_sha1 == nullptr && s.metal_entry == 0);
+    }
+  }
+  // The entries, sizes and SHA-1s costume_art_host_test.cpp reads the player's archive with.
+  for (const costume_file_pins::RealSource& pin : costume_file_pins::kRealSources) {
+    size_t rows = 0;
+    for (const cg::SourceDef& s : cg::kSources) {
+      if (s.afs_entry == pin.entry) rows += s.size == pin.bytes && std::string_view(s.sha1) == pin.sha1 ? 1 : 100;
+      if (s.metal_sha1 && s.metal_entry == pin.entry) {
+        rows += s.metal_size == pin.bytes && std::string_view(s.metal_sha1) == pin.sha1 ? 1 : 100;
+      }
+    }
+    CHECK(rows == (pin.entry == 22 ? 11 : pin.entry == 30 ? 4 : 5));  // 34: pink's source and the metal of four
   }
 }
 
-// Image tier: the five distinct source files of kSources are where kSources says, in the image's own file table.
+// Image tier: the six distinct source files of kSources, and the metal, are where kSources says, in the image's own file
+// table.
 static void TestSourcesOnImage() {
   std::printf("-- TestSourcesOnImage\n");
   FakeGuest g = ImageGuest();
@@ -1999,7 +2189,12 @@ static void TestSourcesOnImage() {
     const auto loc = costumes::FileLocation(g.guest, s.file);
     CHECK(loc && std::string(loc->archive) == "chrthree.afs" && loc->entry == s.afs_entry);
   }
-  CHECK(files.size() == 5);
+  CHECK(files.size() == 6);
+  for (const cg::SourceDef& s : cg::kSources) {
+    if (!s.metal_sha1) continue;
+    const auto loc = costumes::FileLocation(g.guest, s.metal_file);
+    CHECK(loc && std::string(loc->archive) == "chrthree.afs" && loc->entry == s.metal_entry);
+  }
 }
 
 // M2: every slot good and named: nothing is touched. The start manifest is one the writer never produces (CR LF ends, no
@@ -2014,7 +2209,7 @@ static void TestAllGoodTouchesNothing() {
   Write(w.colours / "alpha_red.tpr.x.tmp", Content(9, 40));
   SetAge(w.colours / "alpha_red.tpr.x.tmp", 120);  // old enough for the sweep, if the sweep ran
   {
-    const Status s = Load(TestSlots(), w.colours, w.game, g.guest);  // precondition: this manifest names seven good files
+    const Status s = Load(TestSlots(), w.colours, w.game, g.guest);  // precondition: this manifest names good files only
     CHECK(s.usable && s.notes.empty());
     CheckSlots(s, {});
   }
@@ -2063,7 +2258,7 @@ static void TestMakesAllFromEmpty() {
     const Status s = Load(TestSlots(), w.colours, w.game, g.guest);  // the production reader of the manifest
     CHECK(s.usable && s.notes.empty());
     CheckSlots(s, {});
-    CHECK(s.Summary() == "colour costumes: 9 slots, 9 from files, 0 stand-ins");
+    CHECK(s.Summary() == "colour costumes: 19 slots, 19 from files, 0 stand-ins");
   }
   {
     // A temp_tag that is not "digits and '-' only" cannot take a write out of the folder.
@@ -2203,45 +2398,49 @@ static void TestSourceWrongHash() {
   World w;
   FakeGuest g = PlantedGuest();
   RemoveAllFiles(w);
-  std::vector<uint8_t> other = StandInBytes(34);  // spartan_h3_pink's source: the right size, one byte changed
+  std::vector<uint8_t> other = StandInBytes(40);  // spartan_h3_orchid's source: the right size, one byte changed
   other[5] ^= 0x33;
-  WriteChrthree(w, 48, {{34, other}});
-  CHECK(other.size() == TestDefs()[3].source_size);  // precondition: only the SHA-1 can tell
+  WriteChrthree(w, 48, {{40, other}});
+  CHECK(other.size() == TestDefs()[4].source_size);  // precondition: only the SHA-1 can tell
   Gen gen;
   const MakeOptions o = Opt(gen);
   const MakeReport r = RunMake(w, g, o);
   PrintMake("TestSourceWrongHash", r);
   CHECK(r.good == 0 && r.made == kSlotCount - 1 && r.not_made == 1);
-  CHECK(r.notes.size() == 1 && Cause(r, 3) == "source differs");
-  CHECK(gen.Calls(3) == 0);  // a source that differs is never passed to the generator
+  CHECK(r.notes.size() == 1 && Cause(r, 4) == "source 445 differs");
+  CHECK(gen.Calls(4) == 0);  // a source that differs is never passed to the generator
   CHECK(gen.Total() == int(kSlotCount - 1));
-  CHECK(!fs::exists(w.File(3)));
+  CHECK(!fs::exists(w.File(4)));
   CHECK(GoodFiles(w) == kSlotCount - 1);
   const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
   CHECK(s.usable);
-  CHECK(s.slots.size() == kSlotCount && s.slots[3].stand_in && Holds(s.slots[3].tpr, other));
-  CHECK(s.Summary() == "colour costumes: 9 slots, 8 from files, 1 stand-ins");
+  CHECK(s.slots.size() == kSlotCount && s.slots[4].stand_in && Holds(s.slots[4].tpr, other));
+  CHECK(s.Summary() == "colour costumes: 19 slots, 18 from files, 1 stand-ins");
 }
 
 static void TestSourceWrongSize() {
   std::printf("-- TestSourceWrongSize\n");
   FakeGuest g = PlantedGuest();
-  {
+  for (const bool longer : {false, true}) {
     World w;
     RemoveAllFiles(w);
-    std::vector<uint8_t> shorter = StandInBytes(34);
-    shorter.pop_back();
-    WriteChrthree(w, 48, {{34, shorter}});
+    std::vector<uint8_t> other = StandInBytes(40);  // spartan_h3_orchid's, one byte shorter or longer
+    longer ? other.push_back(0) : other.pop_back();
+    WriteChrthree(w, 48, {{40, other}});
     Gen gen;
     const MakeOptions o = Opt(gen);
     const MakeReport r = RunMake(w, g, o);
     PrintMake("TestSourceWrongSize", r);
     CHECK(r.good == 0 && r.made == kSlotCount - 1 && r.not_made == 1);
-    CHECK(r.notes.size() == 1 && Cause(r, 3) == "source differs");
-    CHECK(gen.Calls(3) == 0 && gen.Total() == int(kSlotCount - 1));
+    CHECK(r.notes.size() == 1 && Cause(r, 4) == "source 445 differs");
+    CHECK(gen.Calls(4) == 0 && gen.Total() == int(kSlotCount - 1));
+    // The slot has no file: its stand-in is that entry, which is served filled when it is short. When it is long, pink's
+    // file is shown.
     const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
-    CHECK(!s.usable);  // the slot has no file and its stand-in is of another size
-    CHECK(NotesNaming(s, "its stand-in is") == 1);
+    CHECK(s.usable);
+    other.resize(size_t(TestSlots()[4].size), 0);
+    CHECK(s.slots.size() == kSlotCount && s.slots[4].stand_in && Holds(s.slots[4].tpr, longer ? BorrowedBytes(4, 3) : other));
+    CHECK(NotesNaming(s, "its stand-in is") == (longer ? 1 : 0));
   }
   {
     // The size is checked on its own, not only through the SHA-1: the right source against a def one byte larger.
@@ -2252,7 +2451,7 @@ static void TestSourceWrongSize() {
     Gen gen;
     const MakeOptions o = Opt(gen);
     const MakeReport r = RunMake(w, g, o, TestSlots(), d);
-    CHECK(r.good == 0 && r.made == kSlotCount - 1 && r.not_made == 1 && Cause(r, 5) == "source differs");
+    CHECK(r.good == 0 && r.made == kSlotCount - 1 && r.not_made == 1 && Cause(r, 5) == "source 437 differs");
     CHECK(gen.Calls(5) == 0 && gen.Total() == int(kSlotCount - 1));
   }
 }
@@ -2269,10 +2468,11 @@ static void TestSourceMissing() {
     const MakeReport r = RunMake(w, g, o);
     PrintMake("TestSourceMissing (a)", r);
     CHECK(r.good == 0 && r.made == kSlotCount - 2 && r.not_made == 2);
-    CHECK(r.notes.size() == 2 && Cause(r, 4) == "source missing" && Cause(r, 6) == "source missing");
+    CHECK(r.notes.size() == 2 && Cause(r, 4) == "source 445 missing" && Cause(r, 6) == "source 447 missing");
     CHECK(gen.Calls(4) == 0 && gen.Calls(6) == 0 && gen.Total() == int(kSlotCount - 2));
     const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
-    CHECK(!s.usable);
+    CHECK(s.usable);
+    CheckSlots(s, {}, {{4, 3}, {6, 3}});  // their stand-ins are the same entries
   }
   {
     // No chrthree.afs at all.
@@ -2284,7 +2484,9 @@ static void TestSourceMissing() {
     PrintMake("TestSourceMissing (b)", r);
     CHECK(r.good == 0 && r.made == 0 && r.not_made == kSlotCount);
     size_t missing = 0;
-    for (size_t i = 0; i < kSlotCount; ++i) missing += Cause(r, i) == "source missing" ? 1 : 0;
+    for (size_t i = 0; i < kSlotCount; ++i) {
+      missing += Cause(r, i) == "source " + std::to_string(Slots()[i].stand_in_file) + " missing" ? 1 : 0;
+    }
     CHECK(r.notes.size() == kSlotCount && missing == kSlotCount);
     CHECK(gen.Total() == 0);
     CHECK(GoodFiles(w) == 0 && TmpCount(w.colours) == 0);
@@ -2300,7 +2502,7 @@ static void TestSourceMissing() {
     Gen gen;
     const MakeOptions o = Opt(gen);
     const MakeReport r = RunMake(w, g, o, TestSlots(), d);
-    CHECK(r.good == 0 && r.made == kSlotCount - 1 && r.not_made == 1 && Cause(r, 2) == "source missing");
+    CHECK(r.good == 0 && r.made == kSlotCount - 1 && r.not_made == 1 && Cause(r, 2) == "source 1700 missing");
     CHECK(gen.Calls(2) == 0 && gen.Total() == int(kSlotCount - 1));
   }
 }
@@ -2474,7 +2676,7 @@ static void TestFolderIsAFile() {
   CHECK(ReadAll(w.colours) == junk);
   const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
   CHECK(s.usable);
-  CheckSlots(s, {0, 1, 2, 3, 4, 5, 6, 7, 8});
+  CheckSlots(s, SlotsFrom(0));
 }
 
 // The target is a WRONG file that another program holds open without delete sharing: the rename is refused, the slot is
@@ -2558,7 +2760,7 @@ static void TestManifestWriteFails() {
   {
     const Status s = Load(TestSlots(), w.colours, w.game, g.guest);  // the manifest names nothing: Load is as before
     CHECK(s.usable);
-    CheckSlots(s, {0, 1, 2, 3, 4, 5, 6, 7, 8});
+    CheckSlots(s, SlotsFrom(0));
   }
   Release(held);
   Gen gen2;
@@ -2755,10 +2957,10 @@ static void TestGoodSlotLosesItsFile() {
     std::array<int, kSlotCount> made{};
     Gen unused;
     MakeOptions o = Opt(unused);
-    o.generate = [&made](std::string_view, std::span<const uint8_t> source, std::string* why) -> Made {
+    o.generate = [&made](std::string_view, std::span<const uint8_t> source, std::span<const uint8_t>,
+                         std::string* why) -> Made {
       for (size_t i = 3; i < 7; ++i) {  // the four Spartan sources differ in size: the source tells the slot
-        const std::vector<uint8_t> want = StandInFor(i);
-        if (source.size() == want.size() && std::equal(source.begin(), source.end(), want.begin())) {
+        if (std::ranges::equal(source, SourceBytes(i))) {
           ++made[i];
           return ColourBytes(i);
         }
@@ -2768,7 +2970,7 @@ static void TestGoodSlotLosesItsFile() {
     };
     const MakeReport r = RunMake(w, g, o, table);
     PrintMake("TestGoodSlotLosesItsFile (made slots)", r);
-    CHECK((made == std::array<int, kSlotCount>{0, 0, 0, 1, 1, 1, 1, 0, 0}));  // precondition: each of the four was made once
+    CHECK((made == std::array<int, kSlotCount>{0, 0, 0, 1, 1, 1, 1}));  // precondition: each of the four was made once
     // precondition: the shared files hold the later slots' bytes, which the earlier slots' checks refuse
     CHECK(ReadAll(w.File(3)) == ColourBytes(5) && ReadAll(w.File(4)) == ColourBytes(6));
     CHECK(ColourBytes(5).size() != ColourBytes(3).size() && ColourBytes(6).size() != ColourBytes(4).size());
@@ -2858,7 +3060,7 @@ static void TestTempTagNamesTheTemporary() {
 }
 
 // Two makers (two processes at one lobby start) on one folder, each with its own temp_tag. Both are held inside their
-// generators until each has entered all seven (so both saw the folder empty and both write every file); the wait gives
+// generators until each has entered every slot (so both saw the folder empty and both write every file); the wait gives
 // up after 10 s, which fails a check.
 static void TestTwoMakersOneFolder() {
   std::printf("-- TestTwoMakersOneFolder\n");
@@ -2937,7 +3139,7 @@ static void TestTwoMakersOneFolder() {
     (void)manifest_notes;  // allowed in any number: counted only to say what the third class is not
     CHECK(SlotNotes(reports[m]) == reports[m].not_made);  // RunMake's check, for these calls made outside it
   }
-  // The folder's outcome is strict whatever each maker reported: seven good files, no temporary, the standard lines.
+  // The folder's outcome is strict whatever each maker reported: every file good, no temporary, the standard lines.
   CHECK(GoodFiles(w) == kSlotCount);
   CHECK(TmpCount(w.colours) == 0);
   bool shape = false;
@@ -2946,8 +3148,8 @@ static void TestTwoMakersOneFolder() {
 }
 
 // M6: four workers give the files, counts and notes of one. Slot 3's source differs; the generator refuses slots 0 and
-// 2; the space is enough for slots 0 to 4 (so 1 and 4 are made, 5 and 6 are not). The generator sleeps (7 - i) x 20 ms
-// for slot i, so with four workers slot 2's refusal is known before slot 0's: notes kept in the order they arise would
+// 2; the space is enough for slots 0 to 4 (so 1 and 4 are made, those after them are not). The generator sleeps longest
+// for slot 0, so with four workers slot 2's refusal is known before slot 0's: notes kept in the order they arise would
 // differ from one worker's. (The sleeps only order the finishes; no time is compared with a bound.)
 static void TestThreadsSameResult() {
   std::printf("-- TestThreadsSameResult\n");
@@ -2992,7 +3194,7 @@ static void TestThreadsSameResult() {
   const Result four = run(4);
   const std::vector<size_t> table_order = {0, 1, 2, 4};
   std::vector<std::string> want_notes = {"alpha_red: generator: refused 0", "alpha_lilac: generator: refused 2",
-                                         "spartan_h3_pink: source differs"};
+                                         "spartan_h3_pink: source 439 differs"};
   for (size_t i = 5; i < kSlotCount; ++i) want_notes.push_back(SlotName(i) + ": no space");
   CHECK(one.order == table_order);                              // one worker: the generator ran in table order
   // Precondition: on four workers the generator of slot 2 finished before the generator of slot 0 (the two refusing
@@ -3064,6 +3266,535 @@ static void TestManifestKeepsGoodNames() {
   }
 }
 
+// ---- the ten Christmas costumes beside the nine colours --------------------------------------------------------------------
+
+// The folder of a version with nine slots: their files and a manifest that names only them.
+static void MakeOldFolder(const World& w) {
+  RemoveFiles(w, SlotsFrom(kFirstArt));
+  std::vector<std::string> lines = StdLines();
+  lines.resize(kFirstArt);
+  WriteText(w.colours / "manifest.txt", ManifestOf(lines, "\n"));
+}
+// Entry 30 (Spartan's COS. 1) and entry 22 (Alpha's), the stand-ins of the ten Christmas costumes, `more` bytes longer than
+// in the game: what a changed chrthree.afs can hold.
+static std::map<uint32_t, std::vector<uint8_t>> LongEntries(size_t spartan_more, size_t alpha_more) {
+  return {{30, Content(71, StandInBytes(30).size() + spartan_more)}, {22, Content(72, StandInBytes(22).size() + alpha_more)}};
+}
+// Longer than any slot of the character: nothing can be served from them.
+static std::map<uint32_t, std::vector<uint8_t>> TooLongForAll() { return LongEntries(Grows(9) + 1, Grows(18) + 1); }
+// The ten when none has a file or a stand-in: Spartan's show her first colour, Alpha's hers.
+static std::map<size_t, size_t> TenBorrowed() {
+  std::map<size_t, size_t> out;
+  for (size_t i = kFirstArt; i < kSlotCount; ++i) out[i] = i < kFirstAlphaArt ? 3 : 0;
+  return out;
+}
+
+// A slot has no file and its stand-in cannot be served, for each cause Load knows: it shows the first good file of its
+// character that is short enough, and everything stays installed. Before the ten, a folder with nine good files needed no
+// stand-in, so a changed chrthree.afs did no harm; it must not take the nine colours away now.
+static void TestStandInBorrowed() {
+  std::printf("-- TestStandInBorrowed\n");
+  FakeGuest g = PlantedGuest();
+  struct Case {
+    const char* name;
+    uint32_t entries;                                   // of chrthree.afs; 0: there is none
+    std::map<uint32_t, std::vector<uint8_t>> changed;
+    bool no_place;                                      // the stand-ins' file number has no place in the file table
+    std::set<size_t> stand_ins;                         // the ones that still have their own
+    std::map<size_t, size_t> borrowed;
+  };
+  const std::map<size_t, size_t> ten = TenBorrowed();
+  std::map<size_t, size_t> spartans, six;
+  for (const auto& [slot, lender] : ten) {
+    if (slot < kFirstAlphaArt) spartans[slot] = lender;
+    if (Grows(slot) == 0) six[slot] = lender;
+  }
+  const std::vector<Case> cases = {
+      {"both too long for every slot", 48, TooLongForAll(), false, {}, ten},
+      // One byte more than in the game: the four slots that are longer than that take the entry as it is.
+      {"both one byte longer", 48, LongEntries(1, 1), false, {9, 10, 13, 18}, six},
+      {"Spartan's too long", 48, {{30, TooLongForAll()[30]}}, false, {13, 14, 15, 16, 17, 18}, spartans},
+      {"no archive", 0, {}, false, {}, ten},
+      {"no such entries", 20, {}, false, {}, ten},
+      {"no place in the file table", 48, {}, true, {}, ten},
+  };
+  for (const Case& c : cases) {
+    std::printf("  %s\n", c.name);
+    World w(c.entries ? c.entries : 48, c.entries != 0);
+    MakeOldFolder(w);
+    if (!c.changed.empty()) WriteChrthree(w, c.entries, c.changed);
+    SlotTable t = TestSlots();
+    if (c.no_place) {
+      for (size_t i = kFirstArt; i < kSlotCount; ++i) t[i].stand_in_file = 1700;
+    } else {
+      // As at a start: MakeMissing first. It makes none whose source is not the game's.
+      Gen gen;
+      const MakeReport r = RunMake(w, g, Opt(gen));
+      CHECK(r.good == 9);
+      for (const auto& [slot, lender] : c.borrowed) {
+        CHECK(StartsWith(Cause(r, slot), slot < kFirstAlphaArt ? "source 435 " : "source 427 "));
+      }
+      if (c.stand_ins.count(13) && !c.stand_ins.count(9)) RemoveFiles(w, c.stand_ins);  // Alpha's were made: not in this case
+    }
+    const Status s = Load(t, w.colours, w.game, g.guest);
+    PrintNotes("TestStandInBorrowed", s);
+    CHECK(s.usable);
+    CHECK(s.slots.size() == kSlotCount);
+    for (size_t i = 0; i < kSlotCount && i < s.slots.size(); ++i) {
+      const auto lender = c.borrowed.find(i);
+      const LoadedSlot& l = s.slots[i];
+      CHECK(l.def == &t[i]);  // its own row
+      CHECK(l.stand_in == (i >= kFirstArt));
+      CHECK(l.tpr && l.tpr->size() == t[i].size);
+      if (i < kFirstArt) CHECK(Holds(l.tpr, ColourBytes(i)));
+      if (lender != c.borrowed.end()) CHECK(Holds(l.tpr, BorrowedBytes(i, lender->second)));
+      if (c.stand_ins.count(i)) {
+        const uint32_t entry = i < kFirstAlphaArt ? 30 : 22;
+        std::vector<uint8_t> want = c.changed.count(entry) ? c.changed.at(entry) : StandInBytes(entry);
+        want.resize(size_t(t[i].size), 0);
+        CHECK(Holds(l.tpr, want));
+      }
+    }
+    CHECK(s.Summary() == "colour costumes: 19 slots, 9 from files, 10 stand-ins");
+    // One note for each that borrows, and it says which costume is shown and why.
+    size_t notes = 0;
+    for (const auto& [slot, lender] : c.borrowed) {
+      const uint32_t entry = slot < kFirstAlphaArt ? 30 : 22;
+      std::string why = "its stand-in is " + std::to_string(c.changed.count(entry) ? c.changed.at(entry).size() : 0) +
+                        " bytes, more than " + std::to_string(t[slot].size);
+      if (c.entries == 0) why = "chrthree.afs: cannot open it in the game folder";
+      if (c.entries == 20) why = "chrthree.afs has 20 entries, no entry " + std::to_string(entry);
+      if (c.no_place) why = "file 1700 has no place in the game's file table";
+      const std::string want = SlotName(slot) + ": its stand-in (file " + std::to_string(t[slot].stand_in_file) +
+                               ") cannot be read: " + why + "; it shows " + SlotName(lender);
+      const size_t found = size_t(std::count(s.notes.begin(), s.notes.end(), want));
+      CHECK(found == 1);
+      notes += found;
+    }
+    CHECK(NotesNaming(s, "cannot be read") == notes && NotesNaming(s, "no colour slot is installed") == 0);
+  }
+}
+
+// Which file is shown: the first in the table's order that is the character's, good and no longer than the slot. With none,
+// no colour slot is installed, as ever.
+static void TestStandInBorrowedFrom() {
+  std::printf("-- TestStandInBorrowedFrom\n");
+  FakeGuest g = PlantedGuest();
+  struct Case {
+    const char* name;
+    std::set<size_t> good;  // of Spartan's; Alpha's are all good
+    size_t slot, lender;    // a slot that borrows; kSlotCount: nothing is installed, and `slot` is the one that ends it
+  };
+  const size_t none = kSlotCount;
+  // Her four colours have stand-ins of their own; the one of her four Christmas slots is too long for all of them.
+  const Case cases[] = {
+      {"a slot that shows its own stand-in lends nothing", {4, 5}, 11, 4},
+      {"a longer file is passed over", {9, 10, 12}, 11, 12},
+      {"a file as long as the slot", {12}, 11, 12},
+      {"a shorter one after it in the table", {10}, 9, 10},
+      {"only longer ones", {9, 10}, 11, none},
+      {"no good file of hers, Alpha has eleven", {}, 9, none},
+  };
+  for (const Case& c : cases) {
+    std::printf("  %s\n", c.name);
+    World w;
+    WriteChrthree(w, 48, {{30, TooLongForAll()[30]}});
+    std::set<size_t> gone = kSpartanSlots;
+    for (const size_t i : c.good) gone.erase(i);
+    if (c.lender == 10) {  // else they would have nothing to show: the Tree is longer
+      gone.erase(11);
+      gone.erase(12);
+    }
+    RemoveFiles(w, gone);
+    const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
+    PrintNotes("TestStandInBorrowedFrom", s);
+    CHECK(s.usable == (c.lender != none));
+    CHECK(s.slots.size() == kSlotCount && s.slots[c.slot].stand_in);
+    if (c.lender != none) {
+      CHECK(s.slots.size() == kSlotCount && Holds(s.slots[c.slot].tpr, BorrowedBytes(c.slot, c.lender)));
+      CHECK(NotesNaming(s, SlotName(c.slot) + ": its stand-in") == 1);
+    } else {
+      const std::string last = s.notes.empty() ? std::string() : s.notes.back();
+      CHECK(StartsWith(last, SlotName(c.slot) + ": its stand-in (file 435)") && Contains(last, "no colour slot is installed"));
+      CHECK(TableExtras(s).empty() && Replacements(s, g.guest).empty() && LibraryEntries(s).empty());
+      CHECK(RefusalMessage(InstallOutcome::kNotUsable, s.usable, s.notes, "", "", false).find(last) != std::string::npos);
+    }
+  }
+}
+
+static size_t KeptFiles(const std::map<std::string, FileState>& before, const std::map<std::string, FileState>& after, size_t slots) {
+  size_t kept = 0;
+  for (size_t i = 0; i < slots; ++i) kept += Kept(before, after, SlotName(i) + ".tpr") ? 1 : 0;
+  return kept;
+}
+
+// The first start after an update: the ten are made, none of the nine is written, and the manifest names nineteen.
+static void TestUpgradeKeepsTheNine() {
+  std::printf("-- TestUpgradeKeepsTheNine\n");
+  World w;
+  FakeGuest g = PlantedGuest();
+  MakeOldFolder(w);
+  for (size_t i = 0; i < kFirstArt; ++i) SetAge(w.File(i), 300);  // a file written again would show a new time
+  const std::map<std::string, FileState> before = Snapshot(w.colours);
+  CHECK(before.size() == kFirstArt + 1);
+  Gen gen;
+  std::vector<size_t> starts;
+  const MakeReport r = RunMake(w, g, Opt(gen, &starts));
+  PrintMake("TestUpgradeKeepsTheNine", r);
+  CHECK(r.good == 9 && r.made == 10 && r.not_made == 0 && r.notes.empty());
+  CHECK(starts == std::vector<size_t>{10});
+  for (size_t i = 0; i < kSlotCount; ++i) CHECK(gen.Calls(i) == (i < kFirstArt ? 0 : 1));
+  const std::map<std::string, FileState> after = Snapshot(w.colours);
+  CHECK(KeptFiles(before, after, kFirstArt) == kFirstArt);  // bytes and write time
+  CHECK(GoodFiles(w) == kSlotCount && TmpCount(w.colours) == 0);
+  bool shape = false;
+  const std::vector<std::string> lines = ManifestBody(w.colours, &shape);  // the lines after the comment line
+  CHECK(shape && lines.size() == 19 && lines == StdLines());
+  const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
+  CHECK(s.usable && s.notes.empty());
+  CheckSlots(s, {});
+}
+
+// Going back to a version with nine slots: it reads the nineteen-line manifest, ignores the ten names it does not know
+// (one note each) and serves its nine. That version is stood in for by a table whose last ten slots have other names.
+static void TestOlderGameKeepsTheNine() {
+  std::printf("-- TestOlderGameKeepsTheNine\n");
+  World w;
+  FakeGuest g = PlantedGuest();
+  static const char* const kOther[kSlotCount - kFirstArt] = {"o9", "o10", "o11", "o12", "o13", "o14", "o15", "o16", "o17", "o18"};
+  SlotTable t = TestSlots();
+  for (size_t i = kFirstArt; i < kSlotCount; ++i) t[i].name = kOther[i - kFirstArt];
+  const Status s = Load(t, w.colours, w.game, g.guest);
+  PrintNotes("TestOlderGameKeepsTheNine", s);
+  CHECK(s.usable);
+  CHECK(NotesNaming(s, "ignored (no colour slot is called ") == 10);
+  for (size_t i = kFirstArt; i < kSlotCount; ++i) {
+    CHECK(NotesNaming(s, "manifest line " + std::to_string(i + 1) + " ignored (no colour slot is called " + SlotName(i) + ")") == 1);
+  }
+  CHECK(s.slots.size() == kSlotCount);
+  for (size_t i = 0; i < kFirstArt && i < s.slots.size(); ++i) {
+    CHECK(!s.slots[i].stand_in && Holds(s.slots[i].tpr, ColourBytes(i)));
+  }
+}
+
+// A nearly full disk: room for the first three of the ten. The nine are not touched.
+static void TestSpaceForThreeOfTen() {
+  std::printf("-- TestSpaceForThreeOfTen\n");
+  World w;
+  FakeGuest g = PlantedGuest();
+  MakeOldFolder(w);
+  const std::map<std::string, FileState> before = Snapshot(w.colours);
+  Gen gen;
+  MakeOptions o = Opt(gen);
+  const uint64_t room = TestSlots()[9].size + TestSlots()[10].size + TestSlots()[11].size + 65536;
+  o.free_bytes = [room](const fs::path&) { return room; };
+  const MakeReport r = RunMake(w, g, o);
+  PrintMake("TestSpaceForThreeOfTen", r);
+  CHECK(r.good == 9 && r.made == 3 && r.not_made == 7 && r.notes.size() == 7);
+  for (size_t i = 12; i < kSlotCount; ++i) CHECK(Cause(r, i) == "no space");
+  CHECK(KeptFiles(before, Snapshot(w.colours), kFirstArt) == kFirstArt);
+  const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
+  CHECK(s.usable);
+  CheckSlots(s, SlotsFrom(12));
+}
+
+// The generator fails for one of the ten: that slot shows its stand-in, the other eighteen their files. It fails for all
+// ten (a damaged art pack): the nine show their files, and the slots stay usable.
+static void TestArtSlotsFailAlone() {
+  std::printf("-- TestArtSlotsFailAlone\n");
+  FakeGuest g = PlantedGuest();
+  for (const unsigned threads : {1u, 4u}) {
+    for (size_t one = kFirstArt; one <= kSlotCount; ++one) {  // kSlotCount: all ten
+      const bool all = one == kSlotCount;
+      World w;
+      RemoveAllFiles(w);
+      Gen gen;
+      gen.post = [&](size_t i, Made& result, std::string* why) {
+        if (all ? i < kFirstArt : i != one) return;
+        result.reset();
+        *why = "no art";
+      };
+      MakeOptions o = Opt(gen);
+      o.threads = threads;
+      const MakeReport r = RunMake(w, g, o);
+      const std::set<size_t> failed = all ? SlotsFrom(kFirstArt) : std::set<size_t>{one};
+      CHECK(r.good == 0 && r.made == kSlotCount - failed.size() && r.not_made == failed.size());
+      for (const size_t i : failed) CHECK(Cause(r, i) == "generator: no art");
+      const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
+      CHECK(s.usable);
+      CheckSlots(s, failed);
+    }
+  }
+}
+
+// What a PC can have in its colour folder and its chrthree.afs. The first has everything.
+struct PcState {
+  const char* name;
+  std::set<size_t> stand_ins;
+  std::map<size_t, size_t> borrowed;
+  void (*change)(const World& w);
+};
+static const std::vector<PcState>& PcStates() {
+  static const std::vector<PcState> states = {
+      {"every file good", {}, {}, [](const World&) {}},
+      {"the ten missing", SlotsFrom(kFirstArt), {}, [](const World& w) { MakeOldFolder(w); }},
+      {"every file missing", SlotsFrom(0), {}, [](const World& w) { RemoveAllFiles(w); }},
+      {"the nine without a manifest line", {0, 1, 2, 3, 4, 5, 6, 7, 8}, {}, [](const World& w) {
+         std::vector<std::string> lines = StdLines();
+         lines.erase(lines.begin(), lines.begin() + kFirstArt);
+         WriteText(w.colours / "manifest.txt", ManifestOf(lines, "\n"));
+       }},
+      {"the ten missing, and their stand-ins too long", {}, TenBorrowed(), [](const World& w) {
+         MakeOldFolder(w);
+         WriteChrthree(w, 48, TooLongForAll());
+       }},
+  };
+  return states;
+}
+
+// Two PCs whose files differ: the same rows, records' files, labels and library identities in the same order as on the one
+// that has everything, so the same tables (TestSameTablesOnImage builds them). Only the bytes behind the entries differ.
+static void TestFailedSlotsKeepTheirRows() {
+  std::printf("-- TestFailedSlotsKeepTheirRows\n");
+  FakeGuest g = PlantedGuest();
+  const World full;
+  const Status a = Load(TestSlots(), full.colours, full.game, g.guest);
+  const std::vector<costumes::Extra> xa = TableExtras(a);
+  const std::vector<library::Entry> ea = LibraryEntries(a);
+  const std::vector<library::Checked> ha = Held(a);
+  std::vector<uint32_t> ra;
+  for (const afs::Replacement& r : Replacements(a, g.guest)["avt.afs"]) ra.push_back(r.entry);
+  CHECK(xa.size() == kSlotCount && ea.size() == kSlotCount && ha.size() == kSlotCount && ra.size() == kSlotCount);
+  CHECK(PcStates().size() == 5);
+  for (const PcState& pc : PcStates()) {
+    std::printf("  %s\n", pc.name);
+    World w;
+    pc.change(w);
+    const Status b = Load(TestSlots(), w.colours, w.game, g.guest);
+    CHECK(b.usable);
+    CheckSlots(b, pc.stand_ins, pc.borrowed);  // precondition: the state is the one its name says
+    const std::vector<costumes::Extra> xb = TableExtras(b);
+    CHECK(xb.size() == xa.size());
+    for (size_t i = 0; i < xa.size() && i < xb.size(); ++i) {
+      CHECK(xa[i].character == xb[i].character && xa[i].body_tpr == xb[i].body_tpr && xa[i].body_cat == xb[i].body_cat &&
+            xa[i].replaces == xb[i].replaces && xa[i].label == xb[i].label && xa[i].key == xb[i].key);
+    }
+    CHECK(EntryLabels(a, g.guest) == EntryLabels(b, g.guest));
+    const std::vector<library::Entry> eb = LibraryEntries(b);
+    const std::vector<library::Checked> hb = Held(b);
+    CHECK(eb.size() == ea.size() && hb.size() == ha.size());
+    for (size_t i = 0; i < ea.size() && i < eb.size(); ++i) {
+      CHECK(ea[i].costume.identity == eb[i].costume.identity && ea[i].costume.label == eb[i].costume.label &&
+            ea[i].held == eb[i].held && ea[i].replaces == eb[i].replaces && ea[i].retail_cat == eb[i].retail_cat);
+    }
+    for (size_t i = 0; i < ha.size() && i < hb.size(); ++i) {
+      CHECK(ha[i].costume.identity == hb[i].costume.identity && ha[i].costume.label == hb[i].costume.label &&
+            ha[i].body_tpr->size() == hb[i].body_tpr->size());
+    }
+    std::vector<uint32_t> rb;
+    for (const afs::Replacement& r : Replacements(b, g.guest)["avt.afs"]) rb.push_back(r.entry);
+    CHECK(ra == rb);
+  }
+}
+
+// On the image: the costume tables themselves, as a match process builds them (TableExtras) and as a lobby does
+// (library::Order and TableRows). Every byte of guest memory is the same in each of the five states.
+static void TestSameTablesOnImage() {
+  std::printf("-- TestSameTablesOnImage\n");
+  FakeGuest planted = PlantedGuest();
+  for (const bool lobby : {false, true}) {
+    std::map<uint32_t, uint8_t> first;
+    std::vector<std::string> first_rows;
+    for (const PcState& pc : PcStates()) {
+      World w;
+      pc.change(w);
+      const Status s = Load(TestSlots(), w.colours, w.game, planted.guest);
+      const std::vector<costumes::Extra> rows = lobby ? library::Order(LibraryEntries(s), {}).TableRows({}) : TableExtras(s);
+      FakeGuest g = ImageGuest();
+      const std::map<uint32_t, uint8_t> before = g.bytes;
+      const costumes::ApplyResult r =
+          lobby ? costumes::Apply(g.guest, g.alloc, rows, {}, costumes::kMaxCostumesLimit, /*bounded_records=*/true)
+                : costumes::Apply(g.guest, g.alloc, rows, {});
+      CHECK(r.applied.size() == kSlotCount && r.refused.empty() && r.errors.empty());
+      CHECK(g.bytes != before);  // the rows are in the tables
+      std::vector<std::string> applied;
+      for (const costumes::Applied& a : r.applied) {
+        applied.push_back(a.label + " " + std::to_string(a.character) + " " + std::to_string(a.costume) + " " +
+                          std::to_string(a.model) + (a.replaced ? " replaced" : ""));
+      }
+      if (first.empty()) {
+        first = g.bytes;
+        first_rows = applied;
+      }
+      CHECK(g.bytes == first && applied == first_rows);
+    }
+  }
+}
+
+// Spartan's four need a second source, the metal (entry 34). It differs, has another size, or cannot be found: the four are
+// not made, Alpha's six are. The nine are there already, so pink's use of the same entry plays no part.
+static void TestMetalSource() {
+  std::printf("-- TestMetalSource\n");
+  FakeGuest g = PlantedGuest();
+  std::vector<uint8_t> other = StandInBytes(34), longer = StandInBytes(34);
+  other[5] ^= 0x33;
+  longer.push_back(0);
+  for (const int how : {0, 1, 2, 3}) {
+    World w;
+    MakeOldFolder(w);
+    Defs d = TestDefs();
+    std::string cause = "source 439 (metal) differs";
+    if (how == 0) WriteChrthree(w, 48, {{34, other}});
+    if (how == 1) WriteChrthree(w, 48, {{34, longer}});
+    if (how >= 2) {  // no such file number; an entry past the archive's end
+      cause = how == 2 ? "source 1700 (metal) missing" : "source 449 (metal) missing";
+      for (size_t i = kFirstArt; i < kFirstAlphaArt; ++i) d[i].metal_file = how == 2 ? 1700 : 449;
+      g.PlantFile(449, 5, 48);
+    }
+    Gen gen;
+    const MakeReport r = RunMake(w, g, Opt(gen), TestSlots(), d);
+    PrintMake("TestMetalSource", r);
+    CHECK(r.good == 9 && r.made == 6 && r.not_made == 4 && r.notes.size() == 4);
+    for (size_t i = kFirstArt; i < kSlotCount; ++i) {
+      const bool spartan = i < kFirstAlphaArt;
+      CHECK(Cause(r, i) == (spartan ? cause : ""));
+      CHECK(gen.Calls(i) == (spartan ? 0 : 1));  // a source that differs is never passed to the generator
+      CHECK(fs::exists(w.File(i)) == !spartan);
+    }
+    const Status s = Load(TestSlots(), w.colours, w.game, g.guest);
+    CHECK(s.usable);
+    CheckSlots(s, {9, 10, 11, 12});
+  }
+  {
+    // The body differs and the metal is good: the note names the body's file.
+    World w;
+    MakeOldFolder(w);
+    WriteChrthree(w, 48, {{30, Content(71, StandInBytes(30).size())}});
+    Gen gen;
+    const MakeReport r = RunMake(w, g, Opt(gen));
+    CHECK(r.good == 9 && r.made == 6 && r.not_made == 4);
+    for (size_t i = kFirstArt; i < kFirstAlphaArt; ++i) CHECK(Cause(r, i) == "source 435 differs");
+  }
+}
+
+// ---- how often a file is hashed ---------------------------------------------------------------------------------------------
+
+// A start hashes a file on disk once: MakeMissing's check is Load's too, for a file whose name, size and time are the same.
+static void TestFileHashedOnce() {
+  std::printf("-- TestFileHashedOnce\n");
+  FakeGuest g = PlantedGuest();
+  // Every file good and named; the ten missing; every file missing; the nine without a line.
+  for (const int how : {0, 1, 2, 3}) {
+    World w;
+    if (how == 1) MakeOldFolder(w);
+    if (how == 2) RemoveAllFiles(w);
+    if (how == 3) WriteText(w.colours / "manifest.txt", "# none\n");
+    Gen gen;
+    const uint64_t start = SourcesHashed();
+    const MakeReport r = RunMake(w, g, Opt(gen));
+    const uint64_t made = SourcesHashed();
+    CHECK(r.not_made == 0);
+    CHECK(made - start == kSlotCount);  // MakeMissing's own two looks at a file (before, and for the manifest) hash it once
+    for (size_t i = 0; i < kSlotCount; ++i) {
+      std::error_code ec;
+      CHECK(r.checked[i] && r.checked[i]->name == SlotName(i) + ".tpr" &&
+            r.checked[i]->time == fs::last_write_time(w.File(i), ec));
+    }
+    const Status s = Load(TestSlots(), w.colours, w.game, g.guest, &r);
+    CHECK(SourcesHashed() == made);  // and Load not at all
+    CHECK(s.usable && s.notes.empty());
+    CheckSlots(s, {});
+    // Control: without the report every file is hashed, as in a process that made nothing.
+    const uint64_t before = SourcesHashed();
+    const Status plain = Load(TestSlots(), w.colours, w.game, g.guest);
+    CHECK(SourcesHashed() - before == kSlotCount);
+    CheckSlots(plain, {});
+  }
+}
+
+// What changed after MakeMissing looked is hashed again. A file of the same size with other bytes is refused.
+static void TestChangedFileHashedAgain() {
+  std::printf("-- TestChangedFileHashedAgain\n");
+  FakeGuest g = PlantedGuest();
+  std::vector<uint8_t> wrong = ColourBytes(9);  // spartan_santa: the right size, one byte changed
+  wrong[wrong.size() / 2] ^= 0x5A;
+  {
+    World w;
+    Gen gen;
+    const MakeReport r = RunMake(w, g, Opt(gen));
+    Write(w.File(9), wrong);  // a new time
+    Write(w.File(14), ColourBytes(14));  // the same bytes, a new time
+    SetAge(w.File(9), 3);
+    SetAge(w.File(14), 3);
+    const uint64_t before = SourcesHashed();
+    const Status s = Load(TestSlots(), w.colours, w.game, g.guest, &r);
+    PrintNotes("TestChangedFileHashedAgain", s);
+    CHECK(SourcesHashed() - before == 2);
+    CHECK(s.usable && s.notes.size() == 1 && NotesNaming(s, "spartan_santa.tpr is not the approved file (SHA-1)") == 1);
+    CheckSlots(s, {9});
+  }
+  {
+    // The manifest names another file by now: one with the checked file's size and time, and other bytes.
+    World w;
+    Gen gen;
+    const MakeReport r = RunMake(w, g, Opt(gen));
+    Write(w.colours / "other.tpr", wrong);
+    std::error_code ec;
+    fs::last_write_time(w.colours / "other.tpr", r.checked[9] ? r.checked[9]->time : fs::file_time_type{}, ec);
+    CHECK(!ec);
+    std::vector<std::string> lines = StdLines();
+    lines[9] = "spartan_santa other.tpr";
+    WriteText(w.colours / "manifest.txt", ManifestOf(lines, "\n"));
+    const Status s = Load(TestSlots(), w.colours, w.game, g.guest, &r);
+    CHECK(s.usable && s.notes.size() == 1 && NotesNaming(s, "other.tpr is not the approved file (SHA-1)") == 1);
+    CheckSlots(s, {9});
+  }
+  {
+    // The same time (a copy keeps it) and another size: refused by the slot's size.
+    World w;
+    Gen gen;
+    const MakeReport r = RunMake(w, g, Opt(gen));
+    std::vector<uint8_t> longer = ColourBytes(9);
+    longer.push_back(0);
+    Write(w.File(9), longer);
+    std::error_code ec;
+    fs::last_write_time(w.File(9), r.checked[9] ? r.checked[9]->time : fs::file_time_type{}, ec);
+    CHECK(!ec);
+    const Status s = Load(TestSlots(), w.colours, w.game, g.guest, &r);
+    CHECK(s.usable && s.notes.size() == 1);
+    CheckSlots(s, {9});
+  }
+  {
+    // While MakeMissing makes one file, another program puts other bytes into a file it had already checked: the manifest
+    // does not name it, and Load refuses it.
+    World w;
+    RemoveFiles(w, {15});
+    CHECK(fs::remove(w.colours / "manifest.txt"));
+    Gen gen;
+    gen.post = [&](size_t, Made&, std::string*) { Write(w.File(9), wrong); };
+    for (size_t i = 0; i < kSlotCount; ++i) {
+      if (i != 15) SetAge(w.File(i), 300);
+    }
+    const MakeReport r = RunMake(w, g, Opt(gen));
+    CHECK(r.good == kSlotCount - 1 && r.made == 1);
+    CHECK(r.notes == std::vector<std::string>{"manifest: spartan_santa not listed"});
+    const Status s = Load(TestSlots(), w.colours, w.game, g.guest, &r);
+    CHECK(s.usable && s.notes.size() == 1);
+    CheckSlots(s, {9});
+  }
+  {
+    // A slot whose file failed its check has no record, so nothing vouches for the file that is still there.
+    World w;
+    Write(w.File(9), wrong);
+    Gen gen;
+    gen.post = [&](size_t, Made& result, std::string*) { result.reset(); };
+    const MakeReport r = RunMake(w, g, Opt(gen));
+    CHECK(r.not_made == 1 && !r.checked[9] && r.checked[8]);
+    const Status s = Load(TestSlots(), w.colours, w.game, g.guest, &r);
+    CheckSlots(s, {9});
+  }
+}
+
 static void TestMakeTempTag() {
   std::printf("-- TestMakeTempTag\n");
   const std::string a = MakeTempTag();
@@ -3087,8 +3818,8 @@ static std::optional<fs::path> EnvPath(const wchar_t* name) {
   return fs::path(buf);
 }
 
-// The real game folder (read-only): every stand-in of the real slot table is the ledgered retail entry, and avt.afs holds
-// the assigned entries where the overlay expects them.
+// The real game folder (read-only): every stand-in of the real slot table is the ledgered retail entry, with zeros after it
+// up to the slot's size, and avt.afs holds the assigned entries where the overlay expects them.
 static void TestRealGameFolder(const fs::path& game) {
   FakeGuest g = ImageGuest();
   const Status s = Load(game / "no_colour_folder_here", game, g.guest);
@@ -3098,8 +3829,14 @@ static void TestRealGameFolder(const fs::path& game) {
     const LoadedSlot& l = s.slots[i];
     CHECK(l.def == &Slots()[i] && l.stand_in && l.tpr);
     if (!l.tpr) continue;
-    CHECK(l.tpr->size() == kStandInLedger[i].size);
-    CHECK(HashOf(*l.tpr) == kStandInLedger[i].sha1);
+    CHECK(l.tpr->size() == kLedger[i].size);
+    std::vector<uint8_t> bytes(size_t(l.tpr->size()));
+    CHECK(l.tpr->Read(0, bytes.data(), bytes.size()));
+    CHECK(bytes.size() >= kStandInLedger[i].size);
+    if (bytes.size() < kStandInLedger[i].size) continue;
+    CHECK(std::all_of(bytes.begin() + ptrdiff_t(kStandInLedger[i].size), bytes.end(), [](uint8_t b) { return b == 0; }));
+    bytes.resize(size_t(kStandInLedger[i].size));
+    CHECK(Sha(bytes) == kStandInLedger[i].sha1);
   }
   const auto avt = afs::FileSource::Open(game / "avt.afs");
   CHECK(avt != nullptr);
@@ -3118,7 +3855,7 @@ static void TestRealColourFolder(const fs::path& colours, const fs::path& game) 
   PrintNotes("real colours", s);
   CHECK(s.usable && s.notes.empty() && s.slots.size() == kSlotCount);
   for (const LoadedSlot& l : s.slots) CHECK(!l.stand_in && l.tpr);
-  CHECK(s.Summary() == "colour costumes: 9 slots, 9 from files, 0 stand-ins");
+  CHECK(s.Summary() == "colour costumes: 19 slots, 19 from files, 0 stand-ins");
 }
 
 int main() {
@@ -3147,7 +3884,10 @@ int main() {
   TestAppendedModels();
   TestNotesPrintable();
   TestColourFolder();
-  TestStandInWrongSizeNotUsable();
+  TestStandInFilled();
+  TestStandInLongerNotUsable();
+  TestStandInBorrowed();
+  TestStandInBorrowedFrom();
   TestKindOf();
   TestLobbyCostumeRoute();
   TestShouldMake();
@@ -3185,6 +3925,15 @@ int main() {
   TestThreadsSameResult();
   TestManifestKeepsGoodNames();
   TestMakeTempTag();
+  TestLightSlots();
+  TestUpgradeKeepsTheNine();
+  TestOlderGameKeepsTheNine();
+  TestSpaceForThreeOfTen();
+  TestArtSlotsFailAlone();
+  TestFailedSlotsKeepTheirRows();
+  TestMetalSource();
+  TestFileHashedOnce();
+  TestChangedFileHashedAgain();
   TestLibraryEntries();
   TestLibraryEntriesNotUsable();
   TestLobbyOutcome();
@@ -3197,6 +3946,7 @@ int main() {
     TestNotInstalledNoRecords();
     TestAppendedModelsOnImage();
     TestLibraryRowsOnImage();
+    TestSameTablesOnImage();
   } else if (doa4_test::ReportNoImage("slot table on the image", why)) {
     ++g_checks;
     ++g_failures;

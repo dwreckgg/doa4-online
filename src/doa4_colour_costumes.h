@@ -1,20 +1,24 @@
 // The colour costumes, in every process of the build (lobby, online session, record, replay; which process makes the
-// files, puts the rows in its tables or must refuse to run is decided in doa4_colour_make.h): seven compiled-in slots
-// (Alpha-152: red takes over COS. 2's list entry, blue and lilac appended; Spartan-458: four appended), each a body
-// .tpr served in an avt.afs creature-placeholder entry in a match process; a lobby process lists them in the costume
-// library instead (LibraryEntries, Held: appended chrone.afs entries, costume limit plan Task 11).
-// This module is the one place that knows the slots: the slot table, loading the seven texture files from a private
-// folder (a stand-in per slot that fails), the overlay replacements, the costume-table rows for costumes::Apply, the
-// first-read labels and Alpha's colour rows. "Bytes for slot X, or a stand-in": the upstream step later swaps only the
+// files, puts the rows in its tables or must refuse to run is decided in doa4_colour_make.h): the compiled-in slots of
+// Alpha-152 (red takes over COS. 2's list entry, the others are appended) and Spartan-458 (all appended), nine colours
+// and ten Christmas costumes, each a body .tpr served in an avt.afs creature-placeholder entry in a match process; a
+// lobby process lists them in the costume library instead (LibraryEntries, Held: appended chrone.afs entries, costume
+// limit plan Task 11).
+// This module is the one place that knows the slots: the slot table, loading their files from a private folder (a
+// stand-in per slot that fails), the overlay replacements, the costume-table rows for costumes::Apply, the first-read
+// labels and Alpha's colour rows. "Bytes for slot X, or a stand-in": the upstream step later swaps only the
 // source of the bytes.
 //
 // The tables are FIXED: every slot is listed and gets a record whatever the folder holds. A slot whose file is missing or
 // wrong is served its stand-in (Alpha: her retail entry 22, file 427; Spartan: the retail tpr of the slot it was built
-// on), so it still loads. The manifest names files only; each slot's size and SHA-1 are compiled in, so a hand-edited
-// manifest cannot approve a wrong file. When a needed stand-in cannot be read from the game folder, nothing is installed
-// (`usable` false): a record naming an entry that is not overlaid would load another character's file. A stand-in whose
-// entry in the game's archive has another size than the slot's file counts as not readable, so one such stand-in that
-// is needed also installs nothing.
+// on), so it still loads. What a record holds never depends on whether a file could be made: two PCs build the same
+// tables. The manifest names files only; each slot's size and SHA-1 are compiled in, so a hand-edited manifest cannot
+// approve a wrong file. A stand-in is served as long as the slot's file: an entry that is shorter in the game's archive
+// gets zeros after its own bytes; one that is longer counts as not readable, for it would be loaded cut off. A slot whose
+// stand-in cannot be read shows the first slot of its character, in table order, whose own file is good and no longer than
+// this one, with zeros after it in the same way (sound for Spartan too: her five bodies fit each of her five .cat files).
+// Only when there is none, nothing is installed (`usable` false): a record naming an entry that is not overlaid would load
+// another character's file.
 //
 // Manifest (manifest.txt in the folder): one line per slot, "<slot name> <file name>", the two separated by spaces or
 // tabs. Lines end in LF or CR LF; a UTF-8 byte-order mark at the start is skipped; blank lines and lines starting with '#'
@@ -55,13 +59,23 @@ enum class Slot : uint8_t {
   kSpartanH2Cyan,
   kAlphaLightBlue,
   kAlphaFallenAngel,
+  kSpartanSanta,
+  kSpartanTree,
+  kSpartanSweater,
+  kSpartanNutcracker,
+  kAlphaSanta,
+  kAlphaCandyCane,
+  kAlphaEvergreen,
+  kAlphaSnowQueen,
+  kAlphaTreeLights,
+  kAlphaRudolph,
 };
-inline constexpr size_t kSlotCount = 9;
+inline constexpr size_t kSlotCount = 19;
 inline constexpr uint64_t kManifestLimit = 64 * 1024;
 
 struct SlotDef {
   Slot slot;
-  const char* name;        // manifest key and file stem: "alpha_red", ..., "spartan_h2_cyan"
+  const char* name;        // manifest key and file stem: "alpha_red", ..., "alpha_rudolph"
   uint8_t character;       // 16 (Alpha-152) or 18 (Spartan-458)
   int replaces;            // costume number (0-based) whose list entry it takes over, or -1 = appended
   uint16_t tpr_file;       // the global file number of its avt.afs entry (914 + entry)
@@ -72,7 +86,8 @@ struct SlotDef {
 };
 using SlotTable = std::array<SlotDef, kSlotCount>;
 
-// Alpha's rows first (red replaces costume 1; blue, lilac append), then Spartan's four (append).
+// In the order they were added; a row never moves and none is taken out. Each character's rows in this order are her
+// costumes in the list: Alpha COS. 2 (red, replacing costume 1) to 12, Spartan COS. 8 to 15.
 const SlotTable& Slots();
 
 // The colour folder (plan D1): `override_utf8` (the toml's doa4_colour_costumes_dir) when it is not empty, else
@@ -97,23 +112,28 @@ bool Installed(InstallOutcome outcome);
 
 struct LoadedSlot {
   const SlotDef* def = nullptr;
-  std::shared_ptr<const afs::Source> tpr;  // the slot's file, or its stand-in entry; null only when !usable
-  bool stand_in = false;
+  std::shared_ptr<const afs::Source> tpr;  // the slot's file, or what stands in for it; null only when !usable
+  bool stand_in = false;                   // not its own file: its stand-in entry, or another slot's file
 };
 struct Status {
-  bool usable = false;             // every slot has bytes (its file, or its stand-in of the slot's own size): the slots may be installed
+  bool usable = false;             // every slot has bytes (its file, or its stand-in), as many as its size: the slots may be installed
   std::vector<LoadedSlot> slots;   // the table's order (empty for a Status that was never loaded)
   std::vector<std::string> notes;  // one line per grain that degraded
   std::string Summary() const;
 };
 
+struct MakeReport;  // doa4_colour_make.h
+
 // Reads `folder` (manifest.txt and the files it names) against Slots(); stand-ins are read from the game folder's
 // archives, found through `guest`'s file table (costumes::FileLocation). Files stay open without write sharing.
-Status Load(const std::filesystem::path& folder, const std::filesystem::path& game_root, const GuestBytes& guest);
+// `made`: what MakeMissing returned just before for the same slots and folder; a file it checked (MakeReport::checked)
+// whose name, size and write time are still the same is not hashed again. nullptr: every file is hashed.
+Status Load(const std::filesystem::path& folder, const std::filesystem::path& game_root, const GuestBytes& guest,
+            const MakeReport* made = nullptr);
 // The same against another slot table (host tests: synthetic sizes and SHA-1s). LoadedSlot::def points into `slots`,
 // which must outlive the Status.
 Status Load(const SlotTable& slots, const std::filesystem::path& folder, const std::filesystem::path& game_root,
-            const GuestBytes& guest);
+            const GuestBytes& guest, const MakeReport* made = nullptr);
 
 // The overlay replacements, by archive name ("avt.afs"): one per distinct entry, holding the bytes of the first slot that
 // names it. Empty unless s.usable.
@@ -151,6 +171,9 @@ struct AlphaRow {
   float outline[4];
 };
 AlphaRow AlphaVanilla();                         // the game's own: (0.9, 1, 1, 0.4) / (0.1, 0.4, 0.3, 10)
-std::optional<AlphaRow> AlphaRowFor(Slot slot);  // Alpha's three slots; nullopt for Spartan's
+std::optional<AlphaRow> AlphaRowFor(Slot slot);  // every Alpha slot; nullopt for Spartan's
+// The slot whose teleport light (colourgen::AlphaRecipeFor) an Alpha slot uses: the five colours their own, Santa and
+// Candy Cane alpha_red's, Snow Queen alpha_light_blue's. nullptr: the game's own light (the others, and Spartan's).
+const char* LightSlotFor(Slot slot);
 
 }  // namespace doa4::colour_costumes

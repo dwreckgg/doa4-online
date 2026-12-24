@@ -47,8 +47,9 @@ std::optional<Bytes> MakeAlpha(std::span<const uint8_t> source, const AlphaRecip
 // RecolourLightDxt1 refuse a recipe outside it.
 bool AlphaRecipeInDomain(const AlphaRecipe& r);
 
-// The Alpha recipe of a slot name: "alpha_red" -> kAlphaRed, "alpha_blue" -> kAlphaBlue, "alpha_lilac" -> kAlphaLilac;
-// any other name (matched exactly) -> nullopt.
+// The Alpha recipe of a colour slot's name: "alpha_red" -> kAlphaRed, "alpha_blue" -> kAlphaBlue, "alpha_lilac" ->
+// kAlphaLilac, "alpha_light_blue" -> kAlphaLightBlue, "alpha_fallen_angel" -> kAlphaFallenAngel; any other name (matched
+// exactly) -> nullopt.
 std::optional<AlphaRecipe> AlphaRecipeFor(std::string_view slot);
 
 // Alpha-152's teleport light (doa4_colourgen_light.cpp): the two DXT1 textures of the shared effect file efc0.tpr
@@ -112,27 +113,55 @@ std::optional<Bytes> MakeSpartan(std::span<const uint8_t> source, const SpartanR
 std::optional<Bytes> Make(std::string_view slot, std::span<const uint8_t> source, std::string* why);
 
 // The retail file each slot is made from: its global file number, its entry in chrthree.afs, and the size and
-// SHA-1 the entry has on the supported disc. A source that differs is not passed to Make.
-struct SourceDef { const char* slot; uint16_t file; uint32_t afs_entry; uint64_t size; const char* sha1; };
-inline constexpr SourceDef kSources[9] = {
-    {"alpha_red", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209"},
-    {"alpha_blue", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209"},
-    {"alpha_lilac", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209"},
-    {"spartan_h3_pink", 439, 34, 18741248, "2f8b20c08c23ec96635bbc10d042c77260e27062"},
-    {"spartan_h3_orchid", 445, 40, 18741248, "7467381f8b20fa3a0ab739e3f4486ddba81b3fe2"},
-    {"spartan_h2_orange", 437, 32, 18741248, "05274f0370b48e8306580d3585ce7f6de655e098"},
-    {"spartan_h2_cyan", 447, 42, 18741248, "9c4fc2f8019a2b12a1c5bfd9374a4d2d8f1b40ea"},
-    {"alpha_light_blue", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209"},
-    {"alpha_fallen_angel", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209"},
+// SHA-1 the entry has on the supported disc. The art costumes (doa4_costume_art.h) are in the table too: Spartan's have
+// a second source, the metal under the paint (0 and nullptr for a slot without one). A source that differs is not
+// passed to the maker.
+struct SourceDef {
+  const char* slot;
+  uint16_t file;
+  uint32_t afs_entry;
+  uint64_t size;
+  const char* sha1;
+  uint16_t metal_file;
+  uint32_t metal_entry;
+  uint64_t metal_size;
+  const char* metal_sha1;
 };
-static_assert(sizeof(kSources) / sizeof(kSources[0]) == 9, "nine colour slots: nine source rows");
+inline constexpr SourceDef kSources[19] = {
+    {"alpha_red", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209", 0, 0, 0, nullptr},
+    {"alpha_blue", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209", 0, 0, 0, nullptr},
+    {"alpha_lilac", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209", 0, 0, 0, nullptr},
+    {"spartan_h3_pink", 439, 34, 18741248, "2f8b20c08c23ec96635bbc10d042c77260e27062", 0, 0, 0, nullptr},
+    {"spartan_h3_orchid", 445, 40, 18741248, "7467381f8b20fa3a0ab739e3f4486ddba81b3fe2", 0, 0, 0, nullptr},
+    {"spartan_h2_orange", 437, 32, 18741248, "05274f0370b48e8306580d3585ce7f6de655e098", 0, 0, 0, nullptr},
+    {"spartan_h2_cyan", 447, 42, 18741248, "9c4fc2f8019a2b12a1c5bfd9374a4d2d8f1b40ea", 0, 0, 0, nullptr},
+    {"alpha_light_blue", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209", 0, 0, 0, nullptr},
+    {"alpha_fallen_angel", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209", 0, 0, 0, nullptr},
+    {"spartan_santa", 435, 30, 18741248, "623593d063db61591fde91a3c12e28eba768e24a", 439, 34, 18741248,
+     "2f8b20c08c23ec96635bbc10d042c77260e27062"},
+    {"spartan_tree", 435, 30, 18741248, "623593d063db61591fde91a3c12e28eba768e24a", 439, 34, 18741248,
+     "2f8b20c08c23ec96635bbc10d042c77260e27062"},
+    {"spartan_sweater", 435, 30, 18741248, "623593d063db61591fde91a3c12e28eba768e24a", 439, 34, 18741248,
+     "2f8b20c08c23ec96635bbc10d042c77260e27062"},
+    {"spartan_nutcracker", 435, 30, 18741248, "623593d063db61591fde91a3c12e28eba768e24a", 439, 34, 18741248,
+     "2f8b20c08c23ec96635bbc10d042c77260e27062"},
+    {"alpha_santa", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209", 0, 0, 0, nullptr},
+    {"alpha_candy_cane", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209", 0, 0, 0, nullptr},
+    {"alpha_evergreen", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209", 0, 0, 0, nullptr},
+    {"alpha_snow_queen", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209", 0, 0, 0, nullptr},
+    {"alpha_tree_lights", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209", 0, 0, 0, nullptr},
+    {"alpha_rudolph", 427, 22, 3758080, "b2d94ab7b1da6d4ccdf0e136140d58216639a209", 0, 0, 0, nullptr},
+};
+static_assert(sizeof(kSources) / sizeof(kSources[0]) == 19, "nineteen slots: nineteen source rows");
 static_assert(
     [] {
       for (const SourceDef& s : kSources) {
         if (s.slot == nullptr || s.sha1 == nullptr) return false;
+        const bool metal = s.metal_sha1 != nullptr;
+        if (metal != (s.metal_file != 0) || metal != (s.metal_entry != 0) || metal != (s.metal_size != 0)) return false;
       }
       return true;
     }(),
-    "every source row names its slot and its SHA-1");
+    "every source row names its slot and its SHA-1, and has all of a second source or nothing of it");
 
 }  // namespace doa4::colourgen

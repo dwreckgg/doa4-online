@@ -31,6 +31,7 @@
 src/doa4_afs_overlay.cpp|if (n) std::memcpy(dst, bytes_.data() + offset, n);|1|helper|MemorySource::Read fills a ReadSync buffer: the SDK announces the whole buffer before ReadSync (sdk-rbk src/system/xfile.cpp:159-164, T8)
 src/doa4_afs_overlay.cpp|std::memcpy(out, s->bytes->data() + within, take);|1|helper|Overlay::Read fills a ReadSync buffer: the SDK announces the whole buffer before ReadSync (sdk-rbk src/system/xfile.cpp:159-164, T8)
 src/doa4_afs_overlay.cpp|std::memset(out, 0, take);|1|helper|Overlay::Read zero-fills a ReadSync buffer: the SDK announces the whole buffer before ReadSync (sdk-rbk src/system/xfile.cpp:159-164, T8)
+src/doa4_colour_costumes_internal.h|std::memset(static_cast<uint8_t*>(dst) + held, 0, n - held);|1|helper|FilledSource::Read zero-fills a ReadSync buffer (Overlay::Read passes it on): the SDK announces the whole buffer before ReadSync (sdk-rbk src/system/xfile.cpp:159-164, T8)
 src/doa4_alpha_colours_hooks.cpp|return doa4::GuestBytes{[base](uint32_t address) { return base[address]; },|1|read|GuestBytes read lambda; the write lambda is the next row
 src/doa4_alpha_colours_hooks.cpp|[base](uint32_t address, uint8_t value) { DOA4_RB_ANNOUNCE(base + address, 1); base[address] = value; }};|1|announced|GuestBytes backing write lambda (Guest(base), the alpha_colours writes): 1 byte
 src/doa4_alpha_select_hooks.cpp|uint8_t operator()(uint32_t address) const { return base[address]; }|1|read|GuestMem read functor

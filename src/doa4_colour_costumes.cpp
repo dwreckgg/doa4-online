@@ -2,8 +2,10 @@
 
 #include "doa4_colour_costumes.h"
 #include "doa4_colour_costumes_internal.h"
+#include "doa4_colour_make.h"
 
 #include <algorithm>
+#include <atomic>
 #include <fstream>
 
 #include "doa4_gamefiles.h"
@@ -17,7 +19,8 @@ namespace {
 // Task 2's value table (ou_runs/colour_costumes/colours/values.txt), printed by a script from it; the two Halo 3 rows
 // (Pink on base COS. 3, Orchid on base COS. 6) from colours_po/values.txt (Spartan pink/orchid plan, Task 3); two
 // extra Alpha-152 variants (DOA5LR Cos 15 Light Blue, Cos 12 Fallen Angel) appended on avt.afs creature-placeholder
-// entries 380-381. tpr_file = 914 + avt.afs entry (373-381).
+// entries 380-381; ten Christmas costumes on 382-391, made with the art pack (doa4_costume_art.h) on Spartan's COS. 1 and
+// Alpha's. tpr_file = 914 + avt.afs entry (373-391).
 constexpr SlotTable kSlots = {
     SlotDef{Slot::kAlphaRed, "alpha_red", 16, 1, 1287, 428, 427, 3758080, "caf01e0e2d9874c8f87f664ecfe3469ee864999e"},
     SlotDef{Slot::kAlphaBlue, "alpha_blue", 16, -1, 1288, 428, 427, 3758080, "c9c10d06da970a63460521eff34f0a3119b8e192"},
@@ -28,12 +31,22 @@ constexpr SlotTable kSlots = {
     SlotDef{Slot::kSpartanH2Cyan, "spartan_h2_cyan", 18, -1, 1293, 448, 447, 18741248, "9dde70ca7fc656da0e4026e6c2b0d9d9cc7c5c50"},
     SlotDef{Slot::kAlphaLightBlue, "alpha_light_blue", 16, -1, 1294, 428, 427, 3758080, "4c7ac74e90aa15962bb07c0b5f145e38374683f1"},
     SlotDef{Slot::kAlphaFallenAngel, "alpha_fallen_angel", 16, -1, 1295, 428, 427, 3758080, "42e1656dbf561f0e01e5c21f69550d8ff9cc2ffb"},
+    SlotDef{Slot::kSpartanSanta, "spartan_santa", 18, -1, 1296, 436, 435, 19195904, "0d2cbd6916462f6fc2cd0ccdd4b5d7cd3dbb09ea"},
+    SlotDef{Slot::kSpartanTree, "spartan_tree", 18, -1, 1297, 436, 435, 19101696, "fa6d637d384392184df434dc6398d41c913f7ff0"},
+    SlotDef{Slot::kSpartanSweater, "spartan_sweater", 18, -1, 1298, 436, 435, 18741248, "6092727b3385becaaa7fd9e451751acbde29201e"},
+    SlotDef{Slot::kSpartanNutcracker, "spartan_nutcracker", 18, -1, 1299, 436, 435, 18741248, "f4a453b4ebab74f96d1f8f4677cef05c005d4422"},
+    SlotDef{Slot::kAlphaSanta, "alpha_santa", 16, -1, 1300, 428, 427, 3897344, "4ab1dc121401472b86aa0741c2d10e9ea0600f60"},
+    SlotDef{Slot::kAlphaCandyCane, "alpha_candy_cane", 16, -1, 1301, 428, 427, 3758080, "9fd5d50f58dfeeda5db0b1342f94454aa87af3c2"},
+    SlotDef{Slot::kAlphaEvergreen, "alpha_evergreen", 16, -1, 1302, 428, 427, 3758080, "2f2f1ea2154dc7a2a3e70abb4e318ad1a36e6892"},
+    SlotDef{Slot::kAlphaSnowQueen, "alpha_snow_queen", 16, -1, 1303, 428, 427, 3758080, "12faf57f13a4e300b7624d645d0f4e36ff1a13cf"},
+    SlotDef{Slot::kAlphaTreeLights, "alpha_tree_lights", 16, -1, 1304, 428, 427, 3758080, "751d9e3a4fe2e69a713742120f52295dc4db4f68"},
+    SlotDef{Slot::kAlphaRudolph, "alpha_rudolph", 16, -1, 1305, 428, 427, 4503552, "7e317fafffb39366989ec7a776f72d276fb54732"},
 };
 
 }  // namespace
 
-// Declared in doa4_colour_costumes_internal.h (EntrySource is defined there): ReadSmallFile, HashSource, Printable,
-// ParseManifest, OpenChecked.
+// Declared in doa4_colour_costumes_internal.h (EntrySource and FilledSource are defined there): ReadSmallFile,
+// HashSource, SourcesHashed, Printable, ParseManifest, OpenChecked.
 
 bool ReadSmallFile(const std::filesystem::path& path, uint64_t limit, std::string* out) {
   std::error_code ec;
@@ -45,7 +58,13 @@ bool ReadSmallFile(const std::filesystem::path& path, uint64_t limit, std::strin
   return bool(in.read(out->data(), std::streamsize(size)));
 }
 
+namespace {
+std::atomic<uint64_t> g_hashed{0};
+}  // namespace
+uint64_t SourcesHashed() { return g_hashed; }
+
 std::string HashSource(const afs::Source& source) {
+  ++g_hashed;
   gamefiles::Sha1 sha;
   std::vector<uint8_t> buffer(size_t(1) << 20);
   for (uint64_t at = 0; at < source.size();) {
@@ -147,8 +166,13 @@ Parsed ParseManifest(const SlotTable& slots, std::string text, std::vector<std::
 
 // The slot's file, checked against the compiled-in size and SHA-1; null with *why.
 std::shared_ptr<const afs::Source> OpenChecked(const std::filesystem::path& folder, const SlotDef& d,
-                                               const std::string& file, std::string* why) {
-  std::shared_ptr<afs::FileSource> source = afs::FileSource::Open(folder / PathFromUtf8(file));
+                                               const std::string& file, std::optional<CheckedFile>* checked,
+                                               std::string* why) {
+  const std::filesystem::path path = folder / PathFromUtf8(file);
+  // Before the open: a file that takes this one's place while it is checked has another time than the one kept here.
+  std::error_code ec, open_ec;
+  const std::filesystem::file_time_type time = std::filesystem::last_write_time(path, ec);
+  std::shared_ptr<afs::FileSource> source = afs::FileSource::Open(path);
   if (!source) {
     *why = file + " is missing or in use";
     return nullptr;
@@ -157,10 +181,16 @@ std::shared_ptr<const afs::Source> OpenChecked(const std::filesystem::path& fold
     *why = file + " is " + std::to_string(source->size()) + " bytes, not " + std::to_string(d.size);
     return nullptr;
   }
+  // Not hashed again. The time is read once more, so it is the open file's and not that of one it replaced.
+  if (!ec && *checked && (*checked)->name == file && (*checked)->time == time &&
+      std::filesystem::last_write_time(path, open_ec) == time) {
+    return source;
+  }
   if (HashSource(*source) != d.sha1) {
     *why = file + " is not the approved file (SHA-1)";
     return nullptr;
   }
+  if (!ec) *checked = CheckedFile{file, time};
   return source;
 }
 
@@ -198,12 +228,13 @@ std::string Status::Summary() const {
          " from files, " + std::to_string(stand_ins) + " stand-ins";
 }
 
-Status Load(const std::filesystem::path& folder, const std::filesystem::path& game_root, const GuestBytes& guest) {
-  return Load(Slots(), folder, game_root, guest);
+Status Load(const std::filesystem::path& folder, const std::filesystem::path& game_root, const GuestBytes& guest,
+            const MakeReport* made) {
+  return Load(Slots(), folder, game_root, guest, made);
 }
 
 Status Load(const SlotTable& slots, const std::filesystem::path& folder, const std::filesystem::path& game_root,
-            const GuestBytes& guest) {
+            const GuestBytes& guest, const MakeReport* made) {
   Status status;
   for (const SlotDef& d : slots) status.slots.push_back(LoadedSlot{&d, nullptr, true});
 
@@ -230,7 +261,9 @@ Status Load(const SlotTable& slots, const std::filesystem::path& folder, const s
     for (size_t i = 0; i < kSlotCount; ++i) {
       if (parsed.file[i].empty()) continue;
       std::string why;
-      std::shared_ptr<const afs::Source> source = OpenChecked(folder, slots[i], parsed.file[i], &why);
+      std::optional<CheckedFile> checked;
+      if (made) checked = made->checked[i];
+      std::shared_ptr<const afs::Source> source = OpenChecked(folder, slots[i], parsed.file[i], &checked, &why);
       if (!source) {
         status.notes.push_back(std::string(slots[i].name) + ": " + why + "; stand-in");
         continue;
@@ -240,7 +273,8 @@ Status Load(const SlotTable& slots, const std::filesystem::path& folder, const s
     }
   }
 
-  // The stand-ins, from the game folder's archives (each opened once). One that cannot be read: nothing is installed.
+  // The stand-ins, from the game folder's archives (each opened once). A slot whose stand-in cannot be served shows the
+  // file of another one of its character; with none that is good and short enough, nothing is installed.
   struct GameArchive {
     std::shared_ptr<afs::FileSource> source;
     std::optional<afs::Toc> toc;
@@ -272,18 +306,28 @@ Status Load(const SlotTable& slots, const std::filesystem::path& folder, const s
       } else if (loc->entry >= a.toc->count) {
         why = std::string(loc->archive) + " has " + std::to_string(a.toc->count) + " entries, no entry " +
               std::to_string(loc->entry);
-      } else if (a.toc->sizes[loc->entry] != d.size) {
-        // A stand-in of another size than the slot's file is not usable (ruling G13).
-        why = "its stand-in is " + std::to_string(a.toc->sizes[loc->entry]) + " bytes, not " + std::to_string(d.size);
+      } else if (a.toc->sizes[loc->entry] > d.size) {
+        // The slot's record has the size of its file: a longer stand-in would be loaded cut off (ruling G13).
+        why = "its stand-in is " + std::to_string(a.toc->sizes[loc->entry]) + " bytes, more than " + std::to_string(d.size);
       } else {
-        l.tpr = std::make_shared<EntrySource>(a.source, a.toc->offsets[loc->entry], a.toc->sizes[loc->entry]);
+        l.tpr = Filled(
+            std::make_shared<EntrySource>(a.source, a.toc->offsets[loc->entry], a.toc->sizes[loc->entry]), d.size);
       }
     }
     if (!why.empty()) {
-      status.notes.push_back(std::string(d.name) + ": its stand-in (file " + std::to_string(d.stand_in_file) +
-                             ") cannot be read: " + why + "; no colour slot is installed");
-      status.usable = false;
-      return status;
+      const std::string note = std::string(d.name) + ": its stand-in (file " + std::to_string(d.stand_in_file) +
+                               ") cannot be read: " + why;
+      // The first in table order that has its own checked file. `l` stays a stand-in, so it lends that file to no other.
+      const auto lender = std::find_if(status.slots.begin(), status.slots.end(), [&](const LoadedSlot& o) {
+        return !o.stand_in && o.def->character == d.character && o.tpr->size() <= d.size;
+      });
+      if (lender == status.slots.end()) {
+        status.notes.push_back(note + "; no colour slot is installed");
+        status.usable = false;
+        return status;
+      }
+      l.tpr = Filled(lender->tpr, d.size);
+      status.notes.push_back(note + "; it shows " + lender->def->name);
     }
   }
   status.usable = true;
@@ -403,8 +447,41 @@ std::optional<AlphaRow> AlphaRowFor(Slot slot) {
       return AlphaRow{{0.55f, 1.25f, 2.35f, 0.4f}, {0.14f, 0.30f, 0.48f, 10.0f}};
     case Slot::kAlphaFallenAngel:
       return AlphaRow{{0.18f, 0.03f, 0.32f, 0.4f}, {0.32f, 0.16f, 0.55f, 10.0f}};
+    // The Christmas costumes, as the user settled them in the try-out. The tree lights change colour: this is the first.
+    case Slot::kAlphaSanta:
+      return AlphaRow{{1.10f, 0.16f, 0.18f, 0.4f}, {0.80f, 0.78f, 0.80f, 10.0f}};
+    case Slot::kAlphaCandyCane:
+      return AlphaRow{{2.05f, 1.75f, 1.80f, 0.4f}, {0.95f, 0.05f, 0.09f, 10.0f}};
+    case Slot::kAlphaEvergreen:
+      return AlphaRow{{0.15f, 0.82f, 0.28f, 0.4f}, {0.90f, 0.50f, 0.05f, 10.0f}};
+    case Slot::kAlphaSnowQueen:
+      return AlphaRow{{1.10f, 1.75f, 2.45f, 0.4f}, {0.42f, 0.58f, 0.78f, 10.0f}};
+    case Slot::kAlphaTreeLights:
+      return AlphaRow{{1.15f, 0.15f, 0.17f, 0.4f}, {0.90f, 0.12f, 0.12f, 10.0f}};
+    case Slot::kAlphaRudolph:
+      return AlphaRow{{0.50f, 0.29f, 0.14f, 0.4f}, {0.95f, 0.64f, 0.30f, 10.0f}};
     default:
       return std::nullopt;
+  }
+}
+
+const char* LightSlotFor(Slot slot) {
+  switch (slot) {
+    case Slot::kAlphaRed:
+    case Slot::kAlphaSanta:
+    case Slot::kAlphaCandyCane:
+      return "alpha_red";
+    case Slot::kAlphaBlue:
+      return "alpha_blue";
+    case Slot::kAlphaLilac:
+      return "alpha_lilac";
+    case Slot::kAlphaLightBlue:
+    case Slot::kAlphaSnowQueen:
+      return "alpha_light_blue";
+    case Slot::kAlphaFallenAngel:
+      return "alpha_fallen_angel";
+    default:
+      return nullptr;
   }
 }
 

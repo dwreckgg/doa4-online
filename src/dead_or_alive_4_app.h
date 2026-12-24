@@ -144,8 +144,8 @@
 #include "doa4_library.h"
 #include "doa4_library_layout.h"
 #include "doa4_colour_costumes.h"
+#include "doa4_colour_generator.h"
 #include "doa4_colour_make.h"
-#include "doa4_colourgen.h"
 #include "doa4_display.h"
 #include "doa4_extras_copies.h"
 #include "doa4_suitconv_job.h"
@@ -4488,21 +4488,20 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     }
   }
 
-  void MakeColourFiles(const std::filesystem::path& colour_dir, const std::filesystem::path& game_root,
-                       bool folder_overridden) {
+  // What it found and made, for Load; nothing in a process that makes none.
+  std::optional<doa4::colour_costumes::MakeReport> MakeColourFiles(const std::filesystem::path& colour_dir,
+                                                                   const std::filesystem::path& game_root,
+                                                                   bool folder_overridden) {
     namespace cc = doa4::colour_costumes;
     if (!cc::ShouldMake(kind_, launch_refused_, folder_overridden)) {
       REXLOG_INFO("[doa4][COLOURS] making: off ({})",
                   kind_ != cc::ProcessKind::kLobby ? "a match process"
                   : launch_refused_               ? "the session start was refused"
                                                   : "folder override set");
-      return;
+      return std::nullopt;
     }
     cc::MakeOptions opt;
-    opt.generate = [](std::string_view slot, std::span<const uint8_t> source,
-                      std::string* why) -> std::optional<std::vector<uint8_t>> {
-      return doa4::colourgen::Make(slot, source, why);
-    };
+    opt.generate = cc::MakeSlotFile;
     opt.free_bytes = [](const std::filesystem::path& folder) -> uint64_t {
       std::error_code ec;
       const std::filesystem::space_info info = std::filesystem::space(folder, ec);
@@ -4536,6 +4535,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
         REXLOG_WARN("[doa4][COLOURS] {}", note);
       }
     }
+    return report;
   }
 
   void InstallSuitsAndColours(rex::kernel::TitleRuntime& title, ColourSetup* colour) {
@@ -4560,13 +4560,14 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     using doa4::np::rules::SuitSession;
     const bool session = session_.has_value();
     // The colour costumes (doa4_colour_costumes.h), first, in every process: a lobby process makes the files this PC
-    // lacks (MakeColourFiles), then every process loads the seven slots (a slot without a good file gets its stand-in).
+    // lacks (MakeColourFiles), then every process loads every slot (one without a good file gets its stand-in).
     // Their entries go into the swimsuits' overlays and their rows into the same Apply, before the suits. The line names
     // the resolved folder, so a run can check the folder it really read (plan F17).
     const std::string colour_override = rex::cvar::Query<std::string>("doa4_colour_costumes_dir");
     const std::filesystem::path colour_dir = doa4::colour_costumes::ColourFolder(UserData(), colour_override);
-    MakeColourFiles(colour_dir, game_root, !colour_override.empty());
-    doa4::colour_costumes::Status colours = doa4::colour_costumes::Load(colour_dir, game_root, guest_);
+    const auto made = MakeColourFiles(colour_dir, game_root, !colour_override.empty());
+    doa4::colour_costumes::Status colours =
+        doa4::colour_costumes::Load(colour_dir, game_root, guest_, made ? &*made : nullptr);
     REXLOG_INFO("[doa4][COLOURS] {}; folder {}", colours.Summary(), doa4::Utf8(colour_dir));
     for (const std::string& note : colours.notes) REXLOG_WARN("[doa4][COLOURS] {}", note);
     colour->load_notes = colours.notes;
@@ -4911,7 +4912,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       // and put it back, in a session and a replay as offline (the row is chosen by the model the fighter loaded).
       if (colour_rows) {
         const doa4::alpha_colours::RowMap rows = doa4::alpha_colours::RowsByModel(applied.applied);
-        doa4::alpha_colours::Install(rows.by_model, rows.names);
+        doa4::alpha_colours::Install(rows);
         std::string listed;
         for (uint32_t model = 0; model < rows.by_model.size(); ++model) {
           if (rows.by_model[model]) listed += (listed.empty() ? "" : ", ") + rows.names[model] + " = model " + std::to_string(model);
@@ -4963,7 +4964,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
   // here with kind_ kMatch: DOA2U fix 4 plan P8). Called by InstallSuitsAndColours once LoadImport has run: its status gives the
   // swimsuit checksum and the Extras tab's text only (no overlay is built from it, no dummy pair is replaced). In order,
   // all before any guest code runs (OnPostSetup):
-  //  1. library::Load (the legacy folder doax2_suits and the sub-folders of costumes/), library::Order with the seven
+  //  1. library::Load (the legacy folder doax2_suits and the sub-folders of costumes/), library::Order with the
   //     colour slots as `builtin` (Task 11, design 5.2: colour_costumes::LibraryEntries; listed exactly when the slots
   //     are usable, vanilla is off and DOA4_COLOURS_TEST_UNEQUAL is not set, ruling C91), so per character her slots come
   //     first and her library costumes after them (D1). Vanilla mode: no library at all (no rows, the archive is not
@@ -5544,7 +5545,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
       suits_status_.suits = std::move(kept);
       if (rows.colour_rows) {  // Alpha's colour rows per model, as InstallSuitsAndColours
         const doa4::alpha_colours::RowMap alpha = doa4::alpha_colours::RowsByModel(applied.applied);
-        doa4::alpha_colours::Install(alpha.by_model, alpha.names);
+        doa4::alpha_colours::Install(alpha);
         std::string named;
         for (uint32_t model = 0; model < alpha.by_model.size(); ++model) {
           if (alpha.by_model[model]) named += (named.empty() ? "" : ", ") + alpha.names[model] + " = model " + std::to_string(model);

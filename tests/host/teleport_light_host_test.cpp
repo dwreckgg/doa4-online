@@ -561,6 +561,7 @@ static ac::Rows FullRows() {
   r.names[kRed] = "alpha_red";
   r.names[kBlue] = "alpha_blue";
   r.names[kLilac] = "alpha_lilac";
+  r.lights = r.names;  // each of the three has its own light
   return r;
 }
 static tl::EfcLight Efc(uint32_t desc_a = kDescA, uint32_t desc_b = kDescB) {
@@ -663,10 +664,10 @@ static void TestNoSwapEmptyRows() {
   w.rows = ac::Rows{};
   CK(!w.Swap(kCallA, 0).has_value());
   w.rows = FullRows();
-  w.rows.names = {};  // installed, no names
+  w.rows.lights = {};  // installed, no lights
   CK(!w.Swap(kCallA, 0).has_value());
   w.rows = FullRows();
-  w.rows.installed = false;  // names, not installed
+  w.rows.installed = false;  // lights, not installed
   CK(!tl::RecipeIndexFor(w.f.g, 0, w.rows).has_value() && !w.Swap(kCallA, 0).has_value());
   CKF(w.builds.size() == 1, "%zu builds", w.builds.size());
 }
@@ -913,21 +914,26 @@ static void TestScopeThrow() {
 
 static void TestRecipeIndexSlots() {
   Group("RecipeIndexFromSlots");
-  // TC37 c: the index is the slot's position among colour_costumes::Slots() rows with character 16 (the real table)
+  // TC37 c: the index is the LIGHT's position among colour_costumes::Slots() rows with character 16 (the real table). A
+  // costume that borrows a colour's light has that colour's index; one without a light has none.
+  static const int kWant[] = {0, 1, 2, 3, 4, 0, 0, -1, 3, -1, -1};  // red .. fallen angel, then the Christmas costumes
   uint32_t i = 0;
   for (const cc::SlotDef& d : cc::Slots()) {
     if (d.character != 16) continue;
     World w;
-    w.rows = ac::Rows{};
+    static_cast<ac::RowMap&>(w.rows) =
+        ac::RowsByModel({{16, 50 + i, i, std::string("colour ") + d.name, false}});  // as the app builds them
     w.rows.installed = true;
-    w.rows.names[50 + i] = d.name;
+    CK(w.rows.names[50 + i] == d.name && w.rows.by_model[50 + i].has_value());
     SetPlayerSlot(w.f, 0, 0);
     SetLoadRow(w.f, 0, 16, uint8_t(50 + i));
     const std::optional<uint32_t> r = tl::RecipeIndexFor(w.f.g, 0, w.rows);
-    CKF(r == std::optional<uint32_t>(i), "%s: %d (want %u)", d.name, r ? int(*r) : -1, i);
+    const int want = i < std::size(kWant) ? kWant[i] : -2;
+    CKF((r ? int(*r) : -1) == want, "%s: %d (want %d)", d.name, r ? int(*r) : -1, want);
+    CKF(!r || *r < tl::kAlphaRecipeStride, "%s: %u is no recipe of the block", d.name, r ? *r : 0);
     ++i;
   }
-  CKF(i == 5, "%u Alpha rows", i);
+  CKF(i == 11, "%u Alpha rows", i);
   // D1's order, by hand: red 0, blue 1, lilac 2
   World w;
   SetPlayerSlot(w.f, 0, 0);
@@ -936,9 +942,12 @@ static void TestRecipeIndexSlots() {
     SetLoadRow(w.f, 0, 16, models[k]);
     CK(tl::RecipeIndexFor(w.f.g, 0, w.rows) == std::optional<uint32_t>(k));
   }
-  // a name with no Alpha recipe (a Spartan slot's) gives none
-  w.rows.names[60] = "spartan_h3_pink";
+  // a name with no Alpha recipe (a Spartan slot's) gives none, nor does a slot's own name without a light
+  w.rows.names[60] = "alpha_red";
+  w.rows.lights[60] = "spartan_h3_pink";
   SetLoadRow(w.f, 0, 16, 60);
+  CK(!tl::RecipeIndexFor(w.f.g, 0, w.rows).has_value());
+  w.rows.lights[60].clear();
   CK(!tl::RecipeIndexFor(w.f.g, 0, w.rows).has_value());
 }
 
@@ -973,15 +982,18 @@ static void TestSwapCarriesStoreSet() {
 
 static void TestRecipeForIndex() {
   Group("RecipeForIndexFromSlots");
-  // the inverse of RecipeIndexFor's index over the real colour_costumes::Slots() rows of character 16
+  // the inverse of RecipeIndexFor's index over the real colour_costumes::Slots() rows of character 16: the five colours
+  // have a recipe, the Christmas costumes after them have none of their own
   uint32_t i = 0;
   for (const cc::SlotDef& d : cc::Slots()) {
     if (d.character != 16) continue;
     const std::optional<cg::AlphaRecipe> want = cg::AlphaRecipeFor(d.name), got = tl::RecipeForIndex(i);
-    CKF(want && got && got->hue == want->hue && got->spread == want->spread && got->sat == want->sat, "%u (%s)", i,
+    CKF(want.has_value() == (i < tl::kAlphaRecipeStride) && got.has_value() == want.has_value(), "%u (%s)", i, d.name);
+    CKF(!want || !got || (got->hue == want->hue && got->spread == want->spread && got->sat == want->sat), "%u (%s)", i,
         d.name);
     ++i;
   }
+  CKF(i == 11, "%u Alpha rows", i);
   CKF(!tl::RecipeForIndex(i).has_value() && !tl::RecipeForIndex(0xFFFFFFFFu).has_value(), "past the %u rows", i);
   // D1's order, by hand: red 0, blue 1, lilac 2, light_blue 3, fallen_angel 4
   const cg::AlphaRecipe pins[5] = {cg::kAlphaRed, cg::kAlphaBlue, cg::kAlphaLilac, cg::kAlphaLightBlue,
