@@ -4370,6 +4370,21 @@ static void FullLobbyJoinRefusal() {
   CHECK(live::FinishJoin(next) == 0 && !live::TakeJoinRefusal());
   live::Report(wire::kTypeRoomLeave, kSidFree);
 
+  // So it is with a join that cannot even start, a new search and a lobby of the player's own.
+  CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
+  CHECK(live::BeginJoin(0) == 0 && !live::TakeJoinRefusal());
+  CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
+  const uint32_t search = live::BeginSearch();
+  CHECK(search != 0 && !live::TakeJoinRefusal());
+  CHECK(WaitUntil([&] { return live::Ready(search); }, 500));
+  live::FinishSearch(search);
+  CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
+  const auto own = live::BeginGameCreate(HostCreate(), std::nullopt, SomeSettings(), 0x7301, 1);
+  CHECK(own.ticket != 0 && !live::TakeJoinRefusal());
+  CHECK(WaitUntil([&] { return live::Ready(own.ticket); }, 500));
+  CHECK(live::FinishGameCreate(own.ticket) == 0);
+  live::Report(wire::kTypeRoomDelete, own.sid);
+
   // The later refusal's reason replaces an unread one: a ping refusal, then a full lobby.
   CHECK(live::FinishJoin(refused_join(cases[9], true)) == live::kRefusedResult);
   CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
@@ -4382,6 +4397,16 @@ static void FullLobbyJoinRefusal() {
   CHECK(live::FinishJoin(newer) == 0);
   CHECK(live::FinishJoin(old) == live::kRefusedResult && !live::TakeJoinRefusal());
   live::Report(wire::kTypeRoomLeave, kSidFree);
+
+  // The online session ends (the server closes the connection): the reason goes with it. A frame before that keeps it.
+  CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
+  Frame(now += 15);
+  CHECK(live::TakeJoinRefusal() == no_slot);
+  CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
+  fake.CloseConn();
+  CHECK(WaitUntil([&] { return live::ProcessClient()->link() != doa4::rpo::Client::Link::kUp; }, 500));
+  Frame(now += 15);
+  CHECK(!live::TakeJoinRefusal());
 
   host_udp.Stop();
   live::ResetForTest();

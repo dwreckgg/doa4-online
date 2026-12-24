@@ -1438,6 +1438,7 @@ uint32_t BeginClaim(uint64_t sid, uint64_t fallback_sid, const rp::meet::Record&
 }
 
 uint32_t BeginSearch() {
+  TakeJoinRefusal();  // one nobody read belongs to what the player did before
   Client* c = TheClient();
   if (!c) return 0;
   const std::vector<uint8_t> body = wire::Encode(wire::RoomSearch{uint8_t(kMaxRooms)});
@@ -1455,6 +1456,7 @@ uint32_t BeginSearch() {
 }
 
 uint32_t BeginJoin(uint64_t sid) {
+  TakeJoinRefusal();
   Client* c = TheClient();
   if (!c || !CarrierRunning() || sid == 0) return 0;  // R91
   const uint32_t now = Now();
@@ -1512,7 +1514,6 @@ uint32_t BeginJoin(uint64_t sid) {
       h.max_ping_ms = cached_max_ping;
     }
     r.held[t] = std::move(h);
-    r.pending_join_refusal.reset();
     if (stage != Held::JoinStage::kPlainJoin) SetClaimReady(t, false);
     if (r.sid != sid) {
       r.members.reset();
@@ -1896,6 +1897,7 @@ void Abandon(uint32_t ticket) {
 CreateCall BeginGameCreate(const rp::session::CreateRequest& create, std::optional<uint64_t> joined,
                            const rp::session::Settings& settings, uint64_t random_id, uint64_t nonce,
                            std::optional<uint64_t> claim_sid) {
+  TakeJoinRefusal();
   CreateCall call;
   if (rp::session::Hosts(create.flags)) {
     call.host = true;
@@ -2074,6 +2076,7 @@ void OnFrame(uint32_t now) {
       r.signins_known = true;
     }
     const uint32_t signins = c->signins();
+    if (signins != r.signins_seen || c->link() != Client::Link::kUp) r.pending_join_refusal.reset();
     if (int32_t(signins - r.signins_seen) > 0) {
       r.signins_seen = signins;
       reconnected = true;

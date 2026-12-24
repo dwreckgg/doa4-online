@@ -818,7 +818,7 @@ void SetCreateMaxPing(uint16_t ms);
 uint16_t CreateMaxPing();
 
 // One-shot reason of the latest refused join, latched by FinishJoin for the statuses 4 (no public slot free) and 11 (ping
-// too high) only; the next BeginJoin drops one nobody took.
+// too high) only. The next join, search or lobby of the player's own drops one nobody took; so does a lost connection.
 std::optional<JoinRefusal> TakeJoinRefusal();
 
 // TEST SEAM: overrides OS outbound interface detection for later online starts. ResetForTest leaves it as it is.
