@@ -82,6 +82,7 @@
 #include "doa4_config.h"
 #include "doa4_cpu_info.h"
 #include "doa4_costume_filter.h"
+#include "doa4_costume_moves_hooks.h"
 #include "doa4_costume_filter_overlay.h"
 #include "doa4_diag_overlay.h"
 #include "doa4_frame_data.h"
@@ -5543,7 +5544,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
         }
       }
       suits_status_.suits = std::move(kept);
-      if (rows.colour_rows) {  // Alpha's colour rows per model, as InstallSuitsAndColours
+      if (rows.colour_rows) {  // Alpha's colour rows per model, as InstallSuitsAndColours, and what moves on the costumes
         const doa4::alpha_colours::RowMap alpha = doa4::alpha_colours::RowsByModel(applied.applied);
         doa4::alpha_colours::Install(alpha);
         std::string named;
@@ -5551,6 +5552,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
           if (alpha.by_model[model]) named += (named.empty() ? "" : ", ") + alpha.names[model] + " = model " + std::to_string(model);
         }
         REXLOG_INFO("[doa4][COLOURS] Alpha-152's colour rows installed: {}", named.empty() ? std::string("none") : named);
+        doa4::costume_moves::Install(applied.applied, colours);
       }
       auto carried_variants = doa4::costumes::AppendedVariants(applied.applied);  // (first model, variant count) per costume
       for (const auto& [character, list] : doa4::costumes::AppendedModels(applied.applied)) {

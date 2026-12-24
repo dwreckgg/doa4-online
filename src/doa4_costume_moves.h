@@ -7,7 +7,8 @@
 // exp, pow, sin and cos are not used: two C libraries may differ in the last bit, and in the hat one bit grows to
 // centimetres within some hundred steps. What the try-out had from pow, sin and cos is in tables.
 //
-// Nothing here is locked: only the thread that steps the game may call Live, Snapshot, Restore, Enter and TakeRewrite.
+// Nothing here is locked: only the thread that steps the game may call Live, Snapshot, Restore, Enter, TakeRewrite and
+// StepPicture. A model slot is below kModelSlots; none of them checks that, the hooks do.
 
 #pragma once
 
@@ -74,7 +75,8 @@ void Restore(const State& state);  // and every slot's picture is to be written 
 SlotState& Enter(size_t model_slot, uint8_t costume, uint32_t model);
 
 // True once after a Restore, or after Enter started the slot from zero: the game's memory may then not hold what the
-// state says, so all of it is to be written, also what did not change in this step. Not part of the state.
+// state says, so all of it is to be written, also what did not change in this step. Not part of the state. It is one
+// mark for all pictures of the slot: lights and hat share it, so it is taken once per slot and step (StepPicture).
 bool TakeRewrite(size_t model_slot);
 
 // ---- the hat ----
@@ -116,6 +118,37 @@ void StepLights(LightState& light, bool cloaked);
 // How bright a GlowMesh of this group is, 0 to 256: groups 0, 1 and 2 blink in turn, 3 (the star) breathes.
 uint32_t Brightness256(const LightState& light, uint32_t group);
 
+// A vertex colour at that brightness.
+constexpr uint32_t Dimmed(uint32_t full, uint32_t brightness256) {
+  uint32_t out = 0xFF000000;
+  for (uint32_t shift = 0; shift < 24; shift += 8) out |= ((full >> shift & 255) * brightness256 >> 8) << shift;
+  return out;
+}
+
+// ---- the picture: lights and hat in one step of the game ----
+
+// What the game says of her in this step. The head is the bone as it stands in the game's memory: its rows may have any
+// length. held: the game stands still, in its pause and online while it waits for another PC; its own cloth and loose
+// items stand still by the same byte. A PC that waits runs more frames than the other one, not more steps.
+struct Seen {
+  bool held, cloaked;
+  Frame head;
+};
+// What of the picture is to be written now.
+struct Picture {
+  bool bulbs = false, hat = false;
+  bool fixed_rings = false;  // the vertices that never move, too
+};
+// Takes the slot's rewrite mark. hat: null when she has none.
+Picture StepPicture(size_t model_slot, bool lights, const Hat* hat, const Seen& seen);
+
+// Brings the head's rows to length 1. False: the bone has no pose yet (a length outside 0.2 to 5). It is part of the
+// hat's sums and stands under the same rules for floats, because the hat makes one bit into centimetres.
+bool UnitRows(Frame& head);
+
+// The vertices below this one never move: the lowest rings, without the one that is bent by its neighbour.
+inline constexpr size_t kFixedVertices = 4 * 22;
+
 // ---- the presents ----
 
 // Where a present hangs. Made by a local program from their shapes: do not edit by hand.
@@ -149,5 +182,8 @@ uint8_t StrengthOf(const Release& release, uint32_t nth);
 
 // One is due when she lost 35 percent of a full life bar since the last one went. on_her_back: 0 to 4.
 Release StepPile(PileState& pile, const Blow& blow, uint32_t on_her_back);
+// The same for a fighter in one frame of the game. held: as in Seen; nothing is counted and nothing written. partner: a
+// tag partner, of whom the game keeps no life and no blow; nothing is counted and none of her presents may go.
+Release StepPresents(PileState& pile, bool held, bool partner, const Blow& blow, uint32_t on_her_back);
 
 }  // namespace doa4::costume_moves

@@ -685,6 +685,22 @@ src/doa4_alpha_select_hooks.cpp|Put32(base, as::kViewport + 4, 0);|1|backing-use
 src/doa4_alpha_select_hooks.cpp|Put32(base, as::kViewport + 8, uint32_t(call.screen.w));|1|backing-user|Put32 announces every 4-byte guest write via DOA4_RB_ANNOUNCE(base + a, 4)
 src/doa4_alpha_select_hooks.cpp|Put32(base, as::kViewport + 12, uint32_t(call.screen.h));|1|backing-user|Put32 announces every 4-byte guest write via DOA4_RB_ANNOUNCE(base + a, 4)
 src/doa4_alpha_select_hooks.cpp|Put32(base, as::kGate, call.gate);|1|backing-user|Put32 announces every 4-byte guest write via DOA4_RB_ANNOUNCE(base + a, 4)
+src/doa4_costume_moves_hooks.cpp|return GuestBytes{[base](uint32_t a) { return uint8_t(REX_LOAD_U8(a)); }, [](uint32_t, uint8_t) {}};|1|read|Guest(base): reads only, its write does nothing
+src/doa4_costume_moves_hooks.cpp|uint8_t* const to = REX_RAW_ADDR(address);|1|not-a-write|Write(): the pointer of the bytes that are announced on the next line and written on the one after
+src/doa4_costume_moves_hooks.cpp|DOA4_RB_ANNOUNCE(base + AnnouncedAt(address), count);|1|not-a-write|announce of the next line, by the same bytes' address in the A0 view (AnnouncedAt says why)
+src/doa4_costume_moves_hooks.cpp|std::memcpy(to, bytes, count);|1|announced|Write(): the hat's vertices (a buffer at once), the presents' four items and their description on the guest stack
+src/doa4_costume_moves_hooks.cpp|void Put16(uint8_t* at, uint32_t v) { at[0] = uint8_t(v >> 8), at[1] = uint8_t(v); }|1|host-buffer|writes into the runs made on the host for Write()
+src/doa4_costume_moves_hooks.cpp|Put16(d + 44, p.lean), Put16(d + 46, p.turn);|1|host-buffer|60 bytes on the host, which Write() then announces and copies
+src/doa4_costume_moves_hooks.cpp|Put16(d + 50, first_present + k);|1|host-buffer|60 bytes on the host, which Write() then announces and copies
+src/doa4_costume_moves_hooks.cpp|REX_STORE_U32(l.places.bulbs[m] + k * kBulbStride + kBulbColour, Dimmed(mesh.full[k], brightness));|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|REX_STORE_U32(kCloakFlag + slot * 4, 0);|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|REX_STORE_U32(kCloakCount + slot * 4, 0);|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|REX_STORE_U8(record + kItemCount, uint8_t(kPresents));|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|if (before && hold(shown.first_present.load(std::memory_order_relaxed))) REX_STORE_U8(record + kItemCount, 0);|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|REX_STORE_U8(item, nth < release.ready ? 5 : 0);|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|REX_STORE_U8(item + 4, StrengthOf(release, nth));|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|REX_STORE_U8(at, 0);|1|store-check|REX_STORE_* reaches the patched init.h's store check
+src/doa4_costume_moves_hooks.cpp|if (kept[s] && (REX_LOAD_U8(at) & 0x20)) REX_STORE_U8(at + 1, kept[s]);  // not when it ended meanwhile|1|store-check|REX_STORE_* reaches the patched init.h's store check
 src/doa4_suitconv_bust.cpp|void Put32(std::vector<uint8_t>& b, size_t at, uint64_t v) {|1|not-a-write|helper definition (host-only suitconv vector buffer)
 src/doa4_suitconv_bust.cpp|void Put32F(std::vector<uint8_t>& b, size_t at, double x) { Put32(b, at, std::bit_cast<uint32_t>(num::PackF32(x))); }|1|host-buffer|host-only suitconv vector buffer
 src/doa4_suitconv_bust.cpp|Put32(b, b.size() - 4, v);|1|host-buffer|host-only suitconv vector buffer

@@ -4,7 +4,9 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
+#include <type_traits>
 
 namespace {
 
@@ -39,7 +41,32 @@ doa4::rb::HostSnap MakeSnap(uint32_t save_frame, int64_t np_frame, uint32_t tag)
   s.alpha_trail[0].w[1] = tag * 2u;
   s.alpha_trail[0].w[2] = 0xFu;
   s.alpha_trail[0].w[3] = 3u;
+  s.moves[0].costume = tag;
+  s.moves[1].hat.v[20].z = float(tag) * 0.5f;
+  s.moves[2].light.level = tag + 1;
+  s.moves[3].pile.same_blow = tag + 2;
   return s;
+}
+
+// The first, an inner and the last number of what moves on the costumes, one in each model slot.
+bool MovesAre(const doa4::rb::HostSnap* s, uint32_t tag) {
+  return s != nullptr && s->moves[0].costume == tag && s->moves[1].hat.v[20].z == float(tag) * 0.5f &&
+         s->moves[2].light.level == tag + 1 && s->moves[3].pile.same_blow == tag + 2;
+}
+
+void TestMovesState() {
+  static_assert(std::is_same_v<decltype(doa4::rb::HostSnap::moves), doa4::costume_moves::State>);
+  static_assert(std::is_trivially_copyable_v<doa4::costume_moves::State>);
+  const doa4::costume_moves::State none{};
+  const doa4::rb::HostSnap fresh;
+  Check(std::memcmp(&fresh.moves, &none, sizeof none) == 0, "moves: a fresh snap holds the empty state");
+  doa4::rb::HostRing ring(4);
+  for (uint32_t i = 0; i < 6; ++i) ring.Push(MakeSnap(i + 1, int64_t(100 + i), 500 + i));  // two are pushed out
+  for (uint32_t i = 2; i < 6; ++i) Check(MovesAre(ring.FindByNp(int64_t(100 + i)), 500 + i), "moves: kept with frame " + std::to_string(100 + i));
+  ring.PruneAfter(103);
+  Check(ring.FindByNp(104) == nullptr && MovesAre(ring.FindByNp(103), 503) && MovesAre(ring.FindByNp(102), 502), "moves: after PruneAfter(103)");
+  ring.Push(MakeSnap(9, 104, 700));  // played again, with other numbers
+  Check(MovesAre(ring.FindByNp(104), 700) && MovesAre(ring.FindByNp(103), 503), "moves: 104 holds the second play");
 }
 
 void TestPushEvictWindow() {
@@ -109,6 +136,7 @@ void TestClearEmptiesRing() {
 }  // namespace
 
 int main() {
+  TestMovesState();
   TestPushEvictWindow();
   TestPruneAfterAndConsecutiveRollbacks();
   TestClearEmptiesRing();

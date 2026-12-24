@@ -55,6 +55,7 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/hook.h>
 
+#include "../doa4_costume_moves_hooks.h"
 #include "../doa4_sdk.h"
 #include "../doa4_unlocked_fps.h"
 
@@ -201,6 +202,7 @@ REX_HOOK_RAW(sub_82430730) {
 
 // The lead's max (r4 == 0) and the joiner's start handler (r4 != 0) (V3, V4, V10).
 REX_HOOK_RAW(sub_824302F8) {
+  doa4::costume_moves::OnlineMatchStarts();
   if (!doa4::rpo::live::Online()) {
     __imp__sub_824302F8(ctx, base);
     return;

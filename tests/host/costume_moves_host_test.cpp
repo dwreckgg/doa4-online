@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -23,7 +25,11 @@
 #include <vector>
 
 #include "../../src/doa4_costume_art.h"
+#include "../../src/doa4_costume_moves_model.h"
 #include "../../src/doa4_gamefiles.h"
+
+// The made-up head path below is part of the pinned runs, so its sums stand under the same rule as the code's.
+#pragma clang fp contract(off)
 
 namespace {
 
@@ -969,9 +975,395 @@ void rewrites() {
   CHECK(taken() == "1111");
 }
 
+// ---- the picture: the head's rows, a step, a frame in which the game stands still ----
+
+uint32_t Bits(float v) { return std::bit_cast<uint32_t>(v); }
+
+void unit_rows() {
+  g_group = "unit_rows";
+  // The pins come from exact fractions, rounded to a float once after every operation.
+  Frame f;
+  f.r = {V3{0.98f, 0.13f, -0.07f}, V3{-0.2f, 1.9f, 0.35f}, V3{0.001f, -0.3f, 0.4f}};
+  f.t = {7, 8, 9};
+  CHECK(UnitRows(f));
+  const uint32_t want[9] = {0x3F7D24A1, 0x3E065221, 0xBD90A737, 0xBDD2E283, 0x3F7A6CFC, 0x3E388633, 0x3B03125E, 0xBF199986, 0x3F4CCCB2};
+  for (int i = 0; i < 9; ++i) CHECK(Bits((&f.r[i / 3].x)[i % 3]) == want[i]);
+  CHECK(f.t.x == 7 && f.t.y == 8 && f.t.z == 9);
+  // Both ends of the length are outside, in each row; a frame that is refused stays as it was.
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  for (size_t row = 0; row < 3; ++row) {
+    for (const auto& [length, good] : {std::pair{0.2f, false}, {0.2001f, true}, {4.999f, true}, {5.0f, false}, {0.0f, false}, {nan, false}}) {
+      Frame g = HeadAt(0);
+      g.r[row] = {0, 0, length};
+      const Frame before = g;
+      CHECK(UnitRows(g) == good);
+      if (!good) CHECK(std::memcmp(&g, &before, sizeof g) == 0);
+      if (good) CHECK(std::abs(g.r[row].z - 1) < 1e-6f);  // x * (1 / x) may miss 1 by a bit
+    }
+  }
+}
+
+// A head whose rows are not of length 1, as the game's.
+Frame Scaled(Frame f, float by) {
+  for (V3& r : f.r) r = r * by;
+  return f;
+}
+bool Same(const HatState& a, const HatState& b) { return std::memcmp(&a, &b, sizeof a) == 0; }
+
+void picture_steps() {
+  g_group = "picture_steps";
+  const Hat hat(SpartanHat());
+  Restore(State{});
+  Enter(1, 5, 9);
+  // The hat and the lights in one step, against the parts by hand.
+  HatState by_hand;
+  LightState light;
+  bool swung = false, right = true;
+  for (int n = 0; n < 40; ++n) {
+    const bool cloaked = n >= 3 && n < 20;
+    const Picture p = StepPicture(1, true, &hat, {false, cloaked, Scaled(HeadAt(200 + n), 1.25f)});
+    Frame unit = Scaled(HeadAt(200 + n), 1.25f);
+    UnitRows(unit);
+    const HatState before = by_hand;
+    hat.Step(by_hand, unit);
+    swung = swung || !Same(before, by_hand);
+    StepLights(light, cloaked);
+    right = right && Same(Live()[1].hat, by_hand) && Live()[1].light.level == light.level && Live()[1].light.ticks == light.ticks;
+    right = right && p.hat && p.fixed_rings == (n == 0);
+    // Dark: written at the start, from the step they come on to the step they are out again, not after.
+    right = right && p.bulbs == (n == 0 || (n >= 3 && n < 50));
+  }
+  CHECK(right);
+  CHECK(swung);
+  while (light.level > 0) {
+    StepLights(light, false);
+    CHECK(StepPicture(1, true, &hat, {false, false, HeadAt(0)}).bulbs);  // the last of them writes the dark
+  }
+  CHECK(Live()[1].light.level == 0);
+  CHECK(!StepPicture(1, true, &hat, {false, false, HeadAt(0)}).bulbs);
+  // Only slot 1 moved.
+  State others = Snapshot();
+  others[1] = {};
+  const State none{};
+  CHECK(std::memcmp(&others, &none, sizeof none) == 0);
+
+  // After a rewind everything is written once more, also what does not change.
+  Restore(Snapshot());
+  Picture p = StepPicture(1, true, &hat, {false, false, HeadAt(0)});
+  CHECK(p.bulbs && p.hat && p.fixed_rings);
+  p = StepPicture(1, true, &hat, {false, false, HeadAt(0)});
+  CHECK(!p.bulbs && p.hat && !p.fixed_rings);
+
+  // Who has no hat or no lights gets none of either, with the mark set and without.
+  Restore(State{});
+  p = StepPicture(2, false, &hat, {false, true, HeadAt(0)});
+  CHECK(!p.bulbs && p.hat && Live()[2].light.level == 0);
+  p = StepPicture(3, true, nullptr, {false, true, HeadAt(0)});
+  CHECK(p.bulbs && !p.hat && !p.fixed_rings && Live()[3].hat.placed == 0 && Live()[3].light.level > 0);
+}
+
+void picture_held() {
+  g_group = "picture_held";
+  const Hat hat(AlphaHat());
+  Restore(State{});
+  Enter(0, 5, 9);
+  for (int n = 0; n < 12; ++n) StepPicture(0, true, &hat, {false, true, HeadAt(200 + n)});
+  const State before = Snapshot();
+  Frame far_away = HeadAt(230);
+  far_away.t.x += 2;
+  // While the game stands still nothing moves and nothing is written, whatever is there to be seen.
+  bool still = true;
+  for (int n = 0; n < 5; ++n) {
+    const Picture p = StepPicture(0, true, &hat, {true, n % 2 == 0, far_away});
+    still = still && !p.bulbs && !p.hat && !p.fixed_rings;
+  }
+  CHECK(still);
+  CHECK(std::memcmp(&before, &Live(), sizeof before) == 0);
+  // After a rewind the picture is written also then, and only once.
+  Restore(before);
+  Picture p = StepPicture(0, true, &hat, {true, false, far_away});
+  CHECK(p.bulbs && p.hat && p.fixed_rings);
+  CHECK(std::memcmp(&before, &Live(), sizeof before) == 0);
+  p = StepPicture(0, true, &hat, {true, false, far_away});
+  CHECK(!p.bulbs && !p.hat && !p.fixed_rings);
+  // Two PCs, one of which waited for some frames: the same state after the same steps.
+  const auto run = [&](bool waits) {
+    Restore(State{});
+    Enter(0, 5, 9);
+    for (int n = 0; n < 60; ++n) {
+      for (int w = 0; waits && n % 7 == 3 && w < 3; ++w) StepPicture(0, true, &hat, {true, n >= 10, HeadAt(200 + n)});
+      StepPicture(0, true, &hat, {false, n >= 10, HeadAt(200 + n)});
+    }
+    return Snapshot();
+  };
+  const State one = run(false), other = run(true);
+  CHECK(one[0].light.ticks == 50);
+  CHECK(std::memcmp(&one, &other, sizeof one) == 0);
+}
+
+void picture_no_pose() {
+  g_group = "picture_no_pose";
+  const Hat hat(SpartanHat());
+  Restore(State{});
+  Enter(0, 5, 9);
+  Frame none = HeadAt(0);
+  none.r[1] = {};
+  Picture p = StepPicture(0, true, &hat, {false, true, none});
+  CHECK(p.hat && p.fixed_rings);  // the mark is taken, so it is written as it was modelled
+  CHECK(Live()[0].hat.placed == 0);
+  CHECK(Live()[0].light.level > 0);
+  p = StepPicture(0, true, &hat, {false, true, none});
+  CHECK(!p.hat && !p.fixed_rings && p.bulbs);
+  p = StepPicture(0, true, &hat, {false, true, HeadAt(0)});
+  CHECK(p.hat && Live()[0].hat.placed == 1);
+}
+
+void dimmed() {
+  g_group = "dimmed";
+  CHECK(Dimmed(0xFFFF8001, 256) == 0xFFFF8001);
+  CHECK(Dimmed(0xFFFF8001, 0) == 0xFF000000);
+  CHECK(Dimmed(0xFFFF8001, 128) == 0xFF7F4000);  // 255 * 128 >> 8 = 127, 128 * 128 >> 8 = 64, 1 * 128 >> 8 = 0
+  CHECK(Dimmed(0x00102030, 255) == 0xFF0F1F2F);
+}
+
+void presents_held() {
+  g_group = "presents_held";
+  const auto same = [](const PileState& a, const PileState& b) { return std::memcmp(&a, &b, sizeof a) == 0; };
+  PileState pile, by_hand;
+  const Blow blows[] = {{240, 0, false, false}, {200, 40, true, true}, {200, 40, true, false}, {150, 50, false, false}, {150, 0, false, false}};
+  for (const Blow& b : blows) {
+    const Release want = StepPile(by_hand, b, 4), got = StepPresents(pile, false, false, b, 4);
+    CHECK(want.write == got.write && want.ready == got.ready && want.strength == got.strength && same(pile, by_hand));
+  }
+  CHECK(pile.lost == 90);
+  // The game stands still: nothing is counted, also not a present that is seen to be gone, and nothing is written.
+  const PileState before = pile;
+  CHECK(!StepPresents(pile, true, false, {60, 90, true, true}, 2).write);
+  CHECK(same(pile, before));
+  // A tag partner: nothing is counted, and none of hers may go.
+  const Release partner = StepPresents(pile, false, true, {60, 90, false, false}, 2);
+  CHECK(partner.write && partner.ready == 0);
+  CHECK(same(pile, before));
+  CHECK(!StepPresents(pile, true, true, {60, 90, false, false}, 2).write);
+}
+
+// ---- who wears what, and a loaded model file ----
+
+using doa4::colour_costumes::Slot;
+
+struct Memory {
+  std::map<uint32_t, uint8_t> bytes;
+  uint32_t lowest = ~0u;  // that was read: what follows a null pointer reads near 0, where this memory only gives zeros
+  doa4::GuestBytes Guest() {
+    return {[this](uint32_t a) {
+              lowest = std::min(lowest, a);
+              const auto at = bytes.find(a);
+              return at == bytes.end() ? uint8_t{0} : at->second;
+            },
+            [](uint32_t, uint8_t) {}};
+  }
+  void Put(uint32_t a, uint32_t v) {
+    for (uint32_t i = 0; i < 4; ++i) bytes[a + i] = uint8_t(v >> (24 - 8 * i));
+  }
+  uint32_t Get(uint32_t a) { return Guest().ReadBe32(a); }
+};
+
+void who_wears_what() {
+  g_group = "who_wears_what";
+  using doa4::colour_costumes::LoadedSlot;
+  using doa4::colour_costumes::SlotDef;
+  const auto def = [](Slot slot, const char* name, uint8_t character) { return SlotDef{slot, name, character, -1, 0, 0, 0, 0, ""}; };
+  const SlotDef santa = def(Slot::kSpartanSanta, "spartan_santa", 18), tree = def(Slot::kSpartanTree, "spartan_tree", 18),
+                alpha = def(Slot::kAlphaSanta, "alpha_santa", 16), red = def(Slot::kAlphaRed, "alpha_red", 16),
+                someone = def(Slot::kSpartanSanta, "someone", 3);  // of a character that has no costumes of ours
+  doa4::colour_costumes::Status status;
+  status.slots = {{&santa, nullptr, false}, {&tree, nullptr, true}, {&alpha, nullptr, false}, {&red, nullptr, false}, {nullptr, nullptr, false},
+                  {&someone, nullptr, false}};
+  const auto row = [](uint8_t character, uint32_t model, std::string label) {
+    doa4::costumes::Applied a;
+    a.character = character, a.model = model, a.label = std::move(label);
+    return a;
+  };
+  const Wardrobe w = WardrobeOf({row(18, 11, "colour spartan_santa"), row(18, 12, "colour spartan_tree"), row(16, 12, "colour alpha_santa"),
+                                 row(16, 1, "colour alpha_red"), row(18, 13, "Kasumi swimsuit"), row(18, 14, "spartan_santa"),
+                                 row(3, 15, "colour spartan_santa"), row(16, 16, "colour spartan_santa"), row(18, 256 + 7, "colour spartan_santa"),
+                                 row(3, 17, "colour someone")},
+                                status);
+  int spartans = 0, alphas = 0;
+  for (size_t m = 0; m < 256; ++m) spartans += w.spartan[m].has_value(), alphas += w.alpha[m].has_value();
+  CHECK(spartans == 1 && w.spartan[11] == Slot::kSpartanSanta);  // the tree is on its stand-in
+  CHECK(alphas == 2 && w.alpha[12] == Slot::kAlphaSanta && w.alpha[1] == Slot::kAlphaRed);
+
+  // The rows of the game's load slots: 44 bytes each, + 5 the character, + 6 the model.
+  Memory m;
+  const auto load = [&](uint32_t slot, uint8_t character, uint8_t model) {
+    m.bytes[0x830ADBEC + 44 * slot + 5] = character, m.bytes[0x830ADBEC + 44 * slot + 6] = model;
+  };
+  load(0, 18, 11), load(1, 16, 12), load(2, 18, 12), load(3, 11, 11);
+  const auto worn = [&](uint32_t slot) {
+    const Slot* s = WornBy(w, m.Guest(), slot);
+    return s ? int(*s) : -1;
+  };
+  CHECK(worn(0) == int(Slot::kSpartanSanta));
+  CHECK(worn(1) == int(Slot::kAlphaSanta));
+  CHECK(worn(2) == -1);
+  CHECK(worn(3) == -1);
+  load(4, 18, 11);  // what stands behind the four rows is not one
+  CHECK(worn(4) == -1);
+  load(3, 16, 11);
+  CHECK(worn(3) == -1);
+  CHECK(ModelIn(m.Guest(), 1) == 12);
+}
+
+// A loaded file as the game holds it, with a hat (buffers 2 and 4), two bulb meshes (1 and 3) and four presents (objects
+// 5 to 8). Its buffers lie at physical addresses, the last one at a plain one.
+constexpr uint32_t kFile = 0x40200000, kBuffers = 5;
+struct LoadedFile : Memory {
+  uint32_t Block(uint32_t k) { return kFile + 0x1000 + 0x100 * k + 12; }
+  uint32_t BufferAt(uint32_t k) { return (k == 4 ? 0x50000000 : 0xA0000000) + 0x01000000 + 0x100000 * k; }
+  uint32_t Object(uint32_t k) { return kFile + 0x20000 + 0x40 * k; }
+  uint32_t Mesh(uint32_t k) { return kFile + 0x30000 + 0x100 * k; }
+  void Size(uint32_t k, uint32_t bytes) { Put(Block(10 + k) + 16, 0x90000000 | bytes); }
+  explicit LoadedFile(const doa4::costume_art::MoveData& moves) {
+    for (uint32_t k = 0; k < 20; ++k) Put(kFile + 16 * k + 20, 0x1000 + 0x100 * k);
+    Put(Block(0) + 16, kBuffers), Put(Block(0) + 20, 10);
+    for (uint32_t k = 0; k < kBuffers; ++k) Put(Block(10 + k) + 12, (k == 4 ? BufferAt(k) : BufferAt(k) - 0xA0000000) | 3);
+    for (const bool twin : {false, true}) {
+      const uint32_t k = twin ? moves.hat->twin_buffer : moves.hat->head_buffer;
+      Size(k, uint32_t(moves.hat->rest.size() * 4));
+      for (uint32_t i = 0; i < moves.hat->rest.size(); ++i)
+        Put(BufferAt(k) + 4 * i, Bits(moves.hat->rest[i] + (twin && i % 8 < 3 ? moves.hat->twin_offset[i % 8] : 0.0f)));
+    }
+    for (const auto& mesh : moves.glow) {
+      Size(mesh.buffer, uint32_t(mesh.full.size() * 24));
+      for (uint32_t k = 0; k < mesh.full.size(); ++k) Put(BufferAt(mesh.buffer) + 24 * k + 12, 0xFF000000);
+    }
+    // Block 1 stands for the geometry: the word at 0x24 is its offset, without the 12 bytes.
+    const uint32_t geometry = kFile + 0x8000, table = kFile + 0x9000;
+    Put(kFile + 0x24, 0x8000), Put(geometry + 0x20, 9), Put(geometry + 0x2C, table);
+    for (uint32_t k = 0; k < 9; ++k) {
+      Put(table + 4 * k, Object(k)), Put(Object(k) + 0x14, 2), Put(Object(k) + 0x20, Object(k) + 0x30);
+      Put(Object(k) + 0x30, Mesh(2 * k)), Put(Object(k) + 0x34, Mesh(2 * k + 1));
+      Put(Mesh(2 * k + 1) + 0x20, 0x80);
+      if (k >= 5) Put(Mesh(2 * k + 1) + 0x80 + 0x3C, 0x584D5000 + k - 5);
+    }
+  }
+};
+
+doa4::costume_art::MoveData MadeUpMoves() {
+  doa4::costume_art::MoveData moves;
+  moves.hat = SpartanHat();
+  moves.hat->head_buffer = 2, moves.hat->twin_buffer = 4;
+  moves.hat->twin_offset[0] = 0.5f, moves.hat->twin_offset[1] = -0.25f, moves.hat->twin_offset[2] = 1.5f;
+  moves.glow = {{1, 0, {0xFFFF8001, 0xFF102030}}, {3, 3, {0xFFFFFFFF}}};
+  moves.first_present = 5;
+  return moves;
+}
+
+void places_found() {
+  g_group = "places_found";
+  const auto moves = MadeUpMoves();
+  std::string why;
+  LoadedFile file(moves);
+  const auto places = PlacesIn(file.Guest(), kFile, moves, &why);
+  CHECK(places.has_value());
+  CHECK(places && places->hat[0] == 0xA1200000 && places->hat[1] == 0x51400000);
+  CHECK(places && places->bulbs == (std::vector<uint32_t>{0xA1100000, 0xA1300000}));
+  CHECK(VertexBuffer(file.Guest(), kFile, 1) == (std::pair{0xA1100000u, 48u}));
+  CHECK(VertexBuffer(file.Guest(), kFile, 5).first == 0);
+  // Nothing moves: nothing is asked of the file.
+  CHECK(PlacesIn(Memory{}.Guest(), 0, {}, &why).has_value());
+
+  // The hooks have written to it already: a hat that hangs over, lights half on.
+  for (uint32_t v = 88; v < moves.hat->rest.size() / 8; ++v)
+    for (uint32_t part = 0; part < 6; ++part) file.Put(file.BufferAt(2) + 32 * v + 4 * part, Bits(9.0f));
+  file.Put(file.BufferAt(1) + 12, 0xFF7F4000);
+  file.Put(file.BufferAt(3) + 12, 0xFFFFFFFF);
+  CHECK(PlacesIn(file.Guest(), kFile, moves, &why).has_value());
+}
+
+void places_refused() {
+  g_group = "places_refused";
+  const auto moves = MadeUpMoves();
+  // Each row spoils one thing in a good file; `says` is what the reason has to name.
+  const uint32_t hat_bytes = uint32_t(moves.hat->rest.size() * 4);
+  const LoadedFile good(moves);
+  const auto refused = [&](const auto& spoil, std::string_view says) {
+    LoadedFile file = good;
+    spoil(file);
+    std::string why;
+    const bool ok = !PlacesIn(file.Guest(), kFile, moves, &why) && why.find(says) != std::string::npos && file.lowest >= kFile;
+    if (!ok) std::printf("  [%s] %s\n", std::string(says).c_str(), why.c_str());
+    return ok;
+  };
+  CHECK(refused([](LoadedFile& f) { f.Put(f.Block(0) + 16, 4); }, "vertex buffer 4 is not the hat's size"));
+  CHECK(refused([&](LoadedFile& f) { f.Size(2, hat_bytes - 32); }, "vertex buffer 2 is not the hat's size"));
+  CHECK(refused([&](LoadedFile& f) { f.Size(4, hat_bytes + 32); }, "vertex buffer 4 is not the hat's size"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.Block(12) + 12, 3); }, "vertex buffer 2 is not the hat's size"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.BufferAt(2), Bits(9.0f)); }, "vertex buffer 2 is not the hat: vertex 0"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.BufferAt(4) + 87 * 32 + 20, Bits(9.0f)); }, "vertex buffer 4 is not the hat: vertex 87"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.BufferAt(4) + 100 * 32 + 28, Bits(9.0f)); }, "vertex buffer 4 is not the hat: vertex 100"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.BufferAt(2) + 4, 0x7FC00000); }, "vertex buffer 2 is not the hat: vertex 0"));
+  CHECK(refused([](LoadedFile& f) { f.Size(1, 24); }, "vertex buffer 1 is not the bulbs' size"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.Block(13) + 12, 0); }, "vertex buffer 3 is not the bulbs' size"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.BufferAt(1) + 12, 0x00000000); }, "vertex buffer 1 is not the bulbs: vertex 0"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.BufferAt(1) + 24 + 12, 0xFF102031); }, "vertex buffer 1 is not the bulbs: vertex 1"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.BufferAt(1) + 24 + 12, 0xFF110000); }, "vertex buffer 1 is not the bulbs: vertex 1"));
+  CHECK(refused([](LoadedFile& f) { f.Put(kFile + 0x8020, 8); }, "object 8 is not present 3"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.Mesh(13) + 0xBC, 0x584D5000); }, "object 6 is not present 1"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.Mesh(11) + 0x20, 0x40); }, "object 5 is not present 0"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.Object(7) + 0x14, 1); }, "object 7 is not present 2"));
+  CHECK(refused([](LoadedFile& f) { f.Put(kFile + 0x9000 + 20, 0); }, "object 5 is not present 0"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.Object(5) + 0x20, 0); }, "object 5 is not present 0"));
+  CHECK(refused([](LoadedFile& f) { f.Put(kFile + 0x802C, 0); }, "object 5 is not present 0"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.Object(5) + 0x34, 0); }, "object 5 is not present 0"));
+  CHECK(refused([](LoadedFile& f) { f.Put(f.Object(5) + 0x14, 257); }, "object 5 is not present 0"));
+  // And the same file without a fault is taken.
+  std::string why;
+  CHECK(PlacesIn(LoadedFile(good).Guest(), kFile, moves, &why).has_value());
+}
+
+// The real numbers of the pack are taken as they are: every costume that has moving parts finds them in a file that is
+// made after its own description.
+void places_of_the_pack() {
+  g_group = "places_of_the_pack";
+  std::string why;
+  const auto* pack = doa4::costume_art::BuiltIn(&why);
+  int hats = 0, lights = 0, presents = 0;
+  for (const char* name : {"spartan_santa", "spartan_tree", "spartan_sweater", "spartan_nutcracker", "alpha_santa", "alpha_candy_cane",
+                           "alpha_evergreen", "alpha_snow_queen", "alpha_tree_lights", "alpha_rudolph"}) {
+    const auto moves = pack ? doa4::costume_art::ReadMoves(*pack, name, &why) : std::nullopt;
+    CHECK(moves.has_value());
+    if (!moves) continue;
+    hats += moves->hat.has_value(), lights += !moves->glow.empty(), presents += moves->first_present >= 0;
+  }
+  CHECK(hats == 2 && lights == 1 && presents == 1);
+}
+
 }  // namespace
 
+// The rewind's announce must name the page that is written, not the one before it (a model's vertices lie at 0xF8......).
+void saved_page() {
+  g_group = "saved_page";
+  CHECK(AnnouncedAt(0xF865AB00) == 0xB865BB00);
+  CHECK(AnnouncedAt(0xE0000000) == 0xA0001000);
+  CHECK(AnnouncedAt(0xFFFFE123) == 0xBFFFF123);
+  CHECK(AnnouncedAt(0xFFFFF004) == 0xA0000004);  // the view's last page is physical page 0
+  for (uint32_t same : {0x8321FB80u, 0x7018F010u, 0xB865BB00u, 0xDFFFFFFCu}) CHECK(AnnouncedAt(same) == same);
+}
+
 int main() {
+  saved_page();
+  unit_rows();
+  picture_steps();
+  picture_held();
+  picture_no_pose();
+  dimmed();
+  presents_held();
+  who_wears_what();
+  places_found();
+  places_refused();
+  places_of_the_pack();
   hat_path();
   hat_put_on();
   hat_thrown_off();

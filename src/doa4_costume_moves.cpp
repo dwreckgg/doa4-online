@@ -109,6 +109,37 @@ SlotState& Enter(size_t model_slot, uint8_t costume, uint32_t model) {
 
 bool TakeRewrite(size_t model_slot) { return std::exchange(g_rewrite[model_slot], false); }
 
+// ---- the picture ----
+
+bool UnitRows(Frame& head) {
+  Frame unit = head;
+  for (V3& row : unit.r) {
+    const float length = Length(row);
+    if (!(length > 0.2f && length < 5.0f)) return false;
+    row = row * (1.0f / length);
+  }
+  head = unit;
+  return true;
+}
+
+Picture StepPicture(size_t model_slot, bool lights, const Hat* hat, const Seen& seen) {
+  SlotState& slot = g_live[model_slot];
+  const bool all = TakeRewrite(model_slot);
+  Picture picture{lights && all, hat && all, hat && all};
+  if (seen.held) return picture;
+  if (lights) {
+    // Dark is written once: in the step in which they go out.
+    const bool lit = slot.light.level > 0;
+    StepLights(slot.light, seen.cloaked);
+    picture.bulbs = picture.bulbs || lit || slot.light.level > 0;
+  }
+  if (Frame head = seen.head; hat && UnitRows(head)) {
+    hat->Step(slot.hat, head);
+    picture.hat = true;
+  }
+  return picture;
+}
+
 // ---- the hat ----
 
 Hat::Hat(const costume_art::HatShape& shape) : rest_(shape.rest) {
@@ -289,6 +320,12 @@ Release StepPile(PileState& pile, const Blow& blow, uint32_t on_her_back) {
     if (lost * 200 >= share) return {true, 2, 40};  // half due: a strong one, as the game's hats need
   }
   return {true, 0, 255};
+}
+
+Release StepPresents(PileState& pile, bool held, bool partner, const Blow& blow, uint32_t on_her_back) {
+  if (held) return {false, 0, 0};
+  if (partner) return {true, 0, 255};
+  return StepPile(pile, blow, on_her_back);
 }
 
 }  // namespace doa4::costume_moves

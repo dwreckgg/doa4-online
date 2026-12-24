@@ -20,6 +20,7 @@
 // smoke and the judge, and with the driver on its hook takes the judge slot), FinishRung2 after FinishJudge.
 
 #include "doa4_alpha_colours.h"
+#include "doa4_costume_moves.h"
 #include "rollback/rb_announce.h"
 #include "rollback/rb_chain.h"
 #include "rollback/rb_d3d_shader_state.h"
@@ -199,6 +200,7 @@ void CaptureHostSnap(uint32_t save_frame, int64_t np_frame) {
   snap.seeds = doa4::np::det::SeedsGet();
   snap.pause_reset = doa4::np::PauseResetGet();
   snap.alpha_trail = doa4::alpha_colours::SnapshotTrailState();
+  snap.moves = doa4::costume_moves::Snapshot();
   uint32_t device = 0;
   if (!SaveViewCommitted(judge::kD3dDevicePtr, 4) || !SaveViewReadBe32(judge::kD3dDevicePtr, &device)) {
     snap.invalid_why = "device unreadable";
@@ -657,6 +659,7 @@ RbLoad LoadNpFrame(::PPCContext& ctx, uint8_t* base, uint32_t target_np, uint32_
     doa4::np::det::SeedsSet(s.seeds);
     doa4::np::PauseResetSet(s.pause_reset);
     doa4::alpha_colours::RestoreTrailState(s.alpha_trail);
+    doa4::costume_moves::Restore(s.moves);
     rewind::TheHold().Arm(a->target_np, a->current_np);
     if (!SaveViewWriteChecked(s.device + rung2::kDeclOffset, s.decl, 4)) return false;
     if (!RestoreD3dShaderState(s.device, s.d3d_shader_state, SaveViewRead, SaveViewWriteChecked, SaveViewCommitted)) {
@@ -760,6 +763,7 @@ RbLoad LoadRpoCut(::PPCContext& ctx, uint8_t* base, int64_t target_cut_key, int6
     doa4::np::det::SeedsSet(s.seeds);
     doa4::np::PauseResetSet(s.pause_reset);
     doa4::alpha_colours::RestoreTrailState(s.alpha_trail);
+    doa4::costume_moves::Restore(s.moves);
     if (!SaveViewWriteChecked(s.device + rung2::kDeclOffset, s.decl, 4)) return false;
     if (!RestoreD3dShaderState(s.device, s.d3d_shader_state, SaveViewRead, SaveViewWriteChecked, SaveViewCommitted)) {
       return false;
