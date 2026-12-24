@@ -1228,7 +1228,7 @@ float MenuDialog::WidestRow(const friends_view::View& friends_view) {
               display::MenuPx(14.0f, ImGui::GetFontSize()));
   w.push_back(row({toggle("Show hitboxes / hurtboxes (F10)"), text(FrameDataLabel()),
                    display::MenuPx(140.0f, ImGui::GetFontSize()), toggle("3D fighter tint")}));
-  w.push_back(text("Turn VSync off above for 120+ FPS (active in offline fights)."));
+  w.push_back(text("VSync has no effect at 120+ FPS. Active in offline fights."));
   w.push_back(text(fmt::format("Applies after a restart (running at x{}).", graphics::kRenderScales.size())));
   w.push_back(button("Restart now"));
   {
@@ -1468,7 +1468,7 @@ void MenuDialog::DrawVideoSettings() {
     ImGui::SameLine(0.0f, display::MenuPx(14.0f, ImGui::GetFontSize()));
     draw_show_fps();
     if (saved_fps != 60 && rex::cvar::Query<bool>("present_vsync")) {
-      ImGui::TextColored(kNoteColor, "Turn VSync off above for 120+ FPS (active in offline fights).");
+      ImGui::TextColored(kNoteColor, "VSync has no effect at 120+ FPS. Active in offline fights.");
     } else if (saved_fps != 60) {
       ImGui::TextColored(kNoteColor, "Active in offline fights; auto-adapts to GPU headroom.");
     }

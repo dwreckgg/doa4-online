@@ -113,7 +113,7 @@ All retail DOA ONLINE room modes are playable:
 
 ### Input delay & ping
 
-- **Input delay (Esc -> Online):** Choose **Auto** (recommended) or **Manual** (**1–8 frames**). In DOA ONLINE rooms, **Auto** automatically tunes for rollback when rollback is active, and uses jitter-aware p90 RTT tracking (**1–10 frames**, down to **1 frame** on low-ping `<= 25 ms` links) in delay-based matches.
+- **Input delay (Esc -> Online):** Choose **Auto** (recommended) or **Manual** (**1–8 frames**). In DOA ONLINE rooms, **Auto** automatically tunes for rollback when rollback is active (**0 frames** only on a steady ping up to about **16 ms**, **1 frame** or more above it), and uses jitter-aware p90 RTT tracking (**1–10 frames**, down to **1 frame** on low-ping `<= 25 ms` links) in delay-based matches.
   - When the room host fights on Manual, their delay is used; when the host spectates, Auto is used unless all active fighters set a lower Manual delay.
 - **Live ping & rollback readout:** **Esc -> Online -> Current Connections** lists each room member's live ping and Auto delay. Toggle the compact in-match HUD with **F9** (shows Ping, Input Delay, and a live `Rollback X/8f` readout when rollback is active).
 
@@ -140,7 +140,7 @@ For unranked 2-player direct matches outside the public server (where **Alpha-15
 
 ## PC features & enhancements
 
-- **Unlocked frame rate (120 / 240 / Unlocked FPS — experimental):** Select under **Esc -> Game -> Frame rate** (requires VSync off and a restart). Uses predicted presentation during live fights at 1x–3x render scale, automatically adapting to GPU headroom and stepping down cleanly to 60 FPS in menus, intros/outros, KO slow-motion, Free Camera, 4x scale, or DOA ONLINE rooms.
+- **Unlocked frame rate (120 / 240 / Unlocked FPS — experimental):** Select under **Esc -> Game -> Frame rate** (needs a restart; VSync has no effect at these rates). Uses predicted presentation during live fights at 1x–3x render scale, automatically adapting to GPU headroom and stepping down cleanly to 60 FPS in menus, intros/outros, KO slow-motion, Free Camera, 4x scale, or DOA ONLINE rooms.
 - **Free Camera (`F1` or `L3 + R3`, offline only):** Full 3D noclip fly camera through walls, floors, and stage tiers with pause (`Start` / `P`), +1 frame step (`Y` / `.`), `0.25x`–`2x` speed tiers (`D-Pad Left/Right` or `-`/`=`), `4x` boost (`A` / `Shift`), full-quality photo capture (`X` / `F12`), 2D HUD toggle (`L3` / `U`), controls HUD toggle (`B` / `H`), look sensitivity slider, and remappable bindings under **Esc -> Controls -> Free Camera**.
 - **Live hitbox & hurtbox overlay (`F10`):** Toggleable local-only 3D overlay (red = active hitbox, yellow = hurtbox) that hides automatically on menus and pause screens and is never visible to other players online.
 - **Live frame data display (`F2`):** Toggleable local-only HUD (**Off / Simple / Detailed**) with optional **3D fighter tint** showing real-time startup, frame advantage, move properties, and spacing in any mode ([details below](#live-frame-data-display)).
