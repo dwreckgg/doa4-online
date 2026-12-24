@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.47 (unreleased)
 
 ### Added
 - **Christmas costumes:** Ten new costumes for Spartan-458 and Alpha-152. They are made on your PC at the first start, with no import; together with the extra colours they take about 193 MB in `user/colour_costumes`.
