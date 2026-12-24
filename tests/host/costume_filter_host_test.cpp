@@ -45,11 +45,48 @@ doa4::costumes::Applied MakeApplied(uint32_t ch, uint32_t cos, uint32_t model, b
   return a;
 }
 
+// One character's catalogue: `retail` DOA4 costumes, then `rows` as Apply numbers them.
+struct Row {
+  const char* source;
+  uint32_t costume;
+  bool replaced = false;
+};
+Catalog BuildOneCharacter(int ch, uint32_t retail, const std::vector<Row>& rows) {
+  std::array<uint32_t, doa4::costumes::kCharCount> max_before{};
+  max_before[size_t(ch)] = retail;
+  std::vector<doa4::library::Entry> list;
+  std::vector<doa4::costumes::Applied> applied;
+  std::vector<size_t> applied_rows;
+  for (const Row& r : rows) {
+    applied_rows.push_back(list.size());
+    list.push_back(MakeEntry(ch, r.source, "row"));
+    applied.push_back(MakeApplied(uint32_t(ch), r.costume, 40u + uint32_t(list.size()), r.replaced));
+  }
+  return BuildCatalogFromApply(max_before, applied, applied_rows, list);
+}
+
+// Spartan-458: 7 of her own (0..6), eight colour slots appended (7..14).
+constexpr int kSpartan = 18;  // doa4_costume_moves_model.h kSpartan
+Catalog BuildSpartan() {
+  std::vector<Row> rows;
+  for (uint32_t c = 7; c < 15; ++c) rows.push_back({"", c});
+  return BuildOneCharacter(kSpartan, 7, rows);
+}
+
+// Alpha-152: two of her own (0, 1); the red slot takes over the list entry of COS. 2 (1), ten slots appended (2..11).
+constexpr int kAlpha = 16;  // doa4_costume_moves_model.h kAlpha
+Catalog BuildAlpha() {
+  std::vector<Row> rows{{"", 1, true}};
+  for (uint32_t c = 2; c < 12; ++c) rows.push_back({"", c});
+  return BuildOneCharacter(kAlpha, 2, rows);
+}
+
 Catalog BuildSampleCatalog() {
   std::array<uint32_t, doa4::costumes::kCharCount> max_before{};
   max_before[5] = 7;   // Kasumi: 7 retail DOA4 costumes (0..6)
   max_before[12] = 7;  // Lei Fang: 7 retail DOA4 costumes (0..6)
   max_before[1] = 4;   // Hayabusa: 4 retail DOA4 costumes (0..3), no imports
+  max_before[2] = 5;   // 5 retail DOA4 costumes (0..4) and nothing else: one set
 
   std::vector<doa4::library::Entry> list;
   std::vector<doa4::costumes::Applied> applied;
@@ -67,15 +104,15 @@ Catalog BuildSampleCatalog() {
   add(5, "doa2u", "kas02", 9, 42);
   add(5, "doa3", "kas3_01", 10, 43);
   add(5, "doa3", "kas3_02", 11, 44);
-  add(5, "doax2", "venus_01", 12, 45);
-  add(5, "doax2", "venus_02", 13, 46);
-  add(5, "swimsuits", "extra_01", 14, 47);
+  add(5, "doax2_suits", "venus_01", 12, 45);
+  add(5, "doax2_suits", "venus_02", 13, 46);
+  add(5, "doax2_suits", "extra_01", 14, 47);
 
   // Lei Fang (12): DOA4 (0..6) + DOAX2 only (7, 8)
-  add(12, "doax2", "lei_suit1", 7, 50);
-  add(12, "doax2", "lei_suit2", 8, 51);
+  add(12, "doax2_suits", "lei_suit1", 7, 50);
+  add(12, "doax2_suits", "lei_suit2", 8, 51);
 
-  // Hayabusa (1): colour slot only (4) -> still DOA4 only!
+  // Hayabusa (1): DOA4 (0..3) + one colour slot (4)
   add(1, "", "ryu_colour", 4, 60);
 
   return BuildCatalogFromApply(max_before, applied, applied_rows, list);
@@ -87,27 +124,76 @@ void TestCategoryLabelsAndClassification() {
   CHECK(std::string(CategoryLabel(Category::kDoa2u)) == "DOA2U");
   CHECK(std::string(CategoryLabel(Category::kDoa3)) == "DOA3");
   CHECK(std::string(CategoryLabel(Category::kDoax2)) == "DOAX2");
+  CHECK(std::string(CategoryLabel(Category::kCustom)) == "CUSTOM");
+  // Every set has a label of its own (a set added without one would read "ALL").
+  std::set<std::string> labels;
+  for (size_t i = 0; i < kCategoryCount; ++i) labels.insert(CategoryLabel(Category(uint8_t(i))));
+  CHECK(kCategoryCount == size_t(Category::kCustom) + 1u);
+  CHECK(labels.size() == kCategoryCount);
 
-  CHECK(CategoryForEntry(MakeEntry(5, "", "col")) == Category::kDoa4);
+  CHECK(CategoryForEntry(MakeEntry(5, "", "col")) == Category::kCustom);
   CHECK(CategoryForEntry(MakeEntry(5, "doa2u", "kas01")) == Category::kDoa2u);
   CHECK(CategoryForEntry(MakeEntry(5, "doa3", "kas01")) == Category::kDoa3);
-  CHECK(CategoryForEntry(MakeEntry(5, "doax2", "suit")) == Category::kDoax2);
-  CHECK(CategoryForEntry(MakeEntry(5, "custom", "pack")) == Category::kDoax2);
+  CHECK(CategoryForEntry(MakeEntry(5, "doax2_suits", "suit")) == Category::kDoax2);
+  CHECK(CategoryForEntry(MakeEntry(5, "custom", "pack")) == Category::kCustom);
+  // A player's own pack whose folder name is only near one of the three: exact bytes, no prefix, no case folding.
+  for (const char* folder : {"doax2", "doax2_suits2", "DOAX2_SUITS", "swimsuits", "DOA2U", "doa2u_mine", "Doa3", "doa3x", "doa4"}) {
+    if (CategoryForEntry(MakeEntry(5, folder, "pack")) != Category::kCustom) std::fprintf(stderr, "  source %s:\n", folder);
+    CHECK(CategoryForEntry(MakeEntry(5, folder, "pack")) == Category::kCustom);
+  }
+}
+
+// The table of sources through the catalogue, as the app builds it: one character with a costume of each kind.
+void TestOwnersFromApply() {
+  const Catalog cat = BuildOneCharacter(5, 2, {{"", 2}, {"doa2u", 3}, {"doa3", 4}, {"doax2_suits", 5}, {"my_pack", 6}});
+  CHECK(cat.OwnerOf(5, 0) == Category::kDoa4);
+  CHECK(cat.OwnerOf(5, 1) == Category::kDoa4);
+  CHECK(cat.OwnerOf(5, 2) == Category::kCustom);
+  CHECK(cat.OwnerOf(5, 3) == Category::kDoa2u);
+  CHECK(cat.OwnerOf(5, 4) == Category::kDoa3);
+  CHECK(cat.OwnerOf(5, 5) == Category::kDoax2);
+  CHECK(cat.OwnerOf(5, 6) == Category::kCustom);
+  CHECK(cat.FilteredCostumes(5, 7, Category::kCustom) == (std::vector<uint8_t>{2, 6}));
+  CHECK(cat.FilteredCostumes(5, 7, Category::kDoax2) == (std::vector<uint8_t>{5}));
+}
+
+void TestSpartanAndAlpha() {
+  const Catalog sp = BuildSpartan();
+  CHECK(sp.any_multi_category);
+  CHECK(sp.AvailableCategories(kSpartan, 15) ==
+        (std::vector<Category>{Category::kAll, Category::kDoa4, Category::kCustom}));
+  CHECK(sp.FilteredCostumes(kSpartan, 15, Category::kDoa4) == (std::vector<uint8_t>{0, 1, 2, 3, 4, 5, 6}));
+  CHECK(sp.FilteredCostumes(kSpartan, 15, Category::kCustom) == (std::vector<uint8_t>{7, 8, 9, 10, 11, 12, 13, 14}));
+  CHECK(sp.FilteredListCount(kSpartan, 15, Category::kCustom, true) == 9);
+  CHECK(sp.StepCategory(kSpartan, 15, Category::kAll, -1) == Category::kCustom);
+  CHECK(sp.LandingCostumeForCategory(kSpartan, 15, 16, Category::kCustom, true, 0) == 7);
+
+  const Catalog al = BuildAlpha();
+  CHECK(al.any_multi_category);
+  CHECK(al.AvailableCategories(kAlpha, 12) ==
+        (std::vector<Category>{Category::kAll, Category::kDoa4, Category::kCustom}));
+  CHECK(al.OwnerOf(kAlpha, 1) == Category::kCustom);  // the red one stands in COS. 2's own list entry
+  CHECK(al.FilteredCostumes(kAlpha, 12, Category::kDoa4) == (std::vector<uint8_t>{0}));
+  CHECK(al.FilteredCostumes(kAlpha, 12, Category::kCustom) == (std::vector<uint8_t>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}));
+  // Only the red one of the eleven unlocked: two sets of one costume each.
+  CHECK(al.AvailableCategories(kAlpha, 2).size() == 3);
 }
 
 void TestCatalogCategoriesAndOrder() {
   const Catalog cat = BuildSampleCatalog();
   CHECK(cat.any_multi_category);
 
-  // Kasumi: ALL -> DOA2U -> DOA3 -> DOA4 -> DOAX2
+  // Kasumi: ALL -> DOA2U -> DOA3 -> DOA4 -> DOAX2 -> CUSTOM: every set there is
   CHECK(cat.HasMultipleCategories(5, 15));
   const auto k_avail = cat.AvailableCategories(5, 15);
-  CHECK(k_avail.size() == 5);
+  CHECK(k_avail.size() == 6);
+  CHECK(k_avail.size() == kCategoryCount);
   CHECK(k_avail[0] == Category::kAll);
   CHECK(k_avail[1] == Category::kDoa2u);
   CHECK(k_avail[2] == Category::kDoa3);
   CHECK(k_avail[3] == Category::kDoa4);
   CHECK(k_avail[4] == Category::kDoax2);
+  CHECK(k_avail.back() == Category::kCustom);
 
   // Lei Fang: ALL -> DOA4 -> DOAX2 (no DOA2U / DOA3)
   CHECK(cat.HasMultipleCategories(12, 9));
@@ -117,28 +203,37 @@ void TestCatalogCategoriesAndOrder() {
   CHECK(l_avail[1] == Category::kDoa4);
   CHECK(l_avail[2] == Category::kDoax2);
 
-  // Hayabusa: DOA4 + colour slot only -> single category -> filter hidden!
-  CHECK(!cat.HasMultipleCategories(1, 5));
-  const auto h_avail = cat.AvailableCategories(1, 5);
-  CHECK(h_avail.size() == 1);
-  CHECK(h_avail[0] == Category::kAll);
+  // Hayabusa: DOA4 + one colour slot -> ALL, DOA4, CUSTOM
+  CHECK(cat.HasMultipleCategories(1, 5));
+  CHECK(cat.AvailableCategories(1, 5) == (std::vector<Category>{Category::kAll, Category::kDoa4, Category::kCustom}));
 
-  // Kasumi with actual_count = 8 (only DOA4 + colour slot unlocked): single category
-  CHECK(!cat.HasMultipleCategories(5, 8));
+  // Kasumi with actual_count = 8 (only DOA4 + colour slot unlocked): two sets
+  CHECK(cat.HasMultipleCategories(5, 8));
+  CHECK(cat.AvailableCategories(5, 8) == (std::vector<Category>{Category::kAll, Category::kDoa4, Category::kCustom}));
+
+  // One set only: character 2 has nothing but DOA4 costumes, and Hayabusa's slot is past an actual_count of 4.
+  for (const auto& [ch, count] : {std::pair<int, uint32_t>{2, 5u}, {1, 4u}}) {
+    CHECK(!cat.HasMultipleCategories(ch, count));
+    CHECK(cat.AvailableCategories(ch, count) == (std::vector<Category>{Category::kAll}));
+  }
+  // A character whose costumes are all of one kind has none either, whatever the kind.
+  CHECK(!BuildOneCharacter(3, 0, {{"", 0}, {"my_pack", 1}}).HasMultipleCategories(3, 2));
 }
 
 void TestCategorySteppingAndWrap() {
   const Catalog cat = BuildSampleCatalog();
 
-  // Right wrap on Kasumi: ALL -> DOA2U -> DOA3 -> DOA4 -> DOAX2 -> ALL
+  // Right wrap on Kasumi: ALL -> DOA2U -> DOA3 -> DOA4 -> DOAX2 -> CUSTOM -> ALL
   Category c = Category::kAll;
   c = cat.StepCategory(5, 15, c, +1); CHECK(c == Category::kDoa2u);
   c = cat.StepCategory(5, 15, c, +1); CHECK(c == Category::kDoa3);
   c = cat.StepCategory(5, 15, c, +1); CHECK(c == Category::kDoa4);
   c = cat.StepCategory(5, 15, c, +1); CHECK(c == Category::kDoax2);
+  c = cat.StepCategory(5, 15, c, +1); CHECK(c == Category::kCustom);
   c = cat.StepCategory(5, 15, c, +1); CHECK(c == Category::kAll);
 
-  // Left wrap on Kasumi: ALL -> DOAX2 -> DOA4 -> DOA3 -> DOA2U -> ALL
+  // Left wrap on Kasumi: ALL -> CUSTOM -> DOAX2 -> DOA4 -> DOA3 -> DOA2U -> ALL
+  c = cat.StepCategory(5, 15, c, -1); CHECK(c == Category::kCustom);
   c = cat.StepCategory(5, 15, c, -1); CHECK(c == Category::kDoax2);
   c = cat.StepCategory(5, 15, c, -1); CHECK(c == Category::kDoa4);
   c = cat.StepCategory(5, 15, c, -1); CHECK(c == Category::kDoa3);
@@ -146,8 +241,8 @@ void TestCategorySteppingAndWrap() {
   c = cat.StepCategory(5, 15, c, -1); CHECK(c == Category::kAll);
 
   // Single-category character always stays on ALL
-  CHECK(cat.StepCategory(1, 5, Category::kAll, +1) == Category::kAll);
-  CHECK(cat.StepCategory(1, 5, Category::kAll, -1) == Category::kAll);
+  CHECK(cat.StepCategory(2, 5, Category::kAll, +1) == Category::kAll);
+  CHECK(cat.StepCategory(2, 5, Category::kAll, -1) == Category::kAll);
 }
 
 void TestFilteredMappingAndNavigation() {
@@ -155,8 +250,9 @@ void TestFilteredMappingAndNavigation() {
   const uint32_t actual = 15;
   const uint32_t unfiltered_list = 16;  // 0..14 real + 15 RANDOM
 
-  // DOA4 has 0..7 (8 costumes), DOA2U has 8..9 (2), DOA3 has 10..11 (2), DOAX2 has 12..14 (3)
-  CHECK(cat.FilteredCostumes(5, actual, Category::kDoa4).size() == 8);
+  // DOA4 has 0..6 (7 costumes), CUSTOM has 7, DOA2U has 8..9 (2), DOA3 has 10..11 (2), DOAX2 has 12..14 (3)
+  CHECK(cat.FilteredCostumes(5, actual, Category::kDoa4) == (std::vector<uint8_t>{0, 1, 2, 3, 4, 5, 6}));
+  CHECK(cat.FilteredCostumes(5, actual, Category::kCustom) == (std::vector<uint8_t>{7}));
   CHECK(cat.FilteredCostumes(5, actual, Category::kDoa2u) == (std::vector<uint8_t>{8, 9}));
   CHECK(cat.FilteredCostumes(5, actual, Category::kDoa3) == (std::vector<uint8_t>{10, 11}));
   CHECK(cat.FilteredCostumes(5, actual, Category::kDoax2) == (std::vector<uint8_t>{12, 13, 14}));
@@ -224,6 +320,17 @@ void TestPlayerResetAndCharacterSync() {
   CHECK(players[0].category == Category::kAll);
   CHECK(players[0].character == 12);
   CHECK(!players[0].saved_cursor[size_t(Category::kDoa2u)].has_value());
+
+  // The last set has a place of its own in the per-set memory.
+  CHECK(players[0].saved_cursor.size() > size_t(Category::kCustom));
+  if (players[0].saved_cursor.size() > size_t(Category::kCustom)) {
+    players[0].saved_cursor[size_t(Category::kCustom)] = 7u;
+    SyncCharacter(players, 0, 12);
+    CHECK(players[0].saved_cursor[size_t(Category::kCustom)] == 7u);
+    SyncCharacter(players, 0, 5);
+    CHECK(!players[0].saved_cursor[size_t(Category::kCustom)].has_value());
+    SyncCharacter(players, 0, 12);
+  }
 
   players[0].category = Category::kDoax2;
   players[0].saved_cursor[size_t(Category::kDoax2)] = 13u;
@@ -294,6 +401,45 @@ void TestScopedRandomCostume() {
   CHECK(resolved.size() == 2);
   CHECK(resolved[0].rolled_costume >= 12 && resolved[0].rolled_costume <= 14);
   CHECK(resolved[1].rolled_costume < 15);
+}
+
+void TestRandomInsideCustom() {
+  // What a player confirmed is read back by team and row; every set there is survives, a value past the last is ALL.
+  ClearCommittedRandomCategories();
+  CHECK(CommittedRandomCategory(1, 3) == Category::kAll);
+  RecordCommittedRandomCategory(1, 3, Category::kCustom);
+  CHECK(CommittedRandomCategory(1, 3) == Category::kCustom);
+  CHECK(CommittedRandomCategory(0, 3) == Category::kAll);
+  RecordCommittedRandomCategory(1, 3, Category(uint8_t(size_t(Category::kCustom) + 1u)));
+  CHECK(CommittedRandomCategory(1, 3) == Category::kAll);
+  ClearCommittedRandomCategories();
+
+  // The draw as sub_82523120's hook makes it: the pool is the set read back above.
+  uint32_t state = 0x9E3779B9u;
+  auto draw31 = [&]() -> uint32_t {
+    state = state * 1103515245u + 12345u;
+    return (state >> 1) & 0x7FFFFFFFu;
+  };
+  const Catalog al = BuildAlpha();
+  const std::vector<rcs::CommittedSlot> slots = {{0, 0, uint8_t(kAlpha), rcs::kRandomCostumeSentinel, 0}};
+  std::set<uint8_t> seen;
+  int outside = 0;
+  for (int i = 0; i < 400; ++i) {
+    const auto r = rcs::ResolveCommittedRandomSlots(
+        slots,
+        [&](const rcs::CommittedSlot&) -> rcs::SlotOwnerInfo {
+          rcs::SlotOwnerInfo info;
+          info.actual_count = 12;
+          info.retail_max = 2;
+          info.allowed_costumes = al.FilteredCostumes(kAlpha, 12, Category::kCustom);
+          return info;
+        },
+        draw31);
+    if (r.size() != 1 || r[0].rolled_costume < 1 || r[0].rolled_costume > 11) ++outside;
+    if (r.size() == 1) seen.insert(uint8_t(r[0].rolled_costume));
+  }
+  CHECK(outside == 0);
+  CHECK(seen.size() == 11);  // COS. 2, where the red one stands, among them
 }
 
 void TestOverlayBadgeLayoutAndVisibility() {
@@ -516,11 +662,14 @@ void TestSlotFilterAllowedSharedRoomSelect() {
 
 int main() {
   TestCategoryLabelsAndClassification();
+  TestOwnersFromApply();
+  TestSpartanAndAlpha();
   TestCatalogCategoriesAndOrder();
   TestCategorySteppingAndWrap();
   TestFilteredMappingAndNavigation();
   TestPlayerResetAndCharacterSync();
   TestScopedRandomCostume();
+  TestRandomInsideCustom();
   TestOverlayBadgeLayoutAndVisibility();
   TestSelectStructWriteAndCancelRestore();
   TestCursorBelongsToCategoryAndDesyncRecovery();

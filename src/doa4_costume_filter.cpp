@@ -54,15 +54,17 @@ const char* CategoryLabel(Category category) {
       return "DOA3";
     case Category::kDoax2:
       return "DOAX2";
+    case Category::kCustom:
+      return "CUSTOM";
   }
   return "ALL";
 }
 
 Category CategoryForEntry(const library::Entry& entry) {
-  if (entry.costume.source.empty()) return Category::kDoa4;
   if (library::IsDoa2uSource(entry.costume.source)) return Category::kDoa2u;
   if (library::IsDoa3Source(entry.costume.source)) return Category::kDoa3;
-  return Category::kDoax2;
+  if (library::IsDoax2SuitsSource(entry.costume.source)) return Category::kDoax2;
+  return Category::kCustom;
 }
 
 Category Catalog::OwnerOf(int character, uint32_t costume) const {
@@ -105,11 +107,12 @@ std::vector<Category> Catalog::AvailableCategories(int character, uint32_t actua
   }
   if (distinct < 2) return out;
 
-  static constexpr std::array<Category, 4> kOrder = {
+  static constexpr std::array<Category, kCategoryCount - 1> kOrder = {
       Category::kDoa2u,
       Category::kDoa3,
       Category::kDoa4,
       Category::kDoax2,
+      Category::kCustom,
   };
   for (Category c : kOrder) {
     if (seen[size_t(c)]) out.push_back(c);
@@ -315,11 +318,7 @@ Catalog BuildCatalogFromApply(const std::array<uint32_t, costumes::kCharCount>& 
     if (a.costume >= vec.size()) {
       vec.resize(size_t(a.costume) + 1u, Category::kDoa4);
     }
-    if (a.replaced) {
-      vec[size_t(a.costume)] = Category::kDoa4;
-    } else {
-      vec[size_t(a.costume)] = CategoryForEntry(list[k]);
-    }
+    vec[size_t(a.costume)] = CategoryForEntry(list[k]);
   }
   out.any_multi_category = false;
   for (int c = 0; c < kCharCount; ++c) {

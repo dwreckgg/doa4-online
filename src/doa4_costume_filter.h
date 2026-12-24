@@ -1,7 +1,7 @@
 // Pure per-character Costume Set Filter module (no Windows or SDK/rex headers).
 //
 // Lets players press Left/Right on character costume select (state 2) to filter a character's
-// costume list by source set: ALL -> DOA2U -> DOA3 -> DOA4 -> DOAX2 -> ALL (only showing sets
+// costume list by source set: ALL -> DOA2U -> DOA3 -> DOA4 -> DOAX2 -> CUSTOM -> ALL (only showing sets
 // that actually have costumes for that character, and hiding the filter entirely when a character
 // has only one set). While filtered, Up/Down and the appended RANDOM costume slot operate strictly
 // within the active set while guest memory (struct[112 + charId] and struct+44) always holds the
@@ -42,19 +42,21 @@ enum class Category : uint8_t {
   kDoa2u = 2,
   kDoa3 = 3,
   kDoax2 = 4,
+  kCustom = 5,
 };
 
-inline constexpr size_t kCategoryCount = 5;
+inline constexpr size_t kCategoryCount = 6;
 
 const char* CategoryLabel(Category category);
 
-// Classifies an installed library entry into its costume set category.
-// Colour slots (empty source) belong to DOA4; doa2u -> DOA2U; doa3 -> DOA3; all other loaded
-// swimsuits/library costumes -> DOAX2.
+// Classifies an installed library entry into its costume set category by its source, compared byte for byte:
+// doa2u -> DOA2U; doa3 -> DOA3; doax2_suits (library::IsDoax2SuitsSource) -> DOAX2; everything else -> CUSTOM: the colour
+// slots (empty source: costumes we made, none of them the game's own) and a player's own pack folder.
 Category CategoryForEntry(const library::Entry& entry);
 
 // Per-character ownership table mapping each real costume index to its source Category.
-// Costumes below retail_max (or out of range) default to Category::kDoa4.
+// Costumes below retail_max (or out of range) default to Category::kDoa4, except the one a colour slot takes over
+// (costumes::Applied::replaced, Alpha-152's red in COS. 2): that list entry is the slot's, so it is CUSTOM.
 struct Catalog {
   std::array<std::vector<Category>, kCharCount> owners{};
   bool any_multi_category = false;
@@ -66,7 +68,7 @@ struct Catalog {
   bool HasMultipleCategories(int character, uint32_t actual_count) const;
 
   // Ordered cycle of categories for `character` within `[0, actual_count)`:
-  // [kAll, kDoa2u?, kDoa3?, kDoa4?, kDoax2?] when HasMultipleCategories is true, else [kAll].
+  // [kAll, kDoa2u?, kDoa3?, kDoa4?, kDoax2?, kCustom?] when HasMultipleCategories is true, else [kAll].
   std::vector<Category> AvailableCategories(int character, uint32_t actual_count) const;
 
   // Sorted real costume indices in `[0, actual_count)` belonging to `category` (or all of

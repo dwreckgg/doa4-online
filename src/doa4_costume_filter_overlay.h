@@ -1,5 +1,5 @@
 // ImGui overlay rendering the sleek metallic DOA4-style Costume Set Filter badge
-// (ALL / DOA4 / DOA2U / DOA3 / DOAX2) with blinking left/right arrows in the top-right
+// (ALL / DOA4 / DOA2U / DOA3 / DOAX2 / CUSTOM) with blinking left/right arrows in the top-right
 // corner of each active player's character portrait box during costume select.
 //
 // Owned by DeadOrAlive4App: attached only while at least one player's badge is visible
