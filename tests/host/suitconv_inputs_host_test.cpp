@@ -16,6 +16,7 @@
 
 #include "../../src/doa4_suitconv_recipe.h"
 #include "../../src/doa4_suitconv_inputs.h"
+#include "../../src/doa4_costumes.h"
 #include "../../src/doa4_suits_picks.h"
 #include "suitconv_synth.h"
 
@@ -126,8 +127,8 @@ struct ExpectGirl {
 static void TestRecipeMatchesPicks() {
   Group("recipe_matches_picks");
   const auto suits = Suits();
-  CK(suits.size() == 346);
-  CK(std::size(pk::kRows) == 346);
+  CK(suits.size() == 367);
+  CK(std::size(pk::kRows) == 367);
   CK(suits.size() == std::size(pk::kRows));
   for (size_t i = 0; i < suits.size() && i < std::size(pk::kRows); ++i) {
     const SuitRecipe& s = suits[i];
@@ -137,34 +138,59 @@ static void TestRecipeMatchesPicks() {
     // The girl is the picks table's character, not the design's prefix.
     CKF(std::string(s.girl) == GirlOfChar(r.character), "row %zu girl %s vs char %d", i, s.girl, r.character);
   }
-  // Prefix is not the girl: three of the first 34 suits are worn by another girl than their design's prefix says, and four
-  // of the 24 extra ones (found by design and colour: a missing row fails its check). Wave 1 also adds Helena's own
-  // vhe_on_l c0/c1 alongside Kokoro's vhe_on_l c0.
-  const auto girl_of = [&](const char* design, int colour) -> std::string {
-    for (const SuitRecipe& s : suits)
-      if (std::string(s.design) == design && s.colour == colour) return s.girl;
-    return "(no row)";
-  };
+  // Every suit is on the girl its design is named for (the seven copies on another girl were removed 2026-12-23), but for
+  // the Chinese dress and the sailor uniform, which DOAX2 keeps as one file per body type: those are converted from the
+  // named girl's own disc files. Item 228-232 and 203-204 of the shop table say who wears which.
+  const std::map<std::pair<std::string, std::string>, int> shared = {
+      {{"vay", "vks_on_p"}, 5}, {{"vay", "vks_sk_f"}, 2}, {{"vht", "vle_on_i"}, 5}, {{"vco", "vle_on_i"}, 5},
+      {{"vco", "vht_sk_k"}, 2}, {{"vls", "vhe_on_r"}, 5}, {{"vls", "vhe_sk_i"}, 2}, {{"vle", "vht_sk_k"}, 2}};
+  std::map<std::pair<std::string, std::string>, int> on_another;
+  for (const SuitRecipe& s : suits) {
+    if (std::string(s.design).substr(0, 3) == s.girl) continue;
+    ++on_another[{s.girl, s.design}];
+    const SuitRecipe* owner = nullptr;
+    for (const SuitRecipe& o : suits) {
+      if (std::string(o.design).substr(0, 3) == o.girl && std::string(o.design) == s.design && o.colour == s.colour) owner = &o;
+    }
+    CKF(owner && owner->arc == s.arc && owner->tpr_index == s.tpr_index, "%s c%d on %s is not the owner's disc file", s.design,
+        s.colour, s.girl);
+    // Fitted to the wearer: not the owner's bytes under another name.
+    CKF(owner && std::string(owner->out_tpr_sha1) != s.out_tpr_sha1 && std::string(owner->out_cat_sha1) != s.out_cat_sha1,
+        "%s c%d on %s is the owner's file", s.design, s.colour, s.girl);
+  }
+  CK(on_another == shared);
+  // Every girl has both: five colours of the dress, two of the uniform.
+  const std::set<std::string> dresses = {"vks_on_p", "vle_on_i", "vhe_on_r", "vcr_on_u", "vtn_on_s"};
+  const std::set<std::string> sailors = {"vks_sk_f", "vht_sk_k", "vhe_sk_i", "vcr_sk_l", "vtn_sk_j"};
+  for (const GirlRecipe& g : Girls()) {
+    std::set<int> dress, sailor;
+    for (const SuitRecipe& s : suits) {
+      if (std::string(s.girl) != g.girl) continue;
+      if (dresses.count(s.design)) dress.insert(s.colour);
+      if (sailors.count(s.design)) sailor.insert(s.colour);
+    }
+    CKF((dress == std::set<int>{0, 1, 2, 3, 4} && sailor == std::set<int>{0, 1}), "%s: %zu dresses, %zu uniforms", g.girl,
+        dress.size(), sailor.size());
+  }
   const auto has_row = [&](const char* girl, const char* design, int colour) -> bool {
     for (const SuitRecipe& s : suits)
       if (std::string(s.girl) == girl && std::string(s.design) == design && s.colour == colour) return true;
     return false;
   };
-  CK(girl_of("vle_hn_a", 0) == "vks" && girl_of("vay_wi_c", 1) == "vls" && girl_of("vtn_on_m", 1) == "vcr");
-  CK(girl_of("vhe_on_l", 0) == "vco" && has_row("vhe", "vhe_on_l", 0) && has_row("vhe", "vhe_on_l", 1) &&
-     has_row("vhe", "vhe_on_l", 2) && girl_of("vhe_on_l", 99) == "(no row)");
-  CK(std::string(suits[10].design) == "vks_wi_b" && std::string(suits[10].girl) == "vht");
-  CK(std::string(suits[13].design) == "vhe_on_c" && std::string(suits[13].girl) == "vco");
-  CK(std::string(suits[33].design) == "vls_on_b" && std::string(suits[33].girl) == "vtn");
+  // The owners keep theirs, the same colours included.
+  CK(has_row("vks", "vks_wi_b", 0) && has_row("vhe", "vhe_on_c", 0) && has_row("vhe", "vhe_on_l", 0) &&
+     has_row("vls", "vls_on_b", 1) && has_row("vle", "vle_hn_a", 0) && has_row("vay", "vay_wi_c", 1) &&
+     has_row("vtn", "vtn_on_m", 1));
+  CK(std::string(suits[10].design) == "vco_cs_i" && std::string(suits[10].girl) == "vco");
+  CK(std::string(suits[30].design) == "vtn_sh_c" && std::string(suits[31].design) == "vks_sp_d");
   CK(std::string(suits[0].design) == "vks_ch_d" && suits[0].arc == ArcId::kWertwo && suits[0].tpr_index == 26);
-  CK(std::string(suits[33].design) == "vls_on_b" && suits[33].arc == ArcId::kWertwo && suits[33].tpr_index == 242);
-  CK(suits[20].colour == 1 && suits[27].colour == 2 && suits[33].colour == 1);
+  CK(suits[18].colour == 1 && suits[25].colour == 2);  // vls_on_j, vle_on_i
 
   // The girls: nine, with the per-girl table's budgets and options.
   static const ExpectGirl kGirls[] = {
       {"vks", 5, 2, ArcId::kChrone, 51, ArcId::kChrone, 51, 0x1200000, 0x200000, false, false, false, true},
-      {"vay", 13, 10, ArcId::kChrtwo, 116, ArcId::kChrtwo, 116, 0xE00000, 0x200000, false, false, false, false},
-      {"vht", 21, 16, ArcId::kChrthree, 72, ArcId::kChrthree, 72, 0xE00000, 0x200000, false, false, false, false},
+      {"vay", 13, 10, ArcId::kChrtwo, 116, ArcId::kChrtwo, 116, 0x1200000, 0x200000, false, false, false, false},
+      {"vht", 21, 16, ArcId::kChrthree, 72, ArcId::kChrthree, 72, 0x1200000, 0x200000, false, false, false, false},
       {"vco", 10, 6, ArcId::kChrtwo, 40, ArcId::kChrtwo, 40, 0x1100000, 0x300000, false, false, false, true},
       {"vhe", 7, 4, ArcId::kChrtwo, 20, ArcId::kChrtwo, 20, 0x11A0000, 0x200000, false, false, false, false},
       {"vls", 15, 12, ArcId::kChrthree, 10, ArcId::kChrthree, 10, 0xE00000, 0x200000, false, false, false, false},
@@ -236,8 +262,55 @@ static void TestRecipeMatchesPicks() {
     CKF(s.out_tpr_size > 0 && s.out_cat_size > 0 && IsSha1(s.out_tpr_sha1) && IsSha1(s.out_cat_sha1), "%s outputs",
         s.design);
   }
-  CK(n_port == 59 && n_gen == 8 && n_unstick == 31 && n_fit == 32);  // the sets above across all 346 suits
-  CK(kConverterWord == "proto-4a");  // Wave 3 (Level::kX044, all 346 suits), so proto-4w2 and older imports are told to re-import
+  CK(n_port == 87 && n_gen == 8 && n_unstick == 51 && n_fit == 52);  // the sets above across all 367 suits
+  CK(kConverterWord == "proto-4d");  // Level::kX046 with the tees' sleeve seams welded, so proto-4c and older imports are told to re-import
+}
+
+// Every converted suit fits the room the running game gives it: her retail body / head-part split (the image's table at
+// kSplitTable), raised where kSuitSplitOverrides has an entry. A suit over it is left out of her costume list with only a log
+// line ("the model file is ... over her budget"), which no conversion check sees: proto-4c's vco_cs_j was 0xCCF000 and
+// 0xCE0000 bytes against Kokoro's 0xCB0000. A raised split still leaves room for her largest retail head part.
+static void TestSuitsFitTheGameBudgets() {
+  Group("suits_fit_the_game_budgets");
+  struct Retail {
+    const char* girl;
+    uint32_t character;
+    uint64_t tpr, cat, largest_head;  // {0, 0} = no head part: the body has the whole budget
+  };
+  constexpr Retail kRetail[] = {
+      {"vks", 5, 0xA00000, 0x200000, 5144576},  {"vay", 13, 0x900000, 0x200000, 2394112},
+      {"vht", 21, 0xC00000, 0x200000, 3235840}, {"vco", 10, 0xCB0000, 0x300000, 7317504},
+      {"vhe", 7, 0xFA0000, 0x200000, 0},        {"vls", 15, 0xC00000, 0x200000, 0},
+      {"vcr", 20, 0xC40000, 0x200000, 3287040}, {"vtn", 1, 0, 0, 0},
+      {"vle", 12, 0xC00000, 0x200000, 4200448},
+  };
+  namespace co = doa4::costumes;
+  size_t checked = 0;
+  for (const Retail& r : kRetail) {
+    const GirlRecipe* girl = nullptr;
+    for (const GirlRecipe& g : Girls()) {
+      if (std::string(g.girl) == r.girl) girl = &g;
+    }
+    CKF(girl && uint32_t(girl->character) == r.character, "%s character", r.girl);
+    const co::Split* raised = co::SuitSplitOverrideFor(r.character);
+    uint64_t tpr = r.tpr ? r.tpr : co::kWholeTpr, cat = r.cat ? r.cat : co::kWholeCat;
+    if (raised) {
+      CKF(r.largest_head != 0, "%s: a raised split needs her largest head part here", r.girl);
+      CKF(raised->tpr >= tpr && raised->cat >= cat, "%s: the raised split is smaller than retail's", r.girl);
+      CKF(co::kWholeTpr - raised->tpr >= r.largest_head, "%s: no room for her largest head part", r.girl);
+      tpr = raised->tpr;
+      cat = raised->cat;
+    }
+    for (const SuitRecipe& s : Suits()) {
+      if (std::string(s.girl) != r.girl) continue;
+      ++checked;
+      CKF(s.out_tpr_size <= tpr, "%s c%d: the model file is %llu bytes, her budget %llu", s.design, s.colour,
+          (unsigned long long)s.out_tpr_size, (unsigned long long)tpr);
+      CKF(s.out_cat_size <= cat, "%s c%d: the .cat file is %llu bytes, her budget %llu", s.design, s.colour,
+          (unsigned long long)s.out_cat_size, (unsigned long long)cat);
+    }
+  }
+  CKF(checked == Suits().size(), "%zu of %zu suits checked", checked, Suits().size());
 }
 
 static void TestEntryTablesComplete() {
@@ -268,20 +341,23 @@ static void TestEntryTablesComplete() {
   CK(seen.size() == 21);
   CKF(bytes == 111611696u, "game bytes %llu", (unsigned long long)bytes);
 
-  // The tables agree with each other: 18 bodies, then 339 deduplicated suit .tpr/.cat pairs (696 total; the first 58
-  // suits sit in picks order at 18 + 2*i, and every one of the 346 suits has its .tpr/.cat pair present in disc).
+  // The tables agree with each other: 18 bodies, then the .tpr/.cat pairs of the 339 disc files the 367 suits are made from
+  // (696 total; the 28 shared costumes read another girl's pair, so they add none). The first 58 pairs are the
+  // first import's, which also held seven suits on a second girl; their entries stay, since the owners' suits read them.
   const auto suits = Suits();
   const auto girls = Girls();
   std::set<std::pair<int, uint32_t>> unique_suit_tprs;
   for (const SuitRecipe& s : suits) unique_suit_tprs.insert({int(s.arc), s.tpr_index});
   CK(unique_suit_tprs.size() == 339);
   CK(disc.size() == 18 + 2 * unique_suit_tprs.size());
-  for (size_t i = 0; i < 58 && i < suits.size() && 18 + 2 * i + 1 < disc.size(); ++i) {
+  size_t in_order = 0;  // the table's first 51 suits are in the pairs' order, with the seven removed ones' pairs between them
+  for (size_t i = 0; i < 58 && in_order < 51 && 18 + 2 * i + 1 < disc.size(); ++i) {
     const EntryRef& t = disc[18 + 2 * i];
     const EntryRef& c = disc[18 + 2 * i + 1];
-    CKF(t.arc == suits[i].arc && t.index == suits[i].tpr_index && c.arc == t.arc && c.index == t.index + 1,
-        "legacy suit %s entries", suits[i].design);
+    CKF(c.arc == t.arc && c.index == t.index + 1, "pair %zu is no .tpr and .cat", i);
+    if (t.arc == suits[in_order].arc && t.index == suits[in_order].tpr_index) ++in_order;
   }
+  CKF(in_order == 51, "only %zu of the first 51 suits are in the pairs' order", in_order);
   for (const SuitRecipe& s : suits) {
     const EntryRef* t = FindIn(disc, s.arc, s.tpr_index);
     const EntryRef* c = FindIn(disc, s.arc, s.tpr_index + 1);
@@ -1153,6 +1229,7 @@ int main() {
   bool made = false;
   try {
     TestRecipeMatchesPicks();
+    TestSuitsFitTheGameBudgets();
     TestEntryTablesComplete();
     const Synth s;
     fs::create_directories(f.root);

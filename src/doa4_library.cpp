@@ -13,6 +13,7 @@
 #include "doa4_costumes.h"
 #include "doa4_gamefiles.h"
 #include "doa4_suits.h"
+#include "doa4_suits_picks.h"
 
 namespace doa4::library {
 
@@ -756,15 +757,20 @@ Loaded Load(const std::filesystem::path& user_data, const std::function<std::vec
   std::error_code ec;
 
   // The legacy folder: validate each suit individually, then group accepted suits by (character, design)
-  // in first-seen design order into colour_rows outfits (colours sorted ascending).
+  // in first-seen design order into colour_rows outfits (colours sorted ascending), then put her animal suit, Chinese
+  // dress and sailor uniform last (picks::ListClassOf). An old import's copies of another girl's suits are left out.
   const std::string legacy_name(kLegacyFolder);
   const std::filesystem::path legacy = user_data / legacy_name;
   if (std::filesystem::is_directory(legacy, ec)) {
     std::string text, why;
     if (ReadManifest(legacy, &text, &why)) {
       const suits::ParseResult parsed = suits::ParseManifest(text);
+      std::string pack_problem;
+      const std::shared_ptr<const suits::SuitPack> pack = suits::SuitPack::Open(legacy, &pack_problem);
       if (!parsed.manifest) {
         why = parsed.error;
+      } else if (!pack_problem.empty()) {
+        why = pack_problem;
       } else {
         struct AcceptedSuit {
           int colour = 0;
@@ -782,6 +788,10 @@ Loaded Load(const std::filesystem::path& user_data, const std::function<std::vec
 
         for (const suits::Suit& s : parsed.manifest->suits) {
           const std::string key = s.Key();
+          if (suits::picks::IsRetired(s.character, s.design, s.colour)) {
+            loaded.skipped.push_back(legacy_name + "/" + key + ": another girl's suit, no longer offered");
+            continue;
+          }
           const std::string character = CheckCharacter(s.character);  // C45: the character before the head
           if (!character.empty()) {
             loaded.skipped.push_back(legacy_name + "/" + key + ": " + character);
@@ -818,7 +828,7 @@ Loaded Load(const std::filesystem::path& user_data, const std::function<std::vec
             continue;
           }
           std::string file_err;
-          std::shared_ptr<const afs::Source> held_tpr = suits::OpenChecked(legacy, s.tpr, &file_err);
+          std::shared_ptr<const afs::Source> held_tpr = suits::OpenChecked(legacy, s.tpr, &file_err, pack.get());
           if (!held_tpr) {
             loaded.skipped.push_back(legacy_name + "/" + key + ": " + file_err);
             continue;
@@ -828,7 +838,7 @@ Loaded Load(const std::filesystem::path& user_data, const std::function<std::vec
             loaded.skipped.push_back(legacy_name + "/" + key + ": " + file_err);
             continue;
           }
-          std::shared_ptr<const afs::Source> held_cat = suits::OpenChecked(legacy, s.cat, &file_err);
+          std::shared_ptr<const afs::Source> held_cat = suits::OpenChecked(legacy, s.cat, &file_err, pack.get());
           if (!held_cat) {
             loaded.skipped.push_back(legacy_name + "/" + key + ": " + file_err);
             continue;
@@ -848,6 +858,9 @@ Loaded Load(const std::filesystem::path& user_data, const std::function<std::vec
               AcceptedSuit{s.colour, FilePair{tpr, cat}, HeldPair{std::move(held_tpr), std::move(held_cat)}, part});
         }
 
+        std::stable_sort(groups.begin(), groups.end(), [](const SuitGroup& a, const SuitGroup& b) {
+          return suits::picks::ListClassOf(a.design) < suits::picks::ListClassOf(b.design);
+        });
         for (SuitGroup& g : groups) {
           std::stable_sort(g.members.begin(), g.members.end(),
                            [](const AcceptedSuit& a, const AcceptedSuit& b) { return a.colour < b.colour; });

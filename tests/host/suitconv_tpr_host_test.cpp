@@ -949,15 +949,15 @@ static void TestRealDoax2() {
   auto set = InputSet::Open(fs::path(disc), fs::path(), DiscEntries(), {}, &error);
   CKF(set != nullptr, "Open: %s", error.c_str());
   if (!set) return;
-  // The table holds 18 body entries (tpr, cat, ...) and then the 320 deduplicated suit (tpr, cat) pairs (658 entries):
-  // every even position is a .tpr (9 + 320 = 329).
+  // The table holds 18 body entries (tpr, cat, ...) and then the 339 (tpr, cat) pairs the 367 suits are made from (696 entries):
+  // every even position is a .tpr (9 + 339 = 348).
   std::vector<EntryRef> tprs;
   for (size_t i = 0; i < DiscEntries().size(); i += 2) tprs.push_back(DiscEntries()[i]);
   const auto t0 = std::chrono::steady_clock::now();
   const int ok = RoundTripAll(*set, tprs, 4, "doax2");
   std::printf("real_round_trip_doax2: %d/%zu .tpr parse and rebuild (align 4) to the original bytes, %.1f s\n", ok, tprs.size(),
               std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-  CK(tprs.size() == 329);
+  CK(tprs.size() == 348);
 }
 
 static void TestRealDoa4() {

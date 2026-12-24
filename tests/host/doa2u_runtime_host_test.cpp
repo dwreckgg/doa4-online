@@ -784,6 +784,16 @@ extern "C" uint32_t doa4_taken_mirror_rows(const uint8_t*, uint32_t, int, int, i
 DOA2U_TEST_IMP(sub_82526B78)
 DOA2U_TEST_IMP(sub_825249A0)  // Task 8's reset hooks (no case drives them either)
 DOA2U_TEST_IMP(sub_82524D78)
+DOA2U_TEST_IMP(sub_8252BC40)  // DOAX2 accessory Level 3 preview skip guard (no case drives it here)
+namespace doa4::acc {
+struct AccessorySelection {
+  uint8_t head = 0, eyes = 0, feet = 0;
+};
+bool RuntimeActive() { return false; }
+void SetPreviewSelection(int, uint8_t, uint16_t, uint16_t, AccessorySelection) {}
+void SetMatchSelection(int, uint8_t, uint16_t, uint16_t, AccessorySelection) {}
+void ClearAllSelections() {}
+}  // namespace doa4::acc
 DOA2U_TEST_IMP(sub_82354DB0)  // DOA2U fix 4's draw window: APPLY runs before this body
 DOA2U_TEST_IMP(sub_824F4878)  // and RESTORE after this one (cases neck_*)
 DOA2U_TEST_IMP(sub_82474818)  // DOA2U/DOA3 reflection VS hook (shader type 2 -> reflection VS mode 1)

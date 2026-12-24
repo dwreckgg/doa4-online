@@ -18,7 +18,8 @@
 // (InputChanged), ends the whole import: kReadError, or kCancelled after Cancel; .new is deleted, the current import stays.
 // The manifest lists the converted suits in picks order, whatever order they finish in.
 //
-// Cancel. Cancel() sets the token; the token is looked at between entries, 4 MiB hash chunks and suits. A read that is
+// Cancel. Cancel() sets the token; the token is looked at between entries, 4 MiB hash chunks, suits and the 16 MiB
+// parts of the pack while Windows compresses them (a part takes a fraction of a second and nothing interrupts it). A read that is
 // blocked inside the file system (a OneDrive placeholder being fetched, a sleeping disc) is not interrupted by the token, so
 // the job also calls CancelSynchronousIo on every job thread that is inside a read (the checking thread, each worker), again
 // every 10 ms until it has left it. A read that fails after Cancel gives kCancelled, never kReadError. Cancel never reaches
@@ -85,8 +86,10 @@
 namespace doa4::suitconv {
 
 // The level the import converts at: every m1 and 0.4.0 fix stage plus Stage 1 (X041), Stage 2 (X042), seamless
-// reflection/shadow copies (X043 / CopyMode::kSlimV2), and X044 (core-joint SelectCopy fallback).
-inline constexpr Level kImportLevel = Level::kX044;
+// reflection/shadow copies (X043 / CopyMode::kSlimV2), X044 (core-joint SelectCopy fallback), X045 (DOAX2 suit mesh
+// mat+0x34 sentinel 0xFE501701u preventing body .cat 0x01000400 overrides such as Kasumi's 0x00FFFFFF spec=0), and X046
+// (waist colliders at the waist, hanging cloth by the leg scales, DOAX2's own skirt sheets, specular map means).
+inline constexpr Level kImportLevel = Level::kX046;
 
 struct ImportRequest {
   std::filesystem::path doax2, game_root, user_data;
@@ -188,7 +191,8 @@ class ImportJob {
   std::shared_ptr<Impl> impl_;  // shared with the job's threads, which outlive the object when it is destroyed from a callback
 };
 
-// The free space an import needs: the 116 reference sizes, the reference manifest's length, and 64 MiB.
+// The free space an import needs: a quarter of the reference sizes (shared blocks are stored once, doa4_suit_pack.h), the
+// reference manifest's length, and 64 MiB.
 uint64_t BytesNeeded();
 uint64_t BytesNeeded(std::span<const SuitRecipe> suits);
 

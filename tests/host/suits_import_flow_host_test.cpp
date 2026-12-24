@@ -810,7 +810,8 @@ static void TestFinalSnapshotDecidesCount() {
 }
 
 static void TestReimportNote() {
-  // Wave 3: proto-4a (all 346 suits, Level::kX044) is current; proto-4w2 and older imports are told to re-import.
+  // X046: proto-4d (all 367 suits, Level::kX046 with the tees' sleeve seams welded) is current; proto-4c and older imports are
+  // told to re-import.
   CHECK(!ReimportNote("proto-1e").empty());
   CHECK(ReimportNote("proto-2a") == std::string(kReimportLine));
   CHECK(ReimportNote("proto-2b") == std::string(kReimportLine));
@@ -819,7 +820,10 @@ static void TestReimportNote() {
   CHECK(ReimportNote("proto-3c") == std::string(kReimportLine));
   CHECK(ReimportNote("proto-4w1") == std::string(kReimportLine));
   CHECK(ReimportNote("proto-4w2") == std::string(kReimportLine));
-  CHECK(ReimportNote("proto-4a").empty());
+  CHECK(ReimportNote("proto-4a") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-4b") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-4c") == std::string(kReimportLine));
+  CHECK(ReimportNote("proto-4d").empty());
   CHECK(ReimportNote(sc::kConverterWord).empty());
   // Task 6c: imports made before the Helena map fix carry proto-1d and are told to re-import.
   CHECK(ReimportNote("proto-1d") == std::string(kReimportLine));
@@ -968,8 +972,8 @@ int main() {
       sc::Progress tail;
       tail.phase = sc::Phase::kConverting;
       tail.accessories_only = false;
-      tail.suits_done = 346;
-      tail.suits_total = 346;
+      tail.suits_done = 367;
+      tail.suits_total = 367;
       tail.acc_done = 134;
       tail.acc_total = 134;
       check(simp::PhaseText(tail) == "Building accessory 134 of 134", "PhaseText clamped tail");
@@ -981,8 +985,8 @@ int main() {
         sc::Progress progress() const override {
           sc::Progress p;
           p.phase = sc::Phase::kDone;
-          p.suits_done = 346;
-          p.suits_total = 346;
+          p.suits_done = 367;
+          p.suits_total = 367;
           return p;
         }
         bool done() const override { return true; }
@@ -1026,7 +1030,7 @@ int main() {
       r.accessories = acc::AccJobResult{acc::AccJobStatus::kSkippedNoItm, 0, "itm.afs not present", {}};
       const auto flow = run_with_result(r);
       const auto lines = flow->ResultLines();
-      check(lines.size() == 2 && lines[0] == "346 swimsuits imported." &&
+      check(lines.size() == 2 && lines[0] == "367 swimsuits imported." &&
                 lines[1] == "Accessories skipped (itm.afs not found on the DOAX2 source).",
             "ResultLines skipped itm");
       check(flow->auto_start(), "auto_start skipped itm");
@@ -1040,7 +1044,7 @@ int main() {
       r.accessories = acc::AccJobResult{acc::AccJobStatus::kFailed, 10, "read error", {}};
       const auto flow = run_with_result(r);
       const auto lines = flow->ResultLines();
-      check(lines.size() == 2 && lines[0] == "346 swimsuits imported." &&
+      check(lines.size() == 2 && lines[0] == "367 swimsuits imported." &&
                 lines[1] == "Accessories could not be imported (read error).",
             "ResultLines acc failed");
       check(!flow->auto_start(), "auto_start suppressed when acc failed");

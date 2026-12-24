@@ -1,5 +1,5 @@
 // Parallel DOAX2 accessory conversion job (<user data>/doax2_accessories/).
-// Checks optional ArcId::kItm entries, converts all 134 accessories in parallel into
+// Checks optional ArcId::kItm entries, converts all 94 accessories in parallel into
 // <user data>/doax2_accessories.staging, writes & verifies manifest.txt + chunk files,
 // and atomically swaps into <user data>/doax2_accessories. On cancel or failure, cleans up
 // staging and leaves any prior doax2_accessories/ intact.

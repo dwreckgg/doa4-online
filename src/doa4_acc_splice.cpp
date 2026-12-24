@@ -69,18 +69,18 @@ void PadZeros(std::vector<uint8_t>& buf, uint32_t align) {
 
 uint8_t GirlSlotForCharacter(uint8_t character) {
   // Explicit DOAX2 itm.afs type-11 girl_slot order (slots 0..8; slot 9 is Zack).
-  // DOA4's GirlRecipe::body_index orders Leifang (8) before Ayane (10), whereas DOAX2
-  // itm.afs orders Ayane as slot 4 and Leifang as slot 5.
+  // Verified against DOAX2 table 0x82BE4B58 and placement code 0x8249017C:
+  //   0 Tina, 1 Kasumi, 2 Helena, 3 Lei Fang, 4 Ayane, 5 Hitomi, 6 Lisa, 7 Christie, 8 Kokoro.
   switch (character) {
     case 1u:  return 0u;  // Tina
     case 5u:  return 1u;  // Kasumi
     case 7u:  return 2u;  // Helena
-    case 10u: return 3u;  // Kokoro
+    case 12u: return 3u;  // Leifang
     case 13u: return 4u;  // Ayane
-    case 12u: return 5u;  // Leifang
+    case 21u: return 5u;  // Hitomi
     case 15u: return 6u;  // Lisa
     case 20u: return 7u;  // Christie
-    case 21u: return 8u;  // Hitomi
+    case 10u: return 8u;  // Kokoro
     default:
       Fail("SpliceCostume: unknown character ID " + std::to_string(character));
   }
@@ -156,13 +156,154 @@ struct Type0Spec {
   uint8_t thr = 40;
   std::array<float, 6> params{};
   std::array<float, 3> pivot{};
-  uint16_t oid = 0;
+  uint16_t oid = 0;                  // object drawn on the fighter
+  std::optional<uint16_t> refl_oid;  // object drawn in glass and water (oid itself if drawable there)
 };
 
 struct RigidSpec {
   uint16_t channel = 0;
   uint8_t oid = 0;
+  std::optional<uint8_t> refl_oid;  // as in Type0Spec
 };
+
+// The glass and water passes pick their vertex shader by mesh +0x30 (sub_82474818) and have one for
+// 1, 0xC and 0x20 only, each reading its own fixed vertex size. Any other mesh covers the reflection
+// picture around the fighter with a black blob (first seen on Waterfall Valley: a huge "shadow" in the
+// river under Ayane with the pink rose, whose petals are shader 0x34 with 60-byte vertices). Every
+// retail reflection object uses 0x20 with 32-byte vertices or shader 1.
+constexpr bool ReflectionPassHasShader(uint32_t shader) {
+  return shader == 0x1u || shader == 0xCu || shader == 0x20u;
+}
+
+bool MeshDrawsInReflections(const tp::Bytes& m) {
+  if (tp::MeshStageBase(m).first < 0x80) return true;  // no room for the header: no shader to judge
+  return ReflectionPassHasShader(be::Reader(m).U32(0x30));
+}
+
+// The 0x20 form of a mesh: header (index range, render states), material and colour texture stay;
+// the specular and normal-map stages go. Layout as in every retail reflection mesh: material at
+// +0x80, two stages at +0xC0, the second one empty.
+tp::Bytes ReflectionMesh(const tp::Bytes& m) {
+  const be::Reader rd(m);
+  const uint32_t mat_off = rd.U32(0x20);
+  const auto [st_base, nst] = tp::MeshStageBase(m);
+  Require(mat_off >= 0x80u && uint64_t(mat_off) + 0x40u <= m.size() && nst >= 1u && st_base >= 0x80,
+          "SpliceCostume: mesh layout unsuitable for a reflection object");
+  tp::Bytes out(0x140u, 0u);
+  std::copy_n(m.begin(), 0x80u, out.begin());
+  std::copy_n(m.begin() + mat_off, 0x40u, out.begin() + 0x80);
+  std::copy_n(m.begin() + static_cast<ptrdiff_t>(st_base), 0x40u, out.begin() + 0xC0);
+  be::PackIntoU32(out, 0x18u, 2u);     // stage count
+  be::PackIntoU32(out, 0x1Cu, 0xC0u);  // stage table
+  be::PackIntoU32(out, 0x20u, 0x80u);  // material block
+  be::PackIntoU32(out, 0x24u, 0u);     // no 0x34 extra block
+  be::PackIntoU32(out, 0x30u, 0x20u);  // shader
+  be::PackIntoU32(out, 0xC4u, 0u);     // stage 0 usage: colour
+  be::PackIntoU32(out, 0x100u, 1u);    // stage 1: index, usage, no texture
+  be::PackIntoU32(out, 0x104u, 1u);
+  be::PackIntoU32(out, 0x108u, 0xFFFFFFFFu);
+  return out;
+}
+
+bool IsReflectionDecl(const tp::Decl& dc) {
+  return dc.head[6] == 1u && dc.elems.size() == 4u && dc.Stride() == 32u;
+}
+
+constexpr uint32_t kReflectionStride = 32u;
+
+// Turns `dc` into the 0x20 declaration (position, normal, first texture coordinates in 32 bytes) and
+// appends its vertices, taken from the buffer `vb`, to `data`. The size must be real: with the 60-byte
+// buffer kept and only declared, the pass still steps 32 bytes and draws normals as positions.
+// head[6] is the number of texture coordinate sets, which also switches shader constants
+// (gfx_ApplyTextureStages).
+void ConvertToReflectionDecl(tp::Decl& dc, tp::Res& vb, std::vector<uint8_t>& data) {
+  const tp::DeclElem *pos = nullptr, *nrm = nullptr, *tex = nullptr;
+  for (const tp::DeclElem& e : dc.elems) {
+    if (e.a != 0u || e.f != 0u) continue;
+    if (e.e == 0u && e.c == 0x2A23B9u) pos = &e;
+    if (e.e == 3u && e.c == 0x2A23B9u) nrm = &e;
+    if (e.e == 5u && e.c == 0x2C23A5u) tex = &e;
+  }
+  Require(pos && nrm && tex && dc.elems.back().a == 0xFFu && dc.head[5] > 0u && !dc.tails.empty() &&
+              dc.tails[0].size() >= 8u,
+          "SpliceCostume: vertex declaration unsuitable for a reflection object");
+  const uint32_t stride = dc.Stride();
+  const uint64_t nverts = dc.head[5];
+  const auto [src, src_sz] = tp::BufSpan(vb.blob);
+  Require(stride >= std::max({pos->b + 12u, nrm->b + 12u, tex->b + 8u}) && nverts * stride <= src_sz &&
+              uint64_t(src) + src_sz <= data.size(),
+          "SpliceCostume: reflection object vertices extend past their VBUF span");
+  PadZeros(data, 0x20u);
+  const uint64_t dst = data.size();
+  Require(dst + nverts * kReflectionStride <= 0xFFFFFFFFu, "SpliceCostume: reflection VBUF base overflows uint32");
+  data.resize(static_cast<size_t>(dst + nverts * kReflectionStride));
+  for (uint64_t v = 0; v < nverts; ++v) {
+    const uint8_t* from = data.data() + src + v * stride;
+    uint8_t* to = data.data() + dst + v * kReflectionStride;
+    std::memcpy(to, from + pos->b, 12u);
+    std::memcpy(to + 12, from + nrm->b, 12u);
+    std::memcpy(to + 24, from + tex->b, 8u);
+  }
+  PatchBufSpanBase(vb.blob, static_cast<uint32_t>(dst));
+  const size_t size_at = vb.blob.size() - 4u;
+  const uint32_t size_flags = be::Reader(vb.blob).U32(static_cast<int64_t>(size_at)) & 3u;
+  be::PackIntoU32(vb.blob, size_at, static_cast<uint32_t>(nverts) * kReflectionStride | size_flags);
+
+  tp::DeclElem p = *pos, n = *nrm, t = *tex;
+  const tp::DeclElem end = dc.elems.back();
+  p.b = 0u;
+  n.b = 12u;
+  t.b = 24u;
+  dc.elems = {p, n, t, end};
+  dc.head[6] = 1u;
+  be::PackIntoU32(dc.tails[0], 4u, kReflectionStride);
+}
+
+// The declarations of `og` its reflection object needs a converted copy of.
+std::vector<bool> DeclsToConvert(const tp::ObjGeo& og) {
+  std::vector<bool> out(og.decls.size(), false);
+  for (const tp::Bytes& m : og.meshes) {
+    if (MeshDrawsInReflections(m)) continue;
+    const uint32_t di = be::Reader(m).U32(8);
+    Require(di < og.decls.size(), "SpliceCostume: mesh declaration index out of range");
+    out[di] = !IsReflectionDecl(og.decls[di]);
+  }
+  for (const tp::Bytes& m : og.meshes) {
+    if (!MeshDrawsInReflections(m)) continue;
+    const uint32_t di = be::Reader(m).U32(8);
+    Require(di >= out.size() || !out[di],
+            "SpliceCostume: a vertex declaration serves both a drawable and an undrawable reflection mesh");
+  }
+  return out;
+}
+
+// Builds object `oid`, the glass/water stand-in of `main` (whose buffer and texture indices are
+// already final). Index data and unconverted vertices are shared, but through buffer records of its
+// own, because no shipped model binds one buffer record to two declarations.
+tp::ObjGeo BuildReflectionObject(const tp::ObjGeo& main, uint32_t oid, std::vector<tp::Res>& all_vb,
+                                 std::vector<tp::Res>& all_ib, std::vector<uint8_t>& data) {
+  tp::ObjGeo out = main;
+  be::PackIntoU32(out.pre, 4u, oid);
+  const std::vector<bool> convert_decl = DeclsToConvert(main);
+  for (tp::Bytes& m : out.meshes) {
+    if (!MeshDrawsInReflections(m)) m = ReflectionMesh(m);
+  }
+  for (size_t i = 0; i < out.decls.size(); ++i) {
+    tp::Decl& dc = out.decls[i];
+    if (dc.head[3] > 0u || dc.head[5] > 0u) {
+      Require(dc.head[2] < all_ib.size(), "SpliceCostume: reflection object IBUF index out of range");
+      all_ib.push_back(tp::Res(all_ib[dc.head[2]]));
+      dc.head[2] = static_cast<uint32_t>(all_ib.size() - 1u);
+    }
+    if (dc.head[5] > 0u && !dc.tails.empty() && dc.tails[0].size() >= 4u) {
+      Require(dc.Vb() < all_vb.size(), "SpliceCostume: reflection object VBUF index out of range");
+      all_vb.push_back(tp::Res(all_vb[dc.Vb()]));
+      be::PackIntoU32(dc.tails[0], 0u, static_cast<uint32_t>(all_vb.size() - 1u));
+      if (convert_decl[i]) ConvertToReflectionDecl(dc, all_vb.back(), data);
+    }
+  }
+  return out;
+}
 
 void WriteBoundsBlock(std::vector<uint8_t>& out, const std::array<float, 3>& center, float radius,
                       const std::array<float, 3>& half) {
@@ -260,8 +401,33 @@ uint32_t TransformObjectVertices(const tp::ObjGeo& og, const AccChunkData& chunk
   };
 
   std::vector<VtxPos> pts;
+  std::vector<VtxPos> vecs;
   std::unordered_map<uint64_t, size_t> seen_offsets;
+  std::unordered_map<uint64_t, size_t> seen_vec_offsets;
   const std::array<float, 16>& m = att.matrix;
+
+  // Upper 3x3 linear transform A (row-vector convention: p' = p * A + t).
+  // Normals transform by inv_transpose(A) = cof(A) / det(A); tangents/binormals transform by A.
+  const double a00 = m[0], a01 = m[1], a02 = m[2];
+  const double a10 = m[4], a11 = m[5], a12 = m[6];
+  const double a20 = m[8], a21 = m[9], a22 = m[10];
+  const double c00 = a11 * a22 - a12 * a21;
+  const double c01 = a12 * a20 - a10 * a22;
+  const double c02 = a10 * a21 - a11 * a20;
+  const double c10 = a21 * a02 - a22 * a01;
+  const double c11 = a22 * a00 - a20 * a02;
+  const double c12 = a20 * a01 - a21 * a00;
+  const double c20 = a01 * a12 - a02 * a11;
+  const double c21 = a02 * a10 - a00 * a12;
+  const double c22 = a00 * a11 - a01 * a10;
+  const double det = a00 * c00 + a01 * c01 + a02 * c02;
+  const double inv_det = (det > 1e-12 || det < -1e-12) ? (1.0 / det) : 0.0;
+  const std::array<double, 9> nrm_mat = (inv_det != 0.0)
+      ? std::array<double, 9>{c00 * inv_det, c01 * inv_det, c02 * inv_det,
+                              c10 * inv_det, c11 * inv_det, c12 * inv_det,
+                              c20 * inv_det, c21 * inv_det, c22 * inv_det}
+      : std::array<double, 9>{a00, a01, a02, a10, a11, a12, a20, a21, a22};
+  const std::array<double, 9> tan_mat = {a00, a01, a02, a10, a11, a12, a20, a21, a22};
 
   out_geo = og;
   for (tp::Decl& dc : out_geo.decls) {
@@ -279,10 +445,18 @@ uint32_t TransformObjectVertices(const tp::ObjGeo& og, const AccChunkData& chunk
       be::PackIntoU32(dc.tails[0], 0u, use_vb);
     }
     const tp::DeclElem* pe = nullptr;
+    struct VecElemRef {
+      uint16_t off = 0;
+      bool is_normal = false;
+    };
+    std::vector<VecElemRef> vec_elems;
     for (size_t i = 0; i + 1 < dc.elems.size(); ++i) {
-      if (dc.elems[i].a == 0 && dc.elems[i].e == 0 && dc.elems[i].f == 0) {
-        pe = &dc.elems[i];
-        break;
+      const tp::DeclElem& el = dc.elems[i];
+      if (el.a != 0) continue;
+      if (el.e == 0 && el.f == 0 && !pe) {
+        pe = &el;
+      } else if ((el.e == 3u || el.e == 6u || el.e == 7u) && el.c == 0x2A23B9u) {
+        vec_elems.push_back({el.b, el.e == 3u});
       }
     }
     if (!pe) continue;
@@ -294,24 +468,61 @@ uint32_t TransformObjectVertices(const tp::ObjGeo& og, const AccChunkData& chunk
     const uint64_t needed = uint64_t(nverts - 1u) * stride + pe->b + 12u;
     Require(needed <= vb_sz && uint64_t(vb_base) + needed <= work_geo.size(),
             "SpliceCostume: vertex attributes extend past VBUF span");
+    for (const VecElemRef& ve : vec_elems) {
+      Require(stride >= uint32_t(ve.off) + 12u, "SpliceCostume: Decl stride smaller than normal/tangent element");
+      const uint64_t vneeded = uint64_t(nverts - 1u) * stride + ve.off + 12u;
+      Require(vneeded <= vb_sz && uint64_t(vb_base) + vneeded <= work_geo.size(),
+              "SpliceCostume: vertex normal/tangent extends past VBUF span");
+    }
 
     const be::Reader grd(work_geo);
     for (uint32_t j = 0; j < nverts; ++j) {
-      const uint64_t at = uint64_t(vb_base) + uint64_t(j) * stride + pe->b;
-      if (seen_offsets.contains(at)) continue;
-      const float x = grd.F32(static_cast<int64_t>(at));
-      const float y = grd.F32(static_cast<int64_t>(at) + 4);
-      const float z = grd.F32(static_cast<int64_t>(at) + 8);
-      const double mx = double(x) * m[0] + double(y) * m[4] + double(z) * m[8] + m[12];
-      const double my = double(x) * m[1] + double(y) * m[5] + double(z) * m[9] + m[13];
-      const double mz = double(x) * m[2] + double(y) * m[6] + double(z) * m[10] + m[14];
-      const float px = static_cast<float>(mx * fit.scale + fit.tx);
-      const float py = static_cast<float>(my * fit.scale + fit.ty);
-      const float pz = static_cast<float>(mz * fit.scale + fit.tz);
-      Require(IsFiniteF(px) && IsFiniteF(py) && IsFiniteF(pz), "SpliceCostume: transformed vertex is non-finite");
-      seen_offsets.emplace(at, pts.size());
-      pts.push_back({at, {px, py, pz}});
-      vtx_owner[at] = owner_tag;
+      const uint64_t vrow = uint64_t(vb_base) + uint64_t(j) * stride;
+      const uint64_t at = vrow + pe->b;
+      if (!seen_offsets.contains(at)) {
+        const float x = grd.F32(static_cast<int64_t>(at));
+        const float y = grd.F32(static_cast<int64_t>(at) + 4);
+        const float z = grd.F32(static_cast<int64_t>(at) + 8);
+        const double mx = double(x) * a00 + double(y) * a10 + double(z) * a20 + m[12];
+        const double my = double(x) * a01 + double(y) * a11 + double(z) * a21 + m[13];
+        const double mz = double(x) * a02 + double(y) * a12 + double(z) * a22 + m[14];
+        const float px = static_cast<float>(mx * fit.scale + fit.tx);
+        const float py = static_cast<float>(my * fit.scale + fit.ty);
+        const float pz = static_cast<float>(mz * fit.scale + fit.tz);
+        Require(IsFiniteF(px) && IsFiniteF(py) && IsFiniteF(pz), "SpliceCostume: transformed vertex is non-finite");
+        seen_offsets.emplace(at, pts.size());
+        pts.push_back({at, {px, py, pz}});
+        vtx_owner[at] = owner_tag;
+      }
+      for (const VecElemRef& ve : vec_elems) {
+        const uint64_t vat = vrow + ve.off;
+        if (seen_vec_offsets.contains(vat)) continue;
+        const float vx = grd.F32(static_cast<int64_t>(vat));
+        const float vy = grd.F32(static_cast<int64_t>(vat) + 4);
+        const float vz = grd.F32(static_cast<int64_t>(vat) + 8);
+        const auto& tm = ve.is_normal ? nrm_mat : tan_mat;
+        double tx = double(vx) * tm[0] + double(vy) * tm[3] + double(vz) * tm[6];
+        double ty = double(vx) * tm[1] + double(vy) * tm[4] + double(vz) * tm[7];
+        double tz = double(vx) * tm[2] + double(vy) * tm[5] + double(vz) * tm[8];
+        const double len = SafeSqrtD(tx * tx + ty * ty + tz * tz);
+        if (len > 1e-12) {
+          tx /= len;
+          ty /= len;
+          tz /= len;
+        } else {
+          tx = vx;
+          ty = vy;
+          tz = vz;
+        }
+        const float ox = static_cast<float>(tx);
+        const float oy = static_cast<float>(ty);
+        const float oz = static_cast<float>(tz);
+        Require(IsFiniteF(ox) && IsFiniteF(oy) && IsFiniteF(oz),
+                "SpliceCostume: transformed normal/tangent is non-finite");
+        seen_vec_offsets.emplace(vat, vecs.size());
+        vecs.push_back({vat, {ox, oy, oz}});
+        vtx_owner[vat] = owner_tag;
+      }
     }
   }
 
@@ -356,10 +567,15 @@ uint32_t TransformObjectVertices(const tp::ObjGeo& og, const AccChunkData& chunk
     be::PackIntoU32(work_geo, vp.at + 4u, std::bit_cast<uint32_t>(wy));
     be::PackIntoU32(work_geo, vp.at + 8u, std::bit_cast<uint32_t>(wz));
   }
+  for (const VtxPos& vv : vecs) {
+    be::PackIntoU32(work_geo, vv.at, std::bit_cast<uint32_t>(vv.p[0]));
+    be::PackIntoU32(work_geo, vv.at + 4u, std::bit_cast<uint32_t>(vv.p[1]));
+    be::PackIntoU32(work_geo, vv.at + 8u, std::bit_cast<uint32_t>(vv.p[2]));
+  }
   return static_cast<uint32_t>(pts.size());
 }
 
-std::vector<uint8_t> BuildType0Record(const Type0Spec& t) {
+std::vector<uint8_t> BuildType0Record(const Type0Spec& t, uint16_t oid_word) {
   be::Writer w;
   w.U8(1u);      // mode = 1 (standard 56-byte detachable hat/glasses descriptor)
   w.U8(t.bone);  // DOA4 skeleton bone index (1 = head)
@@ -371,7 +587,7 @@ std::vector<uint8_t> BuildType0Record(const Type0Spec& t) {
   w.U16(0u);
   w.U16(0u);
   w.U16(0u);
-  w.U16(t.oid);
+  w.U16(oid_word);
   w.U32(0u);  // pad to 56 (0x38) bytes
   return w.Take();
 }
@@ -456,6 +672,17 @@ std::vector<uint8_t> BuildMergedCat(std::span<const uint8_t> base_cat, std::span
     }
     for (const RigidSpec& rg : rigids) {
       groups[0].items.emplace_back(rg.channel, rg.oid);
+    }
+    // Also mirror rigid accessories into CAT T2 marker(2) (glass/water planar reflections), as their
+    // reflection object: see ReflectionPassHasShader.
+    // Intentionally skip marker(4) (ground shadows), whose native DOA4 caster uses a fixed 12-byte
+    // POS-only vertex stride incompatible with 32/60-byte accessory vertex buffers.
+    for (auto& g : groups) {
+      if (g.kind == tp::T2Group::Kind::kMarker && g.value == 2u) {
+        for (const RigidSpec& rg : rigids) {
+          if (rg.refl_oid) g.items.emplace_back(rg.channel, *rg.refl_oid);
+        }
+      }
     }
     tp::Bytes new_t2;
     for (const auto& g : groups) {
@@ -548,7 +775,16 @@ std::vector<uint8_t> BuildMergedCat(std::span<const uint8_t> base_cat, std::span
       }
     }
 
-    const uint32_t total_ents = static_cast<uint32_t>(old_ents.size() + type0s.size());
+    // Each knock-off accessory gets a paired main record (+50 = oid) and reflection record
+    // (+50 = 0x1000 | refl_oid), matching retail DOA4 knock-off hats/glasses (chrtwo[3,5,33,35,37],
+    // chrthree[117..137]) and sub_82334FE8: main pass skips (word & 0x1800) != 0, while glass
+    // (r8 & 1) and water (r8 & 2) reflection passes draw only (word & 0x1000) != 0.
+    std::vector<std::pair<const Type0Spec*, uint16_t>> recs;
+    for (const Type0Spec& t : type0s) {
+      recs.emplace_back(&t, static_cast<uint16_t>(t.oid & 0x7FFu));
+      if (t.refl_oid) recs.emplace_back(&t, static_cast<uint16_t>(0x1000u | (*t.refl_oid & 0x7FFu)));
+    }
+    const uint32_t total_ents = static_cast<uint32_t>(old_ents.size() + recs.size());
     const uint32_t new_dir_end = AlUp((total_ents + 1u) * 8u, 16u);
     uint32_t shift = 0u;
     if (old_d8 != 0u) {
@@ -590,10 +826,10 @@ std::vector<uint8_t> BuildMergedCat(std::span<const uint8_t> base_cat, std::span
     PadZeros(phys_body, 16u);
 
     std::vector<uint32_t> type0_rels;
-    type0_rels.reserve(type0s.size());
-    for (const Type0Spec& t : type0s) {
+    type0_rels.reserve(recs.size());
+    for (const auto& [t, oid_word] : recs) {
       type0_rels.push_back(new_dir_end + static_cast<uint32_t>(phys_body.size()));
-      const auto rec = BuildType0Record(t);
+      const auto rec = BuildType0Record(*t, oid_word);
       phys_body.insert(phys_body.end(), rec.begin(), rec.end());
       PadZeros(phys_body, 16u);
     }
@@ -647,6 +883,7 @@ SpliceOutput SpliceCostume(const SpliceInput& in) {
   const uint8_t girl_slot = GirlSlotForCharacter(in.character);
   ValidateCatHeader(in.base_cat);
   tp::Xpr xpr = tp::Xpr::Parse(in.base_tpr);
+  const uint64_t base_records_size = in.base_tpr.size() - std::min(in.base_tpr.size(), xpr.data.size());
 
   const bool all_null = (in.chunks[0] == nullptr && in.chunks[1] == nullptr && in.chunks[2] == nullptr);
   if (all_null) {
@@ -697,6 +934,7 @@ SpliceOutput SpliceCostume(const SpliceInput& in) {
 
   std::vector<Type0Spec> type0_specs;
   std::vector<RigidSpec> rigid_specs;
+  std::vector<std::pair<uint32_t, uint32_t>> slot_objs;  // [first, last) object of each filled slot
   const std::vector<double> kIdentMat = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
   for (size_t ci = 0; ci < 3u; ++ci) {
@@ -742,6 +980,41 @@ SpliceOutput SpliceCostume(const SpliceInput& in) {
           Require(t < chunk->textures.size(), "SpliceCostume: Mesh texture stage index out of range");
           return uint64_t(t) + base_tex_cnt;
         });
+        // Prevent DOA4's body material-override pass (0x82370C30 / 0x82370E78 / 0x82371010) from
+        // packing c2 into mat+0x34 and matching body-suit CAT tag 0x01000400 (type=3) entries
+        // such as Kasumi's key=0x00FFFFFF -> spec_power=0.0, which clobbers accessory materials.
+        // Sentinel 0xFFACC001u is verified absent from all 346 suit .cat 0x01000400 tables,
+        // per-char lists (0x821F3108), and the 6 0xFFxxxxxx keys in global list 0x821F0C48
+        // (FFAFAFAF, FF26267F, FF080B11, FF3030AF, FF19194C, FF30308C).
+        if (m.size() >= 0x34u) {
+          const be::Reader mrd(m);
+          const uint32_t mat_off = mrd.U32(0x20);
+          // Runtime guard for pre-existing imports of DOAX2 0x33->0x34 meshes (feet_013 sneakers,
+          // head_022..025 Morning Glory) that carried power < 1.0 with white specular: zero specular,
+          // restore power 50, and normalize stage 0/1 usage 0 -> 1 so they don't blow out flat white.
+          if (mrd.U32(0x30) == 0x34u && mat_off != 0u && uint64_t(mat_off) + 0x34u <= m.size()) {
+            const float pwr = std::bit_cast<float>(mrd.U32(static_cast<int64_t>(mat_off) + 0x30));
+            if (!(pwr >= 1.0f)) {
+              be::PackIntoU32(m, static_cast<size_t>(mat_off) + 0x20u, 0u);
+              be::PackIntoU32(m, static_cast<size_t>(mat_off) + 0x24u, 0u);
+              be::PackIntoU32(m, static_cast<size_t>(mat_off) + 0x28u, 0u);
+              be::PackIntoU32(m, static_cast<size_t>(mat_off) + 0x30u, std::bit_cast<uint32_t>(50.0f));
+              const auto [st_base, nst] = tp::MeshStageBase(m);
+              if (st_base >= 0x34) {
+                for (uint32_t k = 0; k < 2u && k < nst; ++k) {
+                  const size_t usage_at = static_cast<size_t>(st_base) + size_t(k) * 0x40u + 4u;
+                  if (usage_at + 4u <= m.size() && be::Reader(m).U32(static_cast<int64_t>(usage_at)) == 0u) {
+                    be::PackIntoU32(m, usage_at, 1u);
+                  }
+                }
+              }
+            }
+          }
+          if (mat_off != 0u && uint64_t(mat_off) + 0x38u <= m.size() &&
+              be::Reader(m).U32(static_cast<int64_t>(mat_off) + 0x34) == 0u) {
+            be::PackIntoU32(m, static_cast<size_t>(mat_off) + 0x34u, 0xFFACC001u);
+          }
+        }
       }
       // IBUF indices shift right away; VBUF indices shift below after cloning resolves chunk_vbs count.
       for (tp::Decl& dc : og.decls) {
@@ -754,15 +1027,30 @@ SpliceOutput SpliceCostume(const SpliceInput& in) {
       oi.palette.clear();
       PatchObjInfoBounds(oi, bounds_center, radius, half);
 
+      // Match retail leiCA glasses: also draw alpha-blended (pass mask 8) EYES meshes in DOA4's
+      // Z-write-off pre-pass (0x82782360 / sub_82781EF8 / sub_826F6560) so blended hair fringe cards
+      // sorted ahead of the glasses on side-on fight angles cannot hide or flicker the lenses.
+      if (chunk->category == Category::kEyes) {
+        bool any_blended = false;
+        for (tp::Bytes& mi : oi.infos) {
+          if (mi.size() >= 0x14u && be::Reader(mi).U32(8) == 8u) {
+            be::PackIntoU32(mi, 0x10u, 1u);
+            any_blended = true;
+          }
+        }
+        if (any_blended && oi.words.size() > 8u) oi.words[8] = 1u;
+      }
+
       all_hie.push_back(tp::Node::FromFloats(kIdentMat, static_cast<int32_t>(new_oid), -1, {}));
 
       if (chunk->knockoff_eligible) {
-        Require(type0_specs.size() < 255u, "SpliceCostume: too many knock-off type-0 blocks");
+        Require(type0_specs.size() * 2u + 2u < 255u, "SpliceCostume: too many knock-off type-0 blocks");
         const float p4 = std::max(0.07f, std::max(half[0], half[2]));
         const float p5 = std::max(0.025f, half[1]);
         const uint8_t thr = (chunk->category == Category::kEyes) ? 30u : 40u;
         type0_specs.push_back({static_cast<uint8_t>(att.bone_id & 0xFFu), thr,
-                               {1.0f, 0.3f, 0.0023f, 0.35f, p4, p5}, pivot, static_cast<uint16_t>(new_oid)});
+                               {1.0f, 0.3f, 0.0023f, 0.35f, p4, p5}, pivot, static_cast<uint16_t>(new_oid),
+                               static_cast<uint16_t>(new_oid)});
       } else {
         // DOA4 binds and draws rigid objects exclusively via CAT T2 (supporting multiple objects
         // bound to the same bone channel such as 0x9003/0x9009 ankles and 0x9001 head ornaments).
@@ -770,7 +1058,7 @@ SpliceOutput SpliceCostume(const SpliceInput& in) {
         const uint16_t chan =
             (att.bone_id >= 0x9000u) ? static_cast<uint16_t>(att.bone_id)
                                      : static_cast<uint16_t>(0x9000u | (att.bone_id & 0xFFu));
-        rigid_specs.push_back({chan, static_cast<uint8_t>(new_oid)});
+        rigid_specs.push_back({chan, static_cast<uint8_t>(new_oid), static_cast<uint8_t>(new_oid)});
       }
 
       new_chunk_geos.push_back(std::move(og));
@@ -805,6 +1093,51 @@ SpliceOutput SpliceCostume(const SpliceInput& in) {
       Require(uint64_t(geo_base) + rb <= 0xFFFFFFFFu, "SpliceCostume: relocated IBUF base overflows uint32");
       PatchBufSpanBase(ib.blob, rb + geo_base);
       all_ib.push_back(std::move(ib));
+    }
+    slot_objs.emplace_back(static_cast<uint32_t>(all_geos.size() - atts.size()), static_cast<uint32_t>(all_geos.size()));
+  }
+
+  // Accessory objects with a mesh the glass and water passes cannot draw get a stand-in for them. The
+  // stand-ins of a slot (both shoes) that would pass the character's size budget are left out of the
+  // reflection instead, so a heavy costume with heavy accessories keeps them on the fighter.
+  auto set_reflection = [&](uint32_t oid, std::optional<uint32_t> refl_oid) {
+    for (Type0Spec& t : type0_specs) {
+      if (t.oid == oid) t.refl_oid = refl_oid ? std::optional(static_cast<uint16_t>(*refl_oid)) : std::nullopt;
+    }
+    for (RigidSpec& r : rigid_specs) {
+      if (r.oid != oid) continue;
+      Require(!refl_oid || *refl_oid <= 255u,
+              "SpliceCostume: reflection object ID exceeds DOA4 CAT type-2 uint8 limit");
+      r.refl_oid = refl_oid ? std::optional(static_cast<uint8_t>(*refl_oid)) : std::nullopt;
+    }
+  };
+  constexpr uint64_t kRecordsMargin = 0x10000u;  // accessory object, texture and buffer records
+  for (const auto& [first, last] : slot_objs) {
+    std::vector<uint32_t> need;
+    uint64_t vertex_bytes = 0;
+    for (uint32_t oid = first; oid < last; ++oid) {
+      const tp::ObjGeo& og = all_geos[oid];
+      if (std::all_of(og.meshes.begin(), og.meshes.end(), MeshDrawsInReflections)) continue;
+      need.push_back(oid);
+      const std::vector<bool> convert = DeclsToConvert(og);
+      for (size_t i = 0; i < convert.size(); ++i) {
+        if (convert[i]) vertex_bytes += uint64_t(og.decls[i].head[5]) * kReflectionStride + 0x20u;
+      }
+    }
+    const bool fits = base_records_size + kRecordsMargin + xpr.data.size() + vertex_bytes <= in.budget_tpr;
+    for (uint32_t oid : need) {
+      if (!fits) {
+        set_reflection(oid, std::nullopt);
+        continue;
+      }
+      const uint32_t refl_oid = static_cast<uint32_t>(all_geos.size());
+      Require(refl_oid < 0x800u, "SpliceCostume: reflection object ID exceeds DOA4 11-bit object limit");
+      all_geos.push_back(BuildReflectionObject(tp::ObjGeo(all_geos[oid]), refl_oid, all_vb, all_ib, xpr.data));
+      tp::ObjInfo oi = all_infos[oid];
+      oi.words[1] = refl_oid;
+      all_infos.push_back(std::move(oi));
+      all_hie.push_back(tp::Node::FromFloats(kIdentMat, static_cast<int32_t>(refl_oid), -1, {}));
+      set_reflection(oid, refl_oid);
     }
   }
 

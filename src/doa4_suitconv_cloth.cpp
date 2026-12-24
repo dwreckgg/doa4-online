@@ -573,7 +573,8 @@ void RetargetChestColliders(Blob& blob, int64_t C, const Vec3& j0_x2, const Vec3
 }
 
 // ------------------------------------------------------------------ _move_bust_colliders (985-1021)
-void MoveBustColliders(Blob& blob, int64_t C, const std::optional<std::array<double, 2>>& peak) {
+void MoveBustColliders(Blob& blob, int64_t C, const std::optional<std::array<double, 2>>& peak, const core::Maps& maps,
+                       const WaistOrigin* waist) {
   const int64_t chain = C + Rd(blob).U32(C + 0x38);
   int64_t at = chain;
   std::vector<int64_t> records;
@@ -591,10 +592,18 @@ void MoveBustColliders(Blob& blob, int64_t C, const std::optional<std::array<dou
       break;
     }
   if (!any) return;
-  Assert(peak.has_value(), "bone 23 colliders with no bust on this object");
-  const Vec3 origin{0.0, (*peak)[0] - 0.005, (*peak)[1] - 0.015 - 0.08 - 0.01};
+  Vec3 origin{0.0, 0.0, 0.0};
+  if (!waist) {
+    Assert(peak.has_value(), "bone 23 colliders with no bust on this object");
+    origin = Vec3{0.0, (*peak)[0] - 0.005, (*peak)[1] - 0.015 - 0.08 - 0.01};
+  }
   auto shift = [&](int64_t o) {
     const Vec3 x = F3(blob, o);
+    if (waist) {
+      const Vec3 q = maps.At(40)(Vec3{x[0] + waist->waist_x2[0], x[1] + waist->waist_x2[1], x[2] + waist->waist_x2[2]});
+      PutF3(blob, o, Vec3{q[0] - waist->chest4[0], q[1] - waist->chest4[1], q[2] - waist->chest4[2]});
+      return;
+    }
     PutF3(blob, o, Vec3{x[0] + origin[0], x[1] + origin[1], x[2] + origin[2]});
   };
   for (int64_t r : records) {
@@ -656,7 +665,7 @@ void ExtendBackTorsoEllipsoid(Blob& blob, int64_t C, const std::vector<Vec3>& no
 void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const SheetSpec& sheet, int64_t owner,
                const std::vector<tpr::ObjGeo>& geos, const core::PyDict<int64_t, Vec3>& bind4, const core::Maps& maps,
                std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak,
-               const Vec3* chest_joint_x2, bool extend_back_collider) {
+               const Vec3* chest_joint_x2, bool extend_back_collider, const WaistOrigin* waist) {
   auto u = [&](int64_t o) { return static_cast<int64_t>(Rd(blob).U32(o)); };
   (void)u(C + 0x14);  // the cloth's name (report only); its offset read can raise
   const Mapper f(suit, sheet.obj, sheet.where, maps, bind4.At(owner));
@@ -720,7 +729,7 @@ void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const SheetSpec& 
     }
   }
   if (chest_joint_x2 && root_bone == 0) RetargetChestColliders(blob, C, *chest_joint_x2, bind4.At(owner), maps.At(0));
-  MoveBustColliders(blob, C, peak);
+  MoveBustColliders(blob, C, peak, maps, waist);
   if (extend_back_collider && root_bone == 0) ExtendBackTorsoEllipsoid(blob, C, nodes_new);
   if (has_arm_pins && root_bone == 0) {
     // Off-shoulder arm-pinned sleeve ruffles (vco_cs_j): DOAX2's oversized upper-arm ellipsoid (h_x=0.085 extending
@@ -817,7 +826,7 @@ void PortCloth(Blob& blob, int64_t C, const core::Model& suit, const SheetSpec& 
 std::vector<uint8_t> BuildCloth(const core::Model& suit, const Spec& spec, const std::vector<tpr::ObjGeo>& geos,
                                 const core::PyDict<int64_t, Vec3>& bind4, const core::Maps& maps,
                                 std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak,
-                                const core::Vec3* chest_joint_x2, bool extend_back_collider) {
+                                const core::Vec3* chest_joint_x2, bool extend_back_collider, const WaistOrigin* waist) {
   const Blob& d = suit.Cat();
   const be::Reader rd = Rd(d);
   if (spec.sheets.empty()) Fail("ValueError: max() arg is an empty sequence");
@@ -835,7 +844,7 @@ std::vector<uint8_t> BuildCloth(const core::Model& suit, const Spec& spec, const
   Assert(end == len || SliceIs(d, end, "MULTI_CLOTH"), "('cloth does not end at the next chunk', '" + Hex(end) + "')");
   for (const SheetSpec& sh : spec.sheets)
     PortCloth(blob, sh.off - spec.mc, suit, sh, spec.owner, geos, bind4, maps, pins_out, peak, chest_joint_x2,
-              extend_back_collider);
+              extend_back_collider, waist);
   return blob;
 }
 
@@ -1349,14 +1358,63 @@ void FitPelvisBackColliders(Blob& blob, int64_t C, const core::PyDict<int64_t, V
     at = chain + nxt;
   }
 }
-}  // namespace
 
-void TuckPelvisBack(Objects& objects, int64_t pelvis_oid, const core::Model& suit,
-                    const std::vector<Spec>& cloth_specs) {
-  if (pelvis_oid < 0 || static_cast<size_t>(pelvis_oid) >= objects.size() || !objects[static_cast<size_t>(pelvis_oid)])
-    return;
-  core::Object& ob = *objects[static_cast<size_t>(pelvis_oid)];
-  // Collect all vertices written by MULTI_CLOTH so we never touch cloth-driven skirt geometry.
+// SuitFix::fit_hip_balls, see FitClothChunk. skin: PelvisSkin, in bone 2's frame once b2 is taken off.
+void FitHipBalls(Blob& blob, int64_t C, const core::PyDict<int64_t, Vec3>& bones, const std::vector<Vec3>& skin) {
+  const Vec3 b2 = bones.At(2);
+  constexpr double kMargin = 0.003, kBallX = 0.05, kMidX = 0.02;  // the skin nearer the middle than kMidX is spanned by the cloth
+  constexpr int kMost = 30;                                       // mm each way
+  struct Ell {
+    int64_t at;
+    Vec3 c, h;
+  };
+  std::vector<Ell> large, balls;
+  const int64_t chain = C + Rd(blob).U32(C + 0x38);
+  int64_t at = chain;
+  for (int n = 0; n < 40; ++n) {
+    if (I32(blob, at) == 4 && I32(blob, at + 4) == 2 && Rd(blob).U32(at + 0x14) == 0) {
+      const Ell e{at, F3(blob, at + 0x30), F3(blob, at + 0x40)};
+      (std::fabs(e.c[0]) >= kBallX ? balls : large).push_back(e);
+    }
+    const int64_t nxt = Rd(blob).U32(at + 8);
+    if (!nxt) break;
+    at = chain + nxt;
+  }
+  const auto holds = [](const Vec3& c, const Vec3& h, const Vec3& p) {
+    double s = 0.0;
+    for (size_t i = 0; i < 3; ++i) {
+      const double q = (p[i] - c[i]) / (h[i] - kMargin);
+      s += q * q;
+    }
+    return s <= 1.0;
+  };
+  for (const Ell& ball : balls) {
+    std::vector<Vec3> left;
+    for (const Vec3& v : skin) {
+      const Vec3 p = Sub(v, b2);
+      const double side = ball.c[0] < 0.0 ? -p[0] : p[0];
+      if (side < kMidX || p[2] >= -0.02 || p[1] >= 0.055 || p[1] <= -0.13) continue;
+      bool in = false;
+      for (const Ell& e : large) in = in || holds(e.c, e.h, p);
+      if (!in) left.push_back(p);
+    }
+    int best = -1, best_down = 0, best_back = 0;
+    for (int down = 0; down <= kMost; ++down)
+      for (int back = 0; back <= kMost; ++back) {
+        const int d = down * down + back * back;
+        if (best >= 0 && d >= best) continue;
+        const Vec3 c{ball.c[0], ball.c[1] - 0.001 * down, ball.c[2] - 0.001 * back};
+        bool all = true;
+        for (size_t i = 0; all && i < left.size(); ++i) all = holds(c, ball.h, left[i]);
+        if (all) best = d, best_down = down, best_back = back;
+      }
+    if (best < 0) Fail("fit_hip_balls: no place covers the hips");
+    if (best > 0) PutF3(blob, ball.at + 0x30, Vec3{ball.c[0], ball.c[1] - 0.001 * best_down, ball.c[2] - 0.001 * best_back});
+  }
+}
+
+// Every vertex MULTI_CLOTH writes, by part.
+std::map<const core::Part*, std::set<size_t>> ClothWritten(const core::Model& suit, const std::vector<Spec>& cloth_specs) {
   std::map<const core::Part*, std::set<size_t>> written;
   const Blob& cat = suit.Cat();
   const be::Reader rd = Rd(cat);
@@ -1380,6 +1438,30 @@ void TuckPelvisBack(Objects& objects, int64_t pelvis_oid, const core::Model& sui
       }
     }
   }
+  return written;
+}
+}  // namespace
+
+std::vector<Vec3> PelvisSkin(const Objects& objects, int64_t pelvis_oid, const core::Model& suit,
+                             const std::vector<Spec>& cloth_specs) {
+  std::vector<Vec3> out;
+  if (pelvis_oid < 0 || static_cast<size_t>(pelvis_oid) >= objects.size() || !objects[static_cast<size_t>(pelvis_oid)])
+    return out;
+  const auto written = ClothWritten(suit, cloth_specs);
+  for (const core::Part* p : objects[static_cast<size_t>(pelvis_oid)]->ps) {
+    if (written.count(p)) continue;
+    for (const core::Vert& v : p->verts) out.push_back(v.pos);
+  }
+  return out;
+}
+
+void TuckPelvisBack(Objects& objects, int64_t pelvis_oid, const core::Model& suit,
+                    const std::vector<Spec>& cloth_specs) {
+  if (pelvis_oid < 0 || static_cast<size_t>(pelvis_oid) >= objects.size() || !objects[static_cast<size_t>(pelvis_oid)])
+    return;
+  core::Object& ob = *objects[static_cast<size_t>(pelvis_oid)];
+  // Collect all vertices written by MULTI_CLOTH so we never touch cloth-driven skirt geometry.
+  const std::map<const core::Part*, std::set<size_t>> written = ClothWritten(suit, cloth_specs);
   auto smooth = [](double t) {
     const double c = t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
     return c * c * (3.0 - 2.0 * c);
@@ -1439,7 +1521,7 @@ void TuckPelvisBack(Objects& objects, int64_t pelvis_oid, const core::Model& sui
 std::vector<uint8_t> FitClothChunk(const std::vector<uint8_t>& chunk, const core::PyDict<int64_t, Vec3>& bones,
                                    const Vec3& bind_own, const std::map<int64_t, std::vector<Vec3>>& legs,
                                    const std::vector<Vec3>& hips, bool unstick, bool fit, double back,
-                                   bool fit_pelvis_back) {
+                                   bool fit_pelvis_back, const std::vector<Vec3>* hip_skin) {
   Blob out = chunk;
   auto u = [&](int64_t o) { return static_cast<int64_t>(Rd(out).U32(o)); };
   const int64_t chunks = u(0x18);  // range(u(0x18)) is evaluated once
@@ -1459,6 +1541,7 @@ std::vector<uint8_t> FitClothChunk(const std::vector<uint8_t>& chunk, const core
     }
     if (fit) FitLegColliders(out, C, N, pinned, bones, legs, hips);
     if (fit_pelvis_back) FitPelvisBackColliders(out, C, bones, hips);
+    if (hip_skin) FitHipBalls(out, C, bones, *hip_skin);
     if (back > 0) BackMargin(out, C, N, bones, back);
     if (unstick) UnstickNodes(out, C, gd, no, N, pinned, bones, bind_own);
   }

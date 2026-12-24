@@ -847,25 +847,25 @@ void test_default_row_v2_packing_and_validation() {
   }
 }
 
-// ---- 10. 112 design-grouped DOAX2 swimsuits (346 colours across 9 girls) ----
-void TestRpoCatalog112GroupedSwimsuits() {
+// ---- 10. 113 design-grouped DOAX2 swimsuits (367 colours across 9 girls) ----
+void TestRpoCatalog113GroupedSwimsuits() {
   struct GirlDist {
     uint8_t character;
     std::vector<uint8_t> rows_per_design;
   };
-  // Exact 9-girl, 112-design, 346-colour distribution (1..7 colours per design):
-  // Tina(1):13/42, Kasumi(5):13/42, Helena(7):12/39, Kokoro(10):14/46,
-  // Lei Fang(12):11/33, Ayane(13):12/41, Lisa(15):12/28, Christie(20):12/38, Hitomi(21):13/37.
+  // Exact 9-girl, 113-design, 367-colour distribution (1..8 colours per design), counted from doa4_suits_picks.h:
+  // Tina(1):13/41, Kasumi(5):12/41, Helena(7):12/39, Kokoro(10):13/51,
+  // Lei Fang(12):12/35, Ayane(13):12/48, Lisa(15):13/34, Christie(20):13/37, Hitomi(21):13/41.
   const std::vector<GirlDist> dist = {
-      {1, {7, 5, 4, 4, 4, 4, 3, 3, 2, 2, 2, 1, 1}},
-      {5, {7, 5, 4, 4, 4, 4, 3, 3, 2, 2, 2, 1, 1}},
-      {7, {7, 5, 4, 4, 4, 3, 3, 2, 2, 2, 2, 1}},
-      {10, {7, 5, 5, 4, 4, 4, 4, 3, 3, 2, 2, 1, 1, 1}},
-      {12, {5, 4, 4, 4, 3, 3, 3, 2, 2, 2, 1}},
-      {13, {7, 5, 5, 4, 4, 4, 3, 3, 2, 2, 1, 1}},
-      {15, {4, 3, 3, 3, 3, 2, 2, 2, 2, 2, 1, 1}},
-      {20, {7, 5, 4, 4, 3, 3, 3, 2, 2, 2, 2, 1}},
-      {21, {6, 5, 4, 4, 3, 3, 3, 2, 2, 2, 1, 1, 1}},
+      {1, {5, 5, 4, 3, 3, 3, 3, 3, 3, 3, 3, 2, 1}},
+      {5, {5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 2, 1}},
+      {7, {6, 5, 4, 3, 3, 3, 3, 3, 3, 3, 2, 1}},
+      {10, {8, 6, 5, 5, 5, 4, 4, 3, 3, 3, 2, 2, 1}},
+      {12, {5, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 1}},
+      {13, {7, 6, 5, 5, 5, 5, 3, 3, 3, 3, 2, 1}},
+      {15, {5, 3, 3, 3, 3, 3, 3, 3, 3, 2, 1, 1, 1}},
+      {20, {5, 4, 3, 3, 3, 3, 3, 3, 3, 3, 2, 1, 1}},
+      {21, {5, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 2, 1}},
   };
 
   cat::Catalog local_cat;
@@ -879,7 +879,7 @@ void TestRpoCatalog112GroupedSwimsuits() {
     uint8_t peer_cos = 12;
     uint8_t peer_model = 30;
     for (uint8_t r : g.rows_per_design) {
-      CHECK(r >= 1 && r <= 7);
+      CHECK(r >= 1 && r <= 8);
       std::array<uint8_t, 20> id{};
       for (size_t b = 0; b < id.size(); ++b) {
         id[b] = uint8_t((uint32_t(id_counter) * 37u + uint32_t(b) * 19u + uint32_t(g.character) * 7u) & 0xFFu);
@@ -909,13 +909,13 @@ void TestRpoCatalog112GroupedSwimsuits() {
     }
   }
 
-  CHECK(total_designs == 112);
-  CHECK(total_colours == 346);
-  CHECK(local_cat.entries.size() == 112);
+  CHECK(total_designs == 113);
+  CHECK(total_colours == 367);
+  CHECK(local_cat.entries.size() == 113);
 
   const std::vector<uint8_t> encoded = cat::Encode(local_cat);
   CHECK(!encoded.empty());
-  CHECK(encoded.size() == 2820);
+  CHECK(encoded.size() == 2845);  // 20 + 25 per costume
   CHECK(encoded.size() <= 3000);
   CHECK(encoded.size() < cat::kMaxCatalogBytes);
 
@@ -938,7 +938,7 @@ void TestRpoCatalog112GroupedSwimsuits() {
       ++resolved_variants;
     }
   }
-  CHECK(resolved_variants == 346);
+  CHECK(resolved_variants == 367);
 }
 
 }  // namespace
@@ -953,7 +953,7 @@ int main() {
   test_resolve_remote_costume_retail_passthrough_vs_custom();
   test_resolve_remote_costume_viewer_has_replaced_slot();
   test_default_row_v2_packing_and_validation();
-  TestRpoCatalog112GroupedSwimsuits();
+  TestRpoCatalog113GroupedSwimsuits();
   std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
   return g_failures ? 1 : 0;
 }

@@ -154,6 +154,7 @@
 #include "doa4_ultrawide.h"
 #include "doa4_utf8.h"
 #include "doa4_vanilla.h"
+#include "doa4_duplicate_costumes.h"
 #include "net/np_files.h"
 #include "net/np_handoff.h"
 #include "net/np_online.h"
@@ -4114,10 +4115,12 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     // Phase 1 has no online accessory sync; only initialize runtime accessories in interactive lobby launches
     // so DOA4_RP=online record/replay runs never diverge from un-synced accessory folders/overlay sizing.
     if (kind_ == doa4::colour_costumes::ProcessKind::kLobby && !session && !doa4::vanilla::Running()) {
+      doa4::acc::SetAccessoriesEnabled(rex::cvar::Query<bool>("doa4_doax2_accessories"));
       std::string acc_note;
       if (doa4::acc::InitializeRuntime(UserData(), &acc_note)) {
-        if (doa4::acc::RuntimeActive()) {
-          REXLOG_INFO("[doa4][ACC] active: {}; guest .tpr slot buffer ceiling bumped {:#x} -> {:#x} (+{:#x})",
+        if (doa4::acc::RuntimeLoaded()) {
+          REXLOG_INFO("[doa4][ACC] {}: {}; guest .tpr slot buffer ceiling bumped {:#x} -> {:#x} (+{:#x})",
+                      doa4::acc::AccessoriesEnabled() ? "active" : "loaded (disabled via Extras toggle)",
                       acc_note, doa4::costumes::kWholeTpr, doa4::acc::kDynamicSlotMaxTpr,
                       doa4::acc::kDynamicSlotMaxTpr - doa4::costumes::kWholeTpr);
         } else {
@@ -4393,6 +4396,8 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
         }
         if (in) {
           kept.push_back(l);
+        } else if (doa4::suits::picks::IsRetired(l.suit.character, l.suit.design, l.suit.colour)) {
+          continue;  // an old import's copy of another girl's suit: no longer offered, nothing to report
         } else {
           const auto refused = applied.refused.find(group_key);
           suits_status_.skipped.push_back(l.suit.Key() + ": " +
@@ -4690,6 +4695,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     const auto is_slot = [](const lib::Costume& c) { return c.source.empty(); };
     const auto name_of = [](const lib::Costume& c) { return c.source.empty() ? c.label : c.source + "/" + c.label; };
     lib::Loaded loaded;
+    std::vector<std::string> hidden_duplicates;  // "<source>/<label>" left out by the Extras tab's box
     lib::Layout layout;
     std::vector<lib::Entry> builtin;  // the colour slots given to Order (ruling C91)
     std::vector<lib::Checked> held;   // the sources AppendedEntries pairs by identity: the slots', then the library's
@@ -4698,6 +4704,13 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     } else {
       loaded = lib::Load(UserData(), heads);
       for (const std::string& s : loaded.skipped) REXLOG_WARN("[doa4][LIBRARY] skipped {}", s);
+      if (doa4::duplicate_costumes::Running()) {
+        hidden_duplicates = doa4::duplicate_costumes::FilterOutfits(loaded.outfits);
+        std::string names;
+        for (const std::string& s : hidden_duplicates) names += (names.empty() ? "" : ", ") + s;
+        REXLOG_INFO("[doa4][DUPES] hidden {} duplicate imported outfits (DOA4 > DOAX2 > DOA2U > DOA3): {}",
+                    hidden_duplicates.size(), names.empty() ? std::string("none") : names);
+      }
       if (colours.usable && !colour->test_unequal) {
         builtin = cc::LibraryEntries(colours);
         held = cc::Held(colours);
@@ -4735,7 +4748,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     std::map<uint32_t, std::string> appended_labels;
     doa4::archive_grow::Grown moved;
     bool grew = false;
-    const bool acc_dyn = doa4::acc::RuntimeActive() && !vanilla;
+    const bool acc_dyn = doa4::acc::RuntimeLoaded() && !vanilla;
     const bool need_grow = listed || acc_dyn;
     if (need_grow) {
       std::string why;
@@ -5030,7 +5043,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
             PostToUI([this, want] { SetCostumeFilterOverlay(want); });
           });
         }
-        if (doa4::acc::RuntimeActive()) {
+        if (doa4::acc::RuntimeLoaded()) {
           doa4::acc_overlay::SetOverlayVisibilityCallback([this](bool) {
             PostToUI([this] { SetAccOverlay(doa4::acc_overlay::AnyPanelVisible()); });
           });
@@ -5080,6 +5093,10 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
         }
         if (in) {
           kept.push_back(l);
+        } else if (std::find(hidden_duplicates.begin(), hidden_duplicates.end(), "doax2_suits/" + l.suit.design) !=
+                       hidden_duplicates.end() ||
+                   doa4::suits::picks::IsRetired(l.suit.character, l.suit.design, l.suit.colour)) {
+          continue;  // the player's own choice, or a copy of another girl's suit (both logged above): nothing to report
         } else {
           const auto refused = applied.refused.find(group_key);
           suits_status_.skipped.push_back(
@@ -5382,6 +5399,8 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
 
   void SetUpExtras(rex::kernel::TitleRuntime& title) {
     doa4::vanilla::Latch(doa4::vanilla::LatchValue(kind_, rex::cvar::Query<bool>("doa4_vanilla_only")));
+    doa4::duplicate_costumes::Latch(
+        doa4::duplicate_costumes::LatchValue(kind_, rex::cvar::Query<bool>("doa4_hide_duplicate_costumes")));
     {  // The aspect ratio (doa4_ultrawide.h): latched once, here, before any guest code; a match process runs 16:9.
       namespace uw = doa4::ultrawide;
       const bool lobby = kind_ == doa4::colour_costumes::ProcessKind::kLobby;

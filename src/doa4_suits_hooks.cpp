@@ -2671,7 +2671,7 @@ REX_HOOK_RAW(sub_82526B78) {
 // Bump the 4-slot .tpr arena allocated by sub_82404E20 from 4 x 0x1400000 (80 MiB) to
 // 4 x 0x1800000 (96 MiB) when the accessory runtime is active, giving every slot >= +0x280000 headroom.
 REX_HOOK_RAW(sub_82791B50) {
-  if (doa4::acc::RuntimeActive() && ctx.lr == 0x82404E5Cu && ctx.r3.u32 == 0x05000000u) {
+  if (doa4::acc::RuntimeLoaded() && ctx.lr == 0x82404E5Cu && ctx.r3.u32 == 0x05000000u) {
     ctx.r3.u64 = 4ull * doa4::acc::kDynamicSlotMaxTpr;
   }
   __imp__sub_82791B50(ctx, base);
@@ -2679,7 +2679,7 @@ REX_HOOK_RAW(sub_82791B50) {
 
 REX_HOOK_RAW(sub_82404E20) {
   __imp__sub_82404E20(ctx, base);
-  if (doa4::acc::RuntimeActive()) {
+  if (doa4::acc::RuntimeLoaded()) {
     constexpr uint32_t kArenaTableBase = 0x83035D50u;
     const uint32_t slot0_ptr = Be32(base, kArenaTableBase + 20u);
     if (slot0_ptr != 0u) {
@@ -2696,7 +2696,7 @@ REX_HOOK_RAW(sub_82401FE0) {
   // hardcoded 0x1400000 - split_tpr. When the accessory runtime enlarges each slot to
   // kDynamicSlotMaxTpr (0x1800000), add the extra +0x400000 slot room so split-head girls
   // with enlarged body budgets still have full room for their retail head .tpr parts.
-  if (doa4::acc::RuntimeActive() && ctx.lr == 0x823FE5A0u) {
+  if (doa4::acc::RuntimeLoaded() && ctx.lr == 0x823FE5A0u) {
     ctx.r6.u64 += (doa4::acc::kDynamicSlotMaxTpr - 0x1400000u);
   }
   __imp__sub_82401FE0(ctx, base);
@@ -2713,7 +2713,7 @@ REX_HOOK_RAW(sub_829BB5D0) {
   __imp__sub_829BB5D0(ctx, base);
   uint64_t dyn_off = 0;
   uint64_t dyn_sz = 0;
-  if (ctx.r3.s32 >= 0 && ptid <= 0xFFu && !doa4_rpo_acc_blocked() &&
+  if (ctx.r3.s32 >= 0 && ptid <= 0xFFu && !doa4_rpo_acc_blocked() && doa4::acc::AccessoriesEnabled() &&
       doa4::acc::TryGetDynamicEntryInfo(static_cast<uint8_t>(ptid), entry, &dyn_off, &dyn_sz)) {
     const uint32_t ptinfo_ea = Be32(base, 0x835974A0u + 4u * ptid);
     const uint32_t base_sector = ptinfo_ea != 0u ? Be32(base, ptinfo_ea + 276u) : 0u;
@@ -2734,10 +2734,10 @@ REX_HOOK_RAW(sub_823FE9D0) {
   const uint32_t r31_val = ctx.r31.u32;
   const uint32_t r28_val = ctx.r28.u32;
   __imp__sub_823FE9D0(ctx, base);
-  if (ctx.r3.u32 == 0u || slot >= doa4::costumes::kLoadSlotCount || !doa4::acc::RuntimeActive()) {
+  if (ctx.r3.u32 == 0u || slot >= doa4::costumes::kLoadSlotCount || !doa4::acc::RuntimeLoaded()) {
     return;
   }
-  const bool room_blocked = doa4_rpo_acc_blocked();
+  const bool room_blocked = doa4_rpo_acc_blocked() || !doa4::acc::AccessoriesEnabled();
   if (lr == 0x823E47B4u) {
     // sub_823E4748 Pass 1: trying to reuse load slot `slot` for fight-plan fighter `fighter_idx`.
     int fighter_idx = -1;
@@ -2880,8 +2880,8 @@ REX_HOOK_RAW(sub_823FE870) {
   }
   const uint8_t req_char = static_cast<uint8_t>(ctx.r4.u32 & 0xFFu);
   const uint8_t req_model = static_cast<uint8_t>(ctx.r5.u32 & 0xFFu);
-  const bool room_blocked = doa4_rpo_acc_blocked();
-  if (room_blocked && doa4::acc::RuntimeActive()) {
+  const bool room_blocked = doa4_rpo_acc_blocked() || !doa4::acc::AccessoriesEnabled();
+  if (room_blocked && doa4::acc::RuntimeLoaded()) {
     doa4::acc::ClearAllSelections();
   }
   uint16_t req_base_tpr = 0u, req_base_cat = 0u;
@@ -2893,7 +2893,7 @@ REX_HOOK_RAW(sub_823FE870) {
     }
   }
   const uint8_t pred_slot = doa4::acc::PredictChosenLoadSlot(req_slot, pre_snaps);
-  if (pred_slot < doa4::costumes::kLoadSlotCount && doa4::acc::RuntimeActive() &&
+  if (pred_slot < doa4::costumes::kLoadSlotCount && doa4::acc::RuntimeLoaded() &&
       req_char < doa4::costumes::kCharCount && req_model != 0xFFu) {
     const uint32_t pred_row = doa4::costumes::kLoadSlots + pred_slot * doa4::costumes::kLoadSlotBytes;
     const bool same_char_model = (base[pred_row + 3u] == req_char && base[pred_row + 4u] == req_model);
@@ -2920,11 +2920,11 @@ REX_HOOK_RAW(sub_823FE870) {
           : doa4::acc::DetectChosenLoadSlot(req_slot, pre_snaps, post_snaps);
   if (chosen_slot < doa4::costumes::kLoadSlotCount) {
     g_slot_is_preview[chosen_slot].store(is_preview, std::memory_order_release);
-    if (!is_preview && !room_blocked && doa4::acc::RuntimeActive()) {
+    if (!is_preview && !room_blocked && doa4::acc::RuntimeLoaded()) {
       doa4::acc::BindMatchLoadSlot(static_cast<int>(chosen_slot), fighter_hint, req_char,
                                    fallback_mode);
     }
-    if (doa4::acc::RuntimeActive() && post_snaps[chosen_slot].status == 0u &&
+    if (doa4::acc::RuntimeLoaded() && post_snaps[chosen_slot].status == 0u &&
         req_char < doa4::costumes::kCharCount && req_model != 0xFFu) {
       doa4::acc::RecordGuestSlotPending(int(chosen_slot), is_preview, fighter_hint, req_char,
                                         fallback_mode, req_base_tpr, req_base_cat, room_blocked);
@@ -2980,11 +2980,11 @@ REX_HOOK_RAW(sub_823FE150) {
     const uint32_t ptr = Be32(base, doa4::costumes::kModelTable + 8u * c + 4u);
     return ptr ? ptr + 8u * m : 0u;
   };
-  const bool room_blocked = doa4_rpo_acc_blocked();
+  const bool room_blocked = doa4_rpo_acc_blocked() || !doa4::acc::AccessoriesEnabled();
   if (status_before == 0u) {
     g_slot_active_dyn[slot].reset();
     if (room_blocked) {
-      if (doa4::acc::RuntimeActive()) {
+      if (doa4::acc::RuntimeLoaded()) {
         doa4::acc::ClearAllSelections();
         const uint32_t rec_addr = record_addr_for(ch, mdl);
         const uint16_t base_tpr = rec_addr ? Be16(base, rec_addr) : 0u;
@@ -2996,7 +2996,7 @@ REX_HOOK_RAW(sub_823FE150) {
       }
       g_slot_loaded_acc_gen[slot] = 0u;
       g_slot_was_dyn[slot] = false;
-    } else if (doa4::acc::RuntimeActive()) {
+    } else if (doa4::acc::RuntimeLoaded()) {
       const uint32_t rec_addr = record_addr_for(ch, mdl);
       const bool is_preview = g_slot_is_preview[slot].load(std::memory_order_acquire);
       if (rec_addr != 0u) {
@@ -3042,7 +3042,7 @@ REX_HOOK_RAW(sub_823FE150) {
     PutBe16(base, patch_record_addr, saved_tpr);
     PutBe16(base, patch_record_addr + 2u, saved_cat);
   }
-  if (!room_blocked && status_before == 0u && base[row] == 1u && doa4::acc::RuntimeActive()) {
+  if (!room_blocked && status_before == 0u && base[row] == 1u && doa4::acc::RuntimeLoaded()) {
     const uint32_t split_tpr =
         (ch < doa4::costumes::kCharCount) ? Be32(base, doa4::costumes::kSplitTable + 8u * ch) : 0u;
     if (split_tpr != 0u) {

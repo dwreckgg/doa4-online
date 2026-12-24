@@ -125,6 +125,13 @@ struct RgbImage {
 };
 
 RgbImage DecodeXenosDxt1(std::span<const uint8_t> tpr_bytes, int tex_index);
+// The colour of the tex_index-th TX2D of x: Xenos DXT1, DXT2/3 and DXT4/5 (alpha ignored) and tiled 8_8_8_8. Throws
+// ConvertError for any other format.
+RgbImage DecodeXenosRgb(const tpr::Xpr& x, int tex_index);
+// Rewrites every opaque tiled 8_8_8_8 texture of 1024 x 1024 texels or more (4 MiB and up) as DXT1 of the same size, an
+// eighth of the bytes; the others stay as they are. Whole-number arithmetic only, so every build writes the same bytes.
+// Throws ConvertError when such a texture has see-through texels, mip levels or another layout than the suits use.
+void PackLargeRgba(std::vector<core::TexSpan>& textures);
 std::array<uint8_t, 3> SampleNearestTexel(const RgbImage& img, double u, double v);
 
 // Reflection (group 0x02) and shadow (group 0x04) copy object IDs from .cat type-2 channel map.

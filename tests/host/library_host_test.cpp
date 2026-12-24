@@ -21,6 +21,7 @@
 // Built and run by run_library_test.bat.
 #include "../../src/doa4_library.h"
 #include "../../src/doa4_costumes.h"
+#include "../../src/doa4_suit_pack.h"
 
 #include <algorithm>
 #include <array>
@@ -1185,6 +1186,45 @@ static void TestLoadLegacy() {
           l.outfits[1].outfit.identity != (std::array<uint8_t, 20>{}));
   }
 
+  // The same folder with its files in the import's pack: the same outfits (their identities cover the files' hashes), the same
+  // refusals, the same bytes.
+  const fs::path user_packed = g_root / "legacy_packed";
+  const fs::path packed = user_packed / "doax2_suits";
+  fs::create_directories(user_packed);
+  fs::copy(legacy, packed, fs::copy_options::recursive);
+  {
+    doa4::suits::SuitPackWriter pack;
+    std::string why;
+    CHECK(pack.Create(packed, &why));
+    for (const char* n : {"a", "b", "c", "d"}) {
+      for (const char* e : {".tpr", ".cat"}) {
+        const std::string name = std::string(n) + e;
+        const std::vector<uint8_t> b = Content(name, e[1] == 't' ? 40 : 50);
+        CHECK(pack.Add(name, b.data(), b.size(), &why) && fs::remove(packed / name));
+      }
+    }
+    const std::vector<uint8_t> e = Content("e.tpr", 40);
+    CHECK(pack.Add("e.tpr", e.data(), e.size(), &why) && fs::remove(packed / "e.tpr"));  // e.cat stays loose
+    CHECK(pack.Close(&why));
+    WriteBytes(packed / "suits.idx", pack.Index());
+  }
+  {
+    const Loaded p = Load(user_packed, TestHeads);
+    CheckLines("load legacy packed: skipped", p.skipped, l.skipped);
+    CHECK(p.outfits.size() == 2 && l.outfits.size() == 2);
+    for (size_t i = 0; i < 2 && i < p.outfits.size() && i < l.outfits.size(); ++i) {
+      CHECK(p.outfits[i].outfit.label == l.outfits[i].outfit.label && p.outfits[i].outfit.identity == l.outfits[i].outfit.identity);
+    }
+    const std::vector<uint8_t> want = Content("a.tpr", 40);
+    std::vector<uint8_t> got(40);
+    CHECK(p.outfits.size() == 2 && p.outfits[0].bodies.size() == 1 && p.outfits[0].bodies[0].tpr &&
+          p.outfits[0].bodies[0].tpr->Read(0, got.data(), got.size()) && got == want);
+  }
+  WriteBytes(packed / "suits.idx", Content("junk", 80));
+  const Loaded bad = Load(user_packed, TestHeads);
+  CheckLines("load legacy bad index: skipped", bad.skipped, {"doax2_suits: suits.idx is not of a version this game reads"});
+  CHECK(bad.outfits.empty());
+
   const fs::path user2 = g_root / "legacy_bad";
   WriteText(user2 / "doax2_suits" / "manifest.txt", "doax2-suits 2\n");
   const fs::path lib = user2 / "costumes" / "lib";
@@ -1463,6 +1503,41 @@ static void TestLoadGroupsDoax2SuitsByDesign() {
   CHECK(Identity(non_colour) != csa.outfit.identity);
 }
 
+// The order and the seven retired copies, on an old import's manifest (converter proto-4b, written in the rows' order):
+// each girl's animal suit, Chinese dress and sailor uniform come last, in that order, the other designs keep their order,
+// and a copy of another girl's suit is left out while the owner's own stays.
+static void TestLoadDoax2OrderAndRetired() {
+  const fs::path user = g_root / "doax2_order";
+  const fs::path legacy = user / "doax2_suits";
+  std::string m = "doax2-suits 1\nconverter proto-4b\n";
+  int num = 1640;
+  auto suit = [&](int character, const char* head, const std::string& design, int colour, const std::string& tag = "") {
+    const std::string stem = design + "_" + std::to_string(colour) + tag;
+    m += "suit " + std::to_string(character) + " append " + std::to_string(num) + " " + std::to_string(num + 1) + " " + head +
+         " " + design + " " + std::to_string(colour) + " " + Put(legacy, stem + ".tpr", Content(stem + ".tpr", 40)) + " " +
+         Put(legacy, stem + ".cat", Content(stem + ".cat", 50)) + "\n";
+    num += 2;
+  };
+  suit(5, "511 512", "vks_sk_f", 0);
+  suit(5, "511 512", "vks_cs_a", 0);
+  suit(1, "- -", "vtn_cs_e", 0);
+  suit(5, "511 512", "vks_wi_b", 1);
+  suit(1, "- -", "vls_on_b", 1, "_vtn");  // Tina in Lisa's
+  suit(5, "511 512", "vks_on_p", 0);
+  suit(5, "511 512", "vle_hn_a", 0, "_vks");  // Kasumi in Lei Fang's
+  suit(5, "511 512", "vks_ch_d", 0);
+  suit(1, "- -", "vtn_on_m", 0);
+  WriteText(legacy / "manifest.txt", m);
+
+  const Loaded l = Load(user, TestHeads);
+  CheckLines("doax2 order: outfits", OutfitNames(l),
+             {"doax2_suits/vks_wi_b", "doax2_suits/vks_ch_d", "doax2_suits/vtn_on_m", "doax2_suits/vks_cs_a",
+              "doax2_suits/vtn_cs_e", "doax2_suits/vks_on_p", "doax2_suits/vks_sk_f"});
+  CheckLines("doax2 order: skipped", l.skipped,
+             {"doax2_suits/vls_on_b c1 (vtn): another girl's suit, no longer offered",
+              "doax2_suits/vle_hn_a c0 (vks): another girl's suit, no longer offered"});
+}
+
 // Hand-edited doax2_suits/manifest.txt edge guards:
 // 1) 17 colours of one (character, design) is refused cleanly into loaded.skipped (never creates an Outfit with rows > 16).
 // 2) Valid 10-colour design (c0..c9, max colour digit accepted by ParseManifest) loads cleanly, while a mixed-head group
@@ -1549,6 +1624,7 @@ static void TestLoad() {
   TestLoadCostumes();
   TestLoadLegacy();
   TestLoadGroupsDoax2SuitsByDesign();
+  TestLoadDoax2OrderAndRetired();
   TestColourRowsMaxCap();
   TestSourceName();
   TestLoadNames();

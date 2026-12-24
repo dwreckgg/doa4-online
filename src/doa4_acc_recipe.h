@@ -1,4 +1,4 @@
-// DOAX2 accessory catalogue (134 head, eyes, and feet items in itm.afs) and per-girl fit defaults.
+// DOAX2 accessory catalogue (94 head, eyes, and feet items in itm.afs) and per-girl fit defaults.
 // Pure C++ recipe data + lookup API; doa4_acc_recipe.cpp builds under the suit-converter strict FP flags.
 
 #pragma once
@@ -44,6 +44,10 @@ const AccessoryRecipe* FindAccessory(Category cat, uint8_t local_id);
 const AccessoryRecipe* FindByDesignColor(Category cat, uint8_t design_id, uint8_t color_id);
 uint8_t DesignCount(Category cat);
 uint8_t ColorCount(Category cat, uint8_t design_id);
+// Selectable designs exposed in the Level 3 picker (held items like FEET 02..07 high heels/wedges remain in
+// AllAccessories() so on-disk manifests stay valid, while the picker cycles 1..SelectableDesignCount(cat)).
+uint8_t SelectableDesignCount(Category cat);
+uint8_t SelectableDesignId(Category cat, uint8_t selectable_index);
 FitTransform FitFor(uint8_t character, Category cat, uint8_t design_id);
 
 }  // namespace doa4::acc

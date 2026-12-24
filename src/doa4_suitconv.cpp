@@ -6,11 +6,14 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <cstring>
 #include <new>
 #include <set>
+#include <span>
 #include <stdexcept>
 
 #include "doa4_suitconv_ayanesheet.h"
@@ -28,6 +31,7 @@
 #include "doa4_suitconv_neck.h"
 #include "doa4_suitconv_num.h"
 #include "doa4_suitconv_sarong.h"
+#include "doa4_suitconv_sheet.h"
 #include "doa4_suitconv_skirt.h"
 #include "doa4_suitconv_slim.h"
 #include "doa4_suitconv_waist.h"
@@ -40,6 +44,187 @@ namespace {
 namespace c = core;
 
 struct Cancelled {};
+
+struct SuitMatOverride {
+  uint32_t key = 0;
+  std::array<uint32_t, 13> words{};  // big-endian float words f[0..12]
+};
+
+// Reads tag-4 (0x01000400) type-3 material override entries from a DOAX2 suit's own .cat file.
+// DOAX2 applies these at package parse (0x8248DA58 -> 0x824B0010): f[4..7] -> mat+0x00,
+// f[0..3] -> mat+0x10, f[8..11] -> mat+0x20, f[12] -> mat+0x30.
+std::vector<SuitMatOverride> ReadSuitTag4Overrides(const std::shared_ptr<const tpr::Bytes>& cat) {
+  std::vector<SuitMatOverride> out;
+  if (!cat || cat->size() < 8u || std::memcmp(cat->data(), "CAT\0", 4) != 0) return out;
+  const std::span<const uint8_t> sp(*cat);
+  for (const auto& [ty, val] : tpr::CatDir(sp)) {
+    if (ty != 4u || val == 0u || val >= sp.size()) continue;
+    for (const tpr::Bytes& rec : tpr::T4Records(sp, val)) {
+      if (rec.size() < 0x40u) continue;
+      const be::Reader rd(rec);
+      const int16_t etype = static_cast<int16_t>(rd.U16(0));
+      if (etype != 3) continue;
+      SuitMatOverride ov;
+      ov.key = rd.U32(4);
+      for (size_t i = 0; i < 13u; ++i) ov.words[i] = rd.U32(12 + static_cast<int64_t>(i) * 4);
+      out.push_back(ov);
+    }
+  }
+  return out;
+}
+
+uint32_t PackMaterialColorKey(const be::Reader& rd, int64_t mat_off) {
+  auto ch = [&](int64_t off) -> uint32_t {
+    const double v = static_cast<double>(rd.F32(off));
+    const int64_t q = static_cast<int64_t>(v * 255.0 + 0.5);
+    return static_cast<uint32_t>(q) & 0xFFu;
+  };
+  return ch(mat_off + 0x20) | (ch(mat_off + 0x24) << 8) | (ch(mat_off + 0x28) << 16) | (ch(mat_off + 0x2C) << 24);
+}
+
+// X045: on DOAX2 suit meshes only (never DOA4/DOAX2 body/head meshes), apply any matching entry from
+// the suit's own DOAX2 .cat tag-4 override list, then stamp mat+0x34 = 0xFE501701u (when originally 0)
+// so DOA4's body material-override pass (0x82370C30 / 0x82370E78 / 0x82371010) does not overwrite
+// suit material colours/specular power via body .cat tag 0x01000400 (e.g. Kasumi's key=0x00FFFFFF ->
+// spec_power=0.0 turning vks_cm_b's back lacing flat white). Sentinel 0xFE501701u is absent from
+// global list 0x821F0C48 (whose 6 high keys are 0xFFxxxxxx), per-char lists 0x821F3108, all 367
+// suit .cat 0x01000400 tables, and distinct from accessory sentinel 0xFFACC001u.
+void ApplySuitMaterialsAndStampSentinel(std::span<c::Part* const> ps, std::span<const SuitMatOverride> overrides) {
+  for (c::Part* p : ps) {
+    if (!p) continue;
+    for (tpr::Bytes& m : p->meshes) {
+      if (m.size() < 0x24u) continue;
+      const be::Reader rd(m);
+      const uint32_t mat_off = rd.U32(0x20);
+      if (mat_off == 0u || uint64_t(mat_off) + 0x38u > m.size()) continue;
+      const uint32_t existing_key = rd.U32(static_cast<int64_t>(mat_off) + 0x34);
+      const uint32_t key =
+          (existing_key != 0u) ? existing_key : PackMaterialColorKey(rd, static_cast<int64_t>(mat_off));
+      for (const SuitMatOverride& ov : overrides) {
+        if (ov.key != key) continue;
+        for (size_t i = 0; i < 4u; ++i) {
+          be::PackIntoU32(m, static_cast<size_t>(mat_off) + 0x00u + i * 4u, ov.words[4u + i]);
+          be::PackIntoU32(m, static_cast<size_t>(mat_off) + 0x10u + i * 4u, ov.words[i]);
+          be::PackIntoU32(m, static_cast<size_t>(mat_off) + 0x20u + i * 4u, ov.words[8u + i]);
+        }
+        be::PackIntoU32(m, static_cast<size_t>(mat_off) + 0x30u, ov.words[12u]);
+      }
+      if (existing_key == 0u) {
+        be::PackIntoU32(m, static_cast<size_t>(mat_off) + 0x34u, kSuitMaterialSentinel);
+      }
+    }
+  }
+}
+
+}  // namespace
+
+void ApplySuitTag4AndStampSentinel(std::span<core::Part* const> parts,
+                                   const std::shared_ptr<const std::vector<uint8_t>>& suit_cat) {
+  const std::vector<SuitMatOverride> overrides = ReadSuitTag4Overrides(suit_cat);
+  ApplySuitMaterialsAndStampSentinel(parts, overrides);
+}
+
+std::map<int64_t, std::array<double, 3>> SpecularMapMeans(const core::Model& suit) {
+  struct Acc {
+    std::optional<sheet::RgbImage> img;
+    double area = 0.0;
+    c::Vec3 sum{};
+  };
+  std::map<int64_t, Acc> acc;
+  const std::span<const uint8_t> data(suit.x.data);
+  const be::Reader rd(data);
+  for (const tpr::ObjGeo& g : suit.geo) {
+    for (const tpr::Bytes& m : g.meshes) {
+      const auto w = tpr::MeshWords(m);
+      if (w.size() < 13 || w[6] != 4 || w[12] != 0x3B) continue;
+      const auto stages = tpr::MeshTextures(m);
+      if (stages[3].kind != 7 || stages[3].texture == 0xFFFFFFFFu || w[2] >= g.decls.size()) continue;
+      const tpr::Decl& dc = g.decls[w[2]];
+      const tpr::DeclElem* pos = nullptr;
+      const tpr::DeclElem* uv = nullptr;  // stage 3 reads TEXCOORD3; a mesh without it reads TEXCOORD0
+      for (size_t i = 0; i + 1 < dc.elems.size(); ++i) {
+        const tpr::DeclElem& e = dc.elems[i];
+        if (e.a != 0) continue;
+        if (e.e == 0 && e.f == 0) pos = &e;
+        if (e.e == 5 && (e.f == 3 || (e.f == 0 && !uv))) uv = &e;
+      }
+      if (!pos || !uv || dc.Vb() >= suit.vbs.size() || dc.head[2] >= suit.ibs.size()) continue;
+      auto [it, fresh] = acc.try_emplace(static_cast<int64_t>(stages[3].texture));
+      if (fresh) {
+        try {
+          it->second.img = sheet::DecodeXenosRgb(suit.x, static_cast<int>(stages[3].texture));
+        } catch (const ConvertError&) {  // a format it does not read: the material keeps its specular colour
+        }
+      }
+      Acc& a = it->second;
+      if (!a.img) continue;
+      const int64_t vb = tpr::BufSpan(suit.vbs[dc.Vb()]).first, ib = tpr::BufSpan(suit.ibs[dc.head[2]]).first;
+      std::vector<uint16_t> idx(w[5]);
+      for (uint32_t k = 0; k < w[5]; ++k) idx[k] = rd.U16(ib + 2 * (int64_t(w[4]) + k));
+      auto at = [&](uint16_t j, const tpr::DeclElem& e) {
+        return tpr::DecodeElem(data, vb + int64_t(j) * dc.Stride() + e.b, e.c).v;
+      };
+      for (const auto& t : c::StripTris(idx)) {
+        const auto p0 = at(t[0], *pos), p1 = at(t[1], *pos), p2 = at(t[2], *pos);
+        const double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+        const double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+        const double n[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+        const double area = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (!(area > 0.0) || !std::isfinite(area)) continue;
+        const auto u0 = at(t[0], *uv), u1 = at(t[1], *uv), u2 = at(t[2], *uv);
+        const auto rgb = sheet::SampleNearestTexel(*a.img, (u0[0] + u1[0] + u2[0]) / 3.0, (u0[1] + u1[1] + u2[1]) / 3.0);
+        a.area += area;
+        for (int q = 0; q < 3; ++q) a.sum[q] += area * static_cast<double>(rgb[q]);
+      }
+    }
+  }
+  std::map<int64_t, std::array<double, 3>> out;
+  for (const auto& [t, a] : acc)
+    if (a.area > 0.0)
+      out[t] = {a.sum[0] / a.area / 255.0, a.sum[1] / a.area / 255.0, a.sum[2] / a.area / 255.0};
+  return out;
+}
+
+void ScaleSpecularByMapMeans(std::span<core::Part* const> parts, const std::map<int64_t, std::array<double, 3>>& means) {
+  for (c::Part* p : parts) {
+    if (!p) continue;
+    for (size_t i = 0; i < p->meshes.size() && i < p->spec_maps.size(); ++i) {
+      const auto it = means.find(p->spec_maps[i]);
+      if (it == means.end()) continue;
+      tpr::Bytes& m = p->meshes[i];
+      if (m.size() < 0x24u) continue;
+      const be::Reader rd(m);
+      const uint32_t mat_off = rd.U32(0x20);
+      if (mat_off == 0u || uint64_t(mat_off) + 0x38u > m.size()) continue;
+      for (size_t q = 0; q < 3u; ++q) {
+        const size_t at = static_cast<size_t>(mat_off) + 0x20u + q * 4u;
+        const double v = static_cast<double>(rd.F32(static_cast<int64_t>(at))) * it->second[q];
+        be::PackIntoU32(m, at, std::bit_cast<uint32_t>(num::PackF32(v)));
+      }
+    }
+  }
+}
+
+EffectiveRows EffectiveRowsAt(const SuitRecipe& suit, Level level) {
+  EffectiveRows e{suit, FixFor(suit)};
+  const ClothFix* cf = level >= Level::kX046 && suit.design ? ClothFixFor(suit.design) : nullptr;
+  if (!cf) return e;
+  if (cf->authored_sheet) {
+    // Only the colours that have a skirt: the others of vay_sk_d carry no cloth and keep their rows.
+    if (!e.recipe.gen_cloth && !e.fix.retail_sheet_ayane) return e;
+    e.recipe.gen_cloth = false;
+    e.fix.soft_hem = false;
+    e.fix.skirt_k1 = false;
+    e.fix.retail_sheet_ayane = false;
+    e.fix.port_sheets = true;
+    e.hang_sheet = true;
+  }
+  if (cf->port_chains) e.fix.port_chains = cf->port_chains;
+  e.thigh_margin = cf->thigh_margin;
+  return e;
+}
+
+namespace {
 
 std::string Fmt5(uint32_t v) {
   char buf[16];
@@ -75,9 +260,13 @@ struct Job {
 // --hands (the girl's hand donor), and at M1 the girl's --hair-spares and --head-physics (Tina) and the suit's
 // --port-cloth, --gen-cloth, --fit-leg-colliders, --unstick-cloth, --back-margin and --sink-hamstrings.
 void RunConvert(Job& job) {
-  const SuitRecipe& sr = *job.suit;
+  const EffectiveRows eff = EffectiveRowsAt(*job.suit, job.level);
+  const SuitRecipe& sr = eff.recipe;
+  const SuitFix& sfix = eff.fix;
+  const bool x046 = job.level >= Level::kX046;
   const GirlRecipe& gr = *job.girl;
-  const SuitInputs& in = *job.in;
+  SuitInputs inputs = *job.in;  // shared pointers: the hook below swaps some of them
+  const SuitInputs& in = inputs;
   const bool bust_on = job.level >= Level::kL1 && sr.bust_down != 0.0;  // `if a.bust_down` (a float: 0.0 is false)
   trace::Tracer tr(job.trace);
   auto step = [&](const char* name) {
@@ -97,6 +286,14 @@ void RunConvert(Job& job) {
     Need(b, what);
     return std::shared_ptr<const c::Bytes>(b);
   };
+  if (x046) {
+    // The two bodies the parts are measured and stored against, with the joints the games use. The hand donor, the retail
+    // sheets and the suit file need no such step: none of the 367 outputs reads an off-grid joint of theirs.
+    step("bone_joints");
+    inputs.ref_tpr = c::SnapBoneJoints(Need(in.ref_tpr, "reference .tpr"), cat_of(in.ref_cat, "reference .cat"));
+    inputs.body_tpr = c::SnapDoaxBody(Need(in.body_tpr, "body .tpr"));
+    step("load");
+  }
   const c::Model body = c::LoadModel(Fmt5(gr.body_index) + "_" + gr.girl + "1.tpr", Need(in.body_tpr, "body .tpr"),
                                      cat_of(in.body_cat, "body .cat"));
   const c::Model ref = c::LoadModel("ref", Need(in.ref_tpr, "reference .tpr"), cat_of(in.ref_cat, "reference .cat"));
@@ -216,9 +413,9 @@ void RunConvert(Job& job) {
   // Standalone root chain accessories shared across all body copies in a 5-copy DOAX2 suit (e.g. vht_hn_e obj 74):
   // SelectCopy keeps only the matched body copy's 37-node tree, so include any small standalone root subtree (< 10
   // nodes) targeted by an enabled kind-1 chain in the selected tdpack sub-pack.
-  if (job.level >= Level::kX044 && keep && FixFor(sr).port_chains != nullptr && suit.cat && suit.cat->size() >= 12 &&
+  if (job.level >= Level::kX044 && keep && sfix.port_chains != nullptr && suit.cat && suit.cat->size() >= 12 &&
       c::U32(*suit.cat, 8) != 0) {
-    const char* only_s = FixFor(sr).port_chains;
+    const char* only_s = sfix.port_chains;
     std::optional<std::set<int64_t>> only_objs;
     if (only_s[0] != '\0') {
       only_objs.emplace();
@@ -272,9 +469,35 @@ void RunConvert(Job& job) {
     for (const auto& [a, b] : smap.items()) s += (s.empty() ? "" : ",") + std::to_string(a) + ":" + std::to_string(b);
     tr.K("smap", s.empty() ? "-" : s);
   }
+  // kX046: cloth that hangs from the pelvis follows the legs' scales below the hips (core::HangMaps): every authored
+  // MULTI_CLOTH sheet with the pelvis as its root bone, and the skirt sheets this level newly ports.
+  std::optional<c::Maps> hang_maps;
+  if (x046) {
+    if (sr.port_cloth) {
+      const be::Reader rd(*suit.cat);
+      for (const cloth::Found& f : cloth::FindCloth(suit, keep))
+        for (const cloth::ClothEntry& ce : f.cloths)
+          if (rd.U32(ce.off + rd.U32(ce.off + 0x20) + 0x30) == 2) ctx.hang_objs.insert(ce.obj);
+    }
+    if (eff.hang_sheet && suit.cat && suit.cat->size() >= 12 && c::U32(*suit.cat, 8) != 0)
+      for (const sheet::Kind2Sheet& s : chains::ReadDoax2Sheets(*suit.cat, keep))
+        if (s.bone == 2) ctx.hang_objs.insert(s.obj);
+    if (!ctx.hang_objs.empty()) {
+      hang_maps.emplace(c::HangMaps(maps, body, ref, chan2id));
+      ctx.hang_maps = &*hang_maps;
+      ctx.hang_model = &suit;
+    }
+  }
+  const c::Maps& cloth_maps = hang_maps ? *hang_maps : maps;  // the authored cloth's grids, pins and sheet vertices
   stage("parts_suit");
   const std::vector<c::Part*> suit_parts = c::CollectParts(ctx, arena, suit, smap, maps,
                                                            static_cast<int64_t>(body.tex.size()), chan2id, {}, accset);
+  const std::vector<SuitMatOverride> suit_mat_overrides =
+      (job.level >= Level::kX045) ? ReadSuitTag4Overrides(suit.cat) : std::vector<SuitMatOverride>{};
+  if (job.level >= Level::kX045) ApplySuitMaterialsAndStampSentinel(suit_parts, suit_mat_overrides);
+  const std::map<int64_t, std::array<double, 3>> spec_means =
+      x046 ? SpecularMapMeans(suit) : std::map<int64_t, std::array<double, 3>>{};
+  ScaleSpecularByMapMeans(suit_parts, spec_means);
   if (tr.on()) {
     tr.K("nparts", std::to_string(suit_parts.size()));
     for (const c::Part* p : suit_parts) tr.PartFull(*p);
@@ -297,7 +520,7 @@ void RunConvert(Job& job) {
   // X040 Task 6, rule N3 part 1 (convert.py:1616-1626, right after the suit parts and before carry_head, the N2 ring and
   // the accessories): the reference's copy of the DOA4 head part's neck piece, cut to the piece's footprint, carried as a
   // verbatim part. At kX040 and above on a fix-table neck suit; part 2 (neck::Cover) runs after BuildObjects.
-  const bool neck_on = job.level >= Level::kX040 && FixFor(sr).neck != NeckHead::kNone;
+  const bool neck_on = job.level >= Level::kX040 && sfix.neck != NeckHead::kNone;
   std::optional<c::Model> neck_head;
   if (neck_on) {
     stage("neck_copy");
@@ -366,6 +589,8 @@ void RunConvert(Job& job) {
     stage("accessory_parts");
     const auto ap = c::AttachAccessories(ctx, arena, suit, acc, parts, maps, static_cast<int64_t>(body.tex.size()),
                                          chan2id);
+    if (job.level >= Level::kX045) ApplySuitMaterialsAndStampSentinel(ap, suit_mat_overrides);
+    ScaleSpecularByMapMeans(ap, spec_means);
     if (tr.on()) {
       tr.K("nparts", std::to_string(ap.size()));
       for (const c::Part* p : ap) tr.PartFull(*p);
@@ -375,7 +600,7 @@ void RunConvert(Job& job) {
   // X040 Task 7b, rule H2 (convert.py:1672-1704, `if a.head_fit:`): after rule A1, so head accessories (Kasumi COS. 9's
   // ears) move too, and before build_objects. At kX040 and above on the fix table's two head_fit suits (vks_cs_a,
   // vcr_cs_g). An untraced step: the moved positions show in the state lines after "S objects".
-  if (job.level >= Level::kX040 && FixFor(sr).head_fit != HeadFit::kNone) {
+  if (job.level >= Level::kX040 && sfix.head_fit != HeadFit::kNone) {
     step("head_fit");
     if (!in.head_fit_doax2_tpr) throw ConvertError("input missing: the head fit's DOAX2 head .tpr");
     if (!in.head_fit_doa4_tpr) throw ConvertError("input missing: the head fit's DOA4 head .tpr");
@@ -386,9 +611,14 @@ void RunConvert(Job& job) {
     chains::ApplyHeadFit(parts, suit, chains::HeadTranslation(box2, box4));
   }
 
+  if (x046) {
+    step("neck_weld");
+    c::WeldToRetailNeck(parts, ref, chan2id.At(0x9101));
+  }
+
   stage("objects");
   // rule E1 (--holder-palette-ref) on the fix table's E1 suits at kX040 and above; kM1 and every other suit pass false
-  const bool holder_palette_ref = job.level >= Level::kX040 && FixFor(sr).holder_palette_ref;
+  const bool holder_palette_ref = job.level >= Level::kX040 && sfix.holder_palette_ref;
   c::BuiltObjects bo = c::BuildObjects(ctx, parts, nodes, ref, holder_palette_ref);
   if (tr.on()) {
     tr.K("nparts_total", std::to_string(parts.size()));
@@ -420,11 +650,15 @@ void RunConvert(Job& job) {
     for (const cloth::Found& f : cloth::FindCloth(suit, keep))
       for (int64_t o : f.objs) cloth_objs.insert(o);
   }
+  // A chest cloth's top edge meets the sleeves as well as the chest piece: under the arms its neighbour is a shoulder
+  // object's part, whose vertices the retarget moves by another amount. The weld takes those parts in, and the band's bust
+  // motion leaves their seam still. From kX040 only for the sailor uniforms (port_sheets, the suits it was found on); from
+  // kX046 for every authored chest cloth (the tees vtn_sh_c and vhe_sh_a had a 2 mm split under the arm).
+  const bool cloth_meets_sleeves = job.level >= Level::kX040 && (x046 || sfix.port_sheets);
   if (!cloth_objs.empty()) {  // line 1485
     const int64_t chest_id = chan2id.At(0x9000);
-    const SuitFix* wfix = job.level >= Level::kX040 ? &FixFor(sr) : nullptr;
     stage("weld");
-    cloth::WeldChestCloth(bo.objects, chest_id, suit, cloth_objs, wfix && wfix->port_sheets);
+    cloth::WeldChestCloth(bo.objects, chest_id, suit, cloth_objs, cloth_meets_sleeves);
     if (tr.on()) tr.State(bo.objects);
   }
 
@@ -485,14 +719,14 @@ void RunConvert(Job& job) {
     }
   }
   if (bust_on) {  // lines 1488-1490
-    const bool lock_band_border = job.level >= Level::kX044 && FixFor(sr).port_sheets;
+    const bool lock_band_border = job.level >= Level::kX044 && cloth_meets_sleeves;
     for (const cloth::Spec& sp : cloth_specs) {
       stage("band");
       cloth::BandMotion(sp, bo.objects, chest, 0.04, 0.006, lock_band_border);
       if (tr.on()) tr.State(bo.objects);
     }
   }
-  if (bust_on && job.level >= Level::kX041 && FixFor(sr).bust_cover) {  // X041 Task 5, rules B2/B3 (convert.py:1725-1727)
+  if (bust_on && job.level >= Level::kX041 && sfix.bust_cover) {  // X041 Task 5, rules B2/B3 (convert.py:1725-1727)
     step("bust_cover");
     bustcover::FollowTop(bo.objects, chest, suit);
     if (tr.on()) tr.State(bo.objects);
@@ -523,7 +757,7 @@ void RunConvert(Job& job) {
   step("cloth_specs");
   c::Assert(cloth_specs.size() <= 1, "one MULTI_CLOTH per body type in the spike");  // line 1499
 
-  const bool gen_cloth = m1 && (sr.gen_cloth || (job.level >= Level::kX042 && FixFor(sr).retail_sheet_ayane));
+  const bool gen_cloth = m1 && (sr.gen_cloth || (job.level >= Level::kX042 && sfix.retail_sheet_ayane));
   std::optional<gencloth::Spec> gen_spec;  // lines 1500-1504: cloth_gen.prep(a.gen_cloth, ...) when --gen-cloth
   if (gen_cloth) {
     c::Assert(cloth_specs.empty(), "authored and generated cloth on one suit");
@@ -559,7 +793,7 @@ void RunConvert(Job& job) {
   std::vector<std::pair<int64_t, int64_t>> hand_objects;
   // X040 W3 / W4 (--hand-tuck 0 0 0 0 --hand-pose-fade 20 45) and W2 (--wrist-sleeve 3 4 1 1) on the wrist_w suits only;
   // the options are chosen once and passed to both PrepHands (the tuck) and BuildHands (the fade).
-  const bool wrist_w = job.level >= Level::kX040 && FixFor(sr).wrist_w;
+  const bool wrist_w = job.level >= Level::kX040 && sfix.wrist_w;
   const hands::HandOptions& hand_opt = wrist_w ? hands::kWristW : hands::kM1;
   if (job.level >= Level::kL3) {
     step("hands_model");
@@ -588,7 +822,7 @@ void RunConvert(Job& job) {
   // with a trace on, one K chain_prep line and the state follow (no S line, so the m1 lines stay a prefix up to here).
   std::optional<chains::Plan> chain_plan;
   std::optional<chains::SheetPlan> sheet_plan;
-  const SuitFix* xfix = job.level >= Level::kX040 ? &FixFor(sr) : nullptr;
+  const SuitFix* xfix = job.level >= Level::kX040 ? &sfix : nullptr;
   if (xfix && xfix->port_chains != nullptr) {  // X040 Task 7b: the head_fit gate (X040-R39) is gone
     step("chains");
     chain_plan =
@@ -600,7 +834,7 @@ void RunConvert(Job& job) {
   }
   if (xfix && xfix->port_sheets) {
     step("sheets");
-    sheet_plan = chains::PrepSheets(suit, bo.objects, chan2id, &body, &maps, &bo.bind4, keep);
+    sheet_plan = chains::PrepSheets(suit, bo.objects, chan2id, &body, &cloth_maps, &bo.bind4, keep);
   }
   if (xfix && xfix->cull_sleeve_skin) {
     step("cull_sleeve");
@@ -645,7 +879,10 @@ void RunConvert(Job& job) {
     stage("cloth");
     const c::Vec3* chest_j2 = (xfix && xfix->retarget_chest_colliders) ? &body.joint.At(0) : nullptr;
     const bool extend_back = xfix && xfix->port_sheets;
-    cloth = cloth::BuildCloth(suit, cloth_specs[0], enc.geos, bo.bind4, maps, &cloth_pins, peak, chest_j2, extend_back);
+    std::optional<cloth::WaistOrigin> waist_origin;
+    if (x046) waist_origin = cloth::WaistOrigin{body.joint.At(40), bo.bind4.At(chan2id.At(0x9000))};
+    cloth = cloth::BuildCloth(suit, cloth_specs[0], enc.geos, bo.bind4, cloth_maps, &cloth_pins, peak, chest_j2,
+                              extend_back, waist_origin ? &*waist_origin : nullptr);
     if (tr.on()) {
       tr.B("cloth", *cloth);
       trace::Ser s;
@@ -663,7 +900,7 @@ void RunConvert(Job& job) {
   if (gen_spec) {  // line 1521: cloth_blob = cloth_gen.build(gen_spec, geos, bind4, strip_tris, report)
     stage("gen_cloth");
     const bool soft_hem =
-        job.level >= Level::kX041 && (FixFor(sr).soft_hem || (job.level >= Level::kX042 && FixFor(sr).retail_sheet_ayane));
+        job.level >= Level::kX041 && (sfix.soft_hem || (job.level >= Level::kX042 && sfix.retail_sheet_ayane));
     cloth = gencloth::Build(*gen_spec, enc.geos, bo.bind4, Need(in.gen_donor_cat, "generated cloth donor (DOAX2 werone 283)"),
                             Need(in.gen_bend_cat, "bend limit donor (DOA4 chrthree 91)"), soft_hem);
     if (tr.on()) {
@@ -705,7 +942,7 @@ void RunConvert(Job& job) {
     return *fit_inputs;
   };
   const bool skirt_k1 =
-      job.level >= Level::kX041 && (FixFor(sr).skirt_k1 || (job.level >= Level::kX042 && FixFor(sr).retail_sheet_ayane));
+      job.level >= Level::kX041 && (sfix.skirt_k1 || (job.level >= Level::kX042 && sfix.retail_sheet_ayane));
   if (skirt_k1 && cloth && !cloth->empty()) {  // X041 Task 4, rule K1 (before start-outside; untraced at kM1/kX040)
     const ClothFitInputs& fi = ensure_fit_inputs();
     step("skirt_k1");
@@ -713,7 +950,7 @@ void RunConvert(Job& job) {
     tr.B("skirt_k1", *cloth);
   }
   // S2F runs only at kX041; at kX042 Kokoro's sarong uses the Helena-style collider + pre-slim bikini tuck instead.
-  const bool sarong_s2f = job.level == Level::kX041 && FixFor(sr).sarong_s2f;
+  const bool sarong_s2f = job.level == Level::kX041 && sfix.sarong_s2f;
   const bool fit_pelvis_back = job.level >= Level::kX044 && xfix && xfix->fit_pelvis_back;
   const bool fit_leg_colliders = sr.fit_leg_colliders && !sarong_s2f;
   const bool unstick_cloth = sr.unstick_cloth || skirt_k1 || sarong_s2f || fit_pelvis_back;
@@ -726,8 +963,10 @@ void RunConvert(Job& job) {
   if (m1 && (fit_leg_colliders || unstick_cloth || fit_pelvis_back) && cloth && !cloth->empty()) {  // lines 1522-1528
     const ClothFitInputs& fi = ensure_fit_inputs();
     stage("fit");
+    std::optional<std::vector<c::Vec3>> hip_skin;
+    if (x046 && xfix->fit_hip_balls) hip_skin = cloth::PelvisSkin(bo.objects, chan2id.At(0x9002), suit, cloth_specs);
     cloth = cloth::FitClothChunk(*cloth, fi.bones, fi.own, fi.legs, fi.hips, unstick_cloth, fit_leg_colliders,
-                                 sr.back_margin, fit_pelvis_back);
+                                 sr.back_margin, fit_pelvis_back, hip_skin ? &*hip_skin : nullptr);
     tr.B("fit", *cloth);
   }
   if (sarong_s2f && cloth && !cloth->empty()) {  // X041 Task 6, S2F relax free (convert.py:1887-1890)
@@ -771,6 +1010,7 @@ void RunConvert(Job& job) {
     // it) and one "B hair_spares" line carries the cloth after H3, when the transform ran.
     catx::SpareTransform h3;
     int h3_calls = 0;
+    const bool collar = xfix && xfix->port_sheets && sheet_plan && chains::HasCollarSheet(*sheet_plan);
     if (xfix && xfix->hair_shapes) {
       hair::Context hctx;
       hctx.node_of = hair::NodeOf(c::RoleTable());
@@ -782,13 +1022,14 @@ void RunConvert(Job& job) {
       hctx.o4_of = [&](int64_t bone) { return bo.bind4.At(hair::O4Channel(chan2id, bone)); };
       const std::span<const uint8_t> x2 = Need(in.hair_x2_cat, "hair shapes DOAX2 head .cat");
       const bool expand_front = job.level >= Level::kX044 && xfix->fit_pelvis_back;
-      h3 = [x2, hctx = std::move(hctx), expand_front, &h3_calls](std::span<const uint8_t> spare) {
+      h3 = [x2, hctx = std::move(hctx), expand_front, collar, &h3_calls](std::span<const uint8_t> spare) {
         ++h3_calls;
         std::vector<uint8_t> out = hair::RebuildSpares(spare, x2, hair::kVleAAPrefix, hctx);
         if (expand_front) out = hair::ExpandFrontChestSpares(out);
+        if (collar) out = hair::ExpandSailorBackSpares(out);
         return out;
       };
-    } else if (xfix && xfix->port_sheets && sheet_plan && chains::HasCollarSheet(*sheet_plan)) {
+    } else if (collar) {
       h3 = [&h3_calls](std::span<const uint8_t> spare) {
         ++h3_calls;
         return hair::ExpandSailorBackSpares(spare);
@@ -810,6 +1051,7 @@ void RunConvert(Job& job) {
 
   stage("tpr");
   if (xfix && xfix->prune_unused_textures) c::PruneUnusedTextures(enc.geos, textures);
+  if (x046 && xfix && xfix->pack_large_rgba) sheet::PackLargeRgba(textures);
   SuitOutput out;
   out.tpr = c::BuildTpr(nodes, enc.geos, enc.infos, enc.vbs, enc.ibs, textures);
   if (tr.on()) {
@@ -836,7 +1078,8 @@ void RunConvert(Job& job) {
     step(chain_plan ? "chains" : "sheets");
     std::vector<uint8_t> sec =
         chains::BuildSection(chain_plan ? &*chain_plan : nullptr, sheet_plan ? &*sheet_plan : nullptr, bo.objects,
-                             enc.geos, bo.bind4, chan2id, body, maps, xfix->chain_rest_pull);
+                             enc.geos, bo.bind4, chan2id, body, maps, xfix->chain_rest_pull,
+                             chains::SheetTuning{x046, eff.thigh_margin});
     tr.B("chain_sec", sec);
     if (head_physics && !head_physics->section.empty())
       sec = chains::MergeHead(head_physics->section, sec, Need(in.ref_cat, "reference .cat"));
@@ -848,7 +1091,7 @@ void RunConvert(Job& job) {
                           head_sec);
   tr.B("cat", out.cat);
   if (job.level >= Level::kX040) {  // the 0.4.0 fixes, per the suit's row: every other pass runs mid-pipeline above (the
-    const SuitFix& fix = FixFor(sr);  // W sleeve, tuck and fade at w2 / hands_prep / hands_build, Task 4; the neck cover at
+    const SuitFix& fix = sfix;  // W sleeve, tuck and fade at w2 / hands_prep / hands_build, Task 4; the neck cover at
     // neck_copy / neck_cover, Task 6; the chains at chains, Tasks 7a / 7b; rule H2 at head_fit, Task 7b; rule H3 (hair
     // shapes) inside stage "spares", Task 8)
     // T1 wrist twist, every suit, after all 0.4.0/Stage-1 pre-attach passes (at >= Level::kX041, slim::AddCopies

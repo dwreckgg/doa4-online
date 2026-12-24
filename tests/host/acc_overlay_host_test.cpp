@@ -174,7 +174,7 @@ void TestRowAnchorsAndLabels() {
   // Row 0 = HEAD design 4 color 1 (1-color -> "HEAD 04"), wait: design 2 color 5 -> "HEAD 02-5"
   st.rows[0] = acc_sel::RowState{2, 5};
   st.rows[1] = acc_sel::RowState{0, 1};  // EYES None -> "EYES"
-  st.rows[2] = acc_sel::RowState{2, 1};  // FEET 1-color design 2 -> "FEET 02"
+  st.rows[2] = acc_sel::RowState{3, 1};  // FEET 1-color selectable design 3 (real 9) -> "FEET 03"
 
   const acc_ov::PlayerPanel p = acc_ov::BuildPlayerPanel(st, 76.0f, 5000);
   CHECK(p.visible);
@@ -190,20 +190,20 @@ void TestRowAnchorsAndLabels() {
 
   CHECK(std::string(p.rows[0].label) == "HEAD 02-5");
   CHECK(std::string(p.rows[1].label) == "EYES");
-  CHECK(std::string(p.rows[2].label) == "FEET 02");
+  CHECK(std::string(p.rows[2].label) == "FEET 03");
 
   // Highlighting row 1 (EYES) and row 2 (FEET) moves scale=1.0/alpha=255 accordingly.
   st.active_row = 1;
   st.rows[0] = acc_sel::RowState{0, 1};
   st.rows[1] = acc_sel::RowState{1, 3};  // "EYES 01-3"
-  st.rows[2] = acc_sel::RowState{10, 2}; // "FEET 10-2"
+  st.rows[2] = acc_sel::RowState{4, 2};  // selectable design 4 (real 10, 2 colors) -> "FEET 04-2"
   const acc_ov::PlayerPanel p_row1 = acc_ov::BuildPlayerPanel(st, 716.0f, 6000);
   CHECK(!p_row1.rows[0].active && p_row1.rows[0].scale == 0.8f && p_row1.rows[0].alpha == 127u);
   CHECK(p_row1.rows[1].active && p_row1.rows[1].scale == 1.0f && p_row1.rows[1].alpha == 255u);
   CHECK(!p_row1.rows[2].active && p_row1.rows[2].scale == 0.8f && p_row1.rows[2].alpha == 127u);
   CHECK(std::string(p_row1.rows[0].label) == "HEAD");
   CHECK(std::string(p_row1.rows[1].label) == "EYES 01-3");
-  CHECK(std::string(p_row1.rows[2].label) == "FEET 10-2");
+  CHECK(std::string(p_row1.rows[2].label) == "FEET 04-2");
 
   st.active_row = 2;
   const acc_ov::PlayerPanel p_row2 = acc_ov::BuildPlayerPanel(st, 716.0f, 7000);

@@ -23,7 +23,7 @@ set "LOG=%OUT%\teleport_light_build.log"
 if exist "%OUT%\obj\*.obj" del /q "%OUT%\obj\*.obj"
 if exist "%OUT%\teleport_light_host_test.exe" del /q "%OUT%\teleport_light_host_test.exe"
 type nul > "%LOG%"
-for %%f in (doa4_suitconv_num doa4_suitconv_tpr doa4_colourgen_alpha doa4_colourgen_light doa4_colour_costumes doa4_library doa4_suits doa4_file_rows doa4_suits_manifest doa4_tweaks doa4_afs_overlay doa4_costumes doa4_gamefiles doa4_xdvdfs) do (
+for %%f in (doa4_suitconv_num doa4_suitconv_tpr doa4_colourgen_alpha doa4_colourgen_light doa4_colour_costumes doa4_library doa4_suit_pack doa4_suits doa4_file_rows doa4_suits_manifest doa4_tweaks doa4_afs_overlay doa4_costumes doa4_gamefiles doa4_xdvdfs) do (
   clang-cl %CXXFLAGS% /c "%SRC%\%%f.cpp" /Fo"%OUT%\obj\%%f.obj" >> "%LOG%" 2>&1 || goto failed
 )
 clang-cl %CXXFLAGS% /c "%~dp0teleport_light_host_test.cpp" /Fo"%OUT%\obj\teleport_light_host_test.obj" >> "%LOG%" 2>&1

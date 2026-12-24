@@ -33,9 +33,11 @@ int WrapIndex(int cur, int delta, int count) {
 
 uint8_t ResolveRowId(acc::Category cat, RowState row) {
   if (row.design == 0) return 0;
-  const acc::AccessoryRecipe* rec = acc::FindByDesignColor(cat, row.design, row.color);
+  const uint8_t real_design = acc::SelectableDesignId(cat, row.design);
+  if (real_design == 0) return 0;
+  const acc::AccessoryRecipe* rec = acc::FindByDesignColor(cat, real_design, row.color);
   if (rec) return rec->id;
-  rec = acc::FindByDesignColor(cat, row.design, 1);
+  rec = acc::FindByDesignColor(cat, real_design, 1);
   return rec ? rec->id : 0;
 }
 
@@ -126,7 +128,7 @@ StepResult StepLevel3(AccPlayerState& st, int vert_step, int horiz_step, uint32_
   const acc::Category cat = CategoryForRow(st.active_row);
 
   if (horiz_step != 0) {
-    const int total = int(acc::DesignCount(cat)) + 1;  // 0 = None, 1..DesignCount
+    const int total = int(acc::SelectableDesignCount(cat)) + 1;  // 0 = None, 1..SelectableDesignCount
     const int dir = horiz_step < 0 ? -1 : 1;
     const uint8_t next_design = uint8_t(WrapIndex(int(row.design), dir, total));
     if (next_design != row.design) {
@@ -146,7 +148,8 @@ StepResult StepLevel3(AccPlayerState& st, int vert_step, int horiz_step, uint32_
   const int color_delta = fwd - back;
   if (color_delta != 0) {
     if (row.design == 0) return res;
-    const uint8_t cc = acc::ColorCount(cat, row.design);
+    const uint8_t real_design = acc::SelectableDesignId(cat, row.design);
+    const uint8_t cc = real_design ? acc::ColorCount(cat, real_design) : 0;
     if (cc <= 1) return res;
     const int cur = int(row.color > 0 ? row.color : 1) - 1;
     row.color = uint8_t(WrapIndex(cur, color_delta, int(cc)) + 1);
@@ -191,7 +194,8 @@ std::string FormatRowLabel(acc::Category cat, RowState row) {
   } else {
     out += std::to_string(int(d));
   }
-  const uint8_t cc = acc::ColorCount(cat, d);
+  const uint8_t real_design = acc::SelectableDesignId(cat, d);
+  const uint8_t cc = real_design ? acc::ColorCount(cat, real_design) : 0;
   if (cc > 1) {
     out.push_back('-');
     out += std::to_string(int(row.color > 0 ? row.color : 1));

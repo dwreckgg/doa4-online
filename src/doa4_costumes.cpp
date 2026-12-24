@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "doa4_file_rows.h"
+#include "doa4_suits_picks.h"
 
 namespace doa4::costumes {
 
@@ -455,6 +456,7 @@ std::vector<Extra> GroupSuitsAsExtras(const std::vector<suits::Suit>& suits) {
   std::vector<Group> groups;
   std::map<std::pair<uint8_t, std::string>, size_t> group_index;
   for (const suits::Suit& s : suits) {
+    if (suits::picks::IsRetired(s.character, s.design, s.colour)) continue;
     const auto gk = std::make_pair(s.character, s.design);
     auto it = group_index.find(gk);
     if (it == group_index.end()) {
@@ -463,6 +465,9 @@ std::vector<Extra> GroupSuitsAsExtras(const std::vector<suits::Suit>& suits) {
     }
     groups[it->second].members.push_back(&s);
   }
+  std::stable_sort(groups.begin(), groups.end(), [](const Group& a, const Group& b) {
+    return suits::picks::ListClassOf(a.design) < suits::picks::ListClassOf(b.design);
+  });
   std::vector<Extra> out;
   out.reserve(groups.size());
   for (Group& g : groups) {

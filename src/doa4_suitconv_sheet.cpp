@@ -1176,13 +1176,46 @@ RgbImage DecodeXenosDxt1(std::span<const uint8_t> tpr_bytes, int tex_index) {
   const auto tx2d = x.OfType(tpr::MakeFourcc("TX2D"));
   if (tex_index < 0 || static_cast<size_t>(tex_index) >= tx2d.size())
     throw ConvertError("DecodeXenosDxt1: tex_index out of range");
+  if ((tpr::TexFc(x.res[tx2d[static_cast<size_t>(tex_index)]].blob)[1] & 0x3Fu) != 18u)
+    throw ConvertError("DecodeXenosDxt1: texture format is not Xenos DXT1 (18)");
+  return DecodeXenosRgb(x, tex_index);
+}
+
+RgbImage DecodeXenosRgb(const tpr::Xpr& x, int tex_index) {
+  const auto tx2d = x.OfType(tpr::MakeFourcc("TX2D"));
+  if (tex_index < 0 || static_cast<size_t>(tex_index) >= tx2d.size())
+    throw ConvertError("DecodeXenosRgb: tex_index out of range");
 
   const auto& desc = x.res[tx2d[static_cast<size_t>(tex_index)]].blob;
   const auto fc = tpr::TexFc(desc);
   const uint32_t fmt = fc[1] & 0x3Fu;
   const int W = static_cast<int>((fc[2] & 0x1FFFu) + 1u);
   const int H = static_cast<int>(((fc[2] >> 13) & 0x1FFFu) + 1u);
-  if (fmt != 18u) throw ConvertError("DecodeXenosDxt1: texture format is not Xenos DXT1 (18)");
+  if (fmt == 6u) {  // 8_8_8_8, tiled, 8-in-32 endian (the only layout the suits use); fc[3] picks each channel's byte
+    if ((fc[0] >> 31) == 0u || ((fc[1] >> 6) & 3u) != 2u)
+      throw ConvertError("DecodeXenosRgb: 8_8_8_8 texture is not tiled 8-in-32");
+    const uint64_t at = tpr::TexAddrs(desc).first;
+    RgbImage img;
+    img.w = W;
+    img.h = H;
+    img.rgb.assign(static_cast<size_t>(W) * static_cast<size_t>(H) * 3u, 0);
+    for (uint32_t py = 0; py < static_cast<uint32_t>(H); ++py)
+      for (uint32_t px = 0; px < static_cast<uint32_t>(W); ++px) {
+        const uint64_t o = at + uint64_t(XenosTiledBlock(px, py, static_cast<uint32_t>(W), 2u)) * 4u;
+        if (o > x.data.size() || x.data.size() - o < 4u)
+          throw ConvertError("DecodeXenosRgb: texel reads past data section");
+        for (uint32_t ch = 0; ch < 3u; ++ch) {
+          const uint32_t sel = (fc[3] >> (1u + 3u * ch)) & 7u;
+          const uint8_t v = sel <= 3u ? x.data[static_cast<size_t>(o) + (3u - sel)] : (sel == 5u ? 255u : 0u);
+          img.rgb[(size_t(py) * static_cast<size_t>(W) + px) * 3u + ch] = v;
+        }
+      }
+    return img;
+  }
+  if (fmt != 18u && fmt != 19u && fmt != 20u)
+    throw ConvertError("DecodeXenosRgb: texture format is not DXT1, DXT2/3, DXT4/5 or 8_8_8_8");
+  const bool dxt1 = fmt == 18u;
+  const uint32_t block = dxt1 ? 8u : 16u;  // DXT3/5: 8 alpha bytes, then a colour block that is always four-colour
   if (W <= 0 || H <= 0 || (W % 4) != 0 || (H % 4) != 0)
     throw ConvertError("DecodeXenosDxt1: dimensions not positive multiples of 4");
 
@@ -1192,7 +1225,7 @@ RgbImage DecodeXenosDxt1(std::span<const uint8_t> tpr_bytes, int tex_index) {
 
   const uint32_t bw = static_cast<uint32_t>(W / 4);
   const uint32_t bh = static_cast<uint32_t>(H / 4);
-  if (static_cast<uint64_t>(x.data.size() - base) < static_cast<uint64_t>(bw) * static_cast<uint64_t>(bh) * 8u)
+  if (static_cast<uint64_t>(x.data.size() - base) < static_cast<uint64_t>(bw) * static_cast<uint64_t>(bh) * block)
     throw ConvertError("DecodeXenosDxt1: texture data truncated for dimensions");
 
   RgbImage img;
@@ -1202,7 +1235,8 @@ RgbImage DecodeXenosDxt1(std::span<const uint8_t> tpr_bytes, int tex_index) {
 
   for (uint32_t by = 0; by < bh; ++by) {
     for (uint32_t bx = 0; bx < bw; ++bx) {
-      const uint64_t o = uint64_t(base) + uint64_t(XenosTiledBlock(bx, by, bw, 3u)) * 8u;
+      const uint64_t o =
+          uint64_t(base) + uint64_t(XenosTiledBlock(bx, by, bw, dxt1 ? 3u : 4u)) * block + (block - 8u);
       if (o > x.data.size() || x.data.size() - o < 8u)
         throw ConvertError("DecodeXenosDxt1: tiled block reads past data section");
       uint8_t b[8];
@@ -1220,7 +1254,7 @@ RgbImage DecodeXenosDxt1(std::span<const uint8_t> tpr_bytes, int tex_index) {
         pal[0][c] = static_cast<uint8_t>(p0[c]);
         pal[1][c] = static_cast<uint8_t>(p1[c]);
       }
-      if (c0 > c1) {
+      if (c0 > c1 || !dxt1) {
         for (int c = 0; c < 3; ++c) {
           pal[2][c] = static_cast<uint8_t>((2.0 * p0[c] + p1[c]) / 3.0);
           pal[3][c] = static_cast<uint8_t>((p0[c] + 2.0 * p1[c]) / 3.0);
@@ -1244,6 +1278,147 @@ RgbImage DecodeXenosDxt1(std::span<const uint8_t> tpr_bytes, int tex_index) {
     }
   }
   return img;
+}
+
+namespace {
+
+using Rgb = std::array<int, 3>;
+using Ends = std::array<int, 6>;  // two 565 colours: r0 g0 b0 r1 g1 b1
+
+struct Dxt1Block {
+  uint16_t c0 = 0, c1 = 0;
+  uint32_t bits = 0;
+  int64_t err = 0;
+};
+
+// The best indices for two 565 end colours, with the larger one first (the four-colour form; equal ends use index 0 only).
+Dxt1Block FitDxt1(const std::array<Rgb, 16>& px, const Ends& e) {
+  uint16_t c0 = static_cast<uint16_t>((e[0] << 11) | (e[1] << 5) | e[2]);
+  uint16_t c1 = static_cast<uint16_t>((e[3] << 11) | (e[4] << 5) | e[5]);
+  if (c0 < c1) std::swap(c0, c1);
+  std::array<Rgb, 4> pal{};
+  const auto wide = [](uint16_t c) {
+    const int r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+    return Rgb{(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)};
+  };
+  pal[0] = wide(c0);
+  pal[1] = wide(c1);
+  for (int ch = 0; ch < 3; ++ch) {
+    pal[2][ch] = (2 * pal[0][ch] + pal[1][ch]) / 3;
+    pal[3][ch] = (pal[0][ch] + 2 * pal[1][ch]) / 3;
+  }
+  Dxt1Block out{c0, c1, 0, 0};
+  const uint32_t n = c0 == c1 ? 1u : 4u;
+  for (uint32_t k = 0; k < 16u; ++k) {
+    int64_t best = 0;
+    uint32_t at = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+      int64_t d = 0;
+      for (int ch = 0; ch < 3; ++ch) d += int64_t(px[k][ch] - pal[i][ch]) * (px[k][ch] - pal[i][ch]);
+      if (i == 0 || d < best) {
+        best = d;
+        at = i;
+      }
+    }
+    out.err += best;
+    out.bits |= at << (2u * k);
+  }
+  return out;
+}
+
+// One 4 x 4 block: from the two texels farthest apart and from the corners of the block's colour box, step one end colour
+// by one 565 unit at a time while that lowers the squared error; the better of the two ends wins (a tie keeps the first).
+Dxt1Block EncodeDxt1Block(const std::array<Rgb, 16>& px) {
+  static constexpr int kTop[3] = {31, 63, 31};
+  size_t a = 0, b = 0;
+  int span = -1;
+  Rgb lo = px[0], hi = px[0];
+  for (size_t i = 0; i < 16; ++i) {
+    for (int ch = 0; ch < 3; ++ch) {
+      lo[ch] = std::min(lo[ch], px[i][ch]);
+      hi[ch] = std::max(hi[ch], px[i][ch]);
+    }
+    for (size_t j = i; j < 16; ++j) {
+      int d = 0;
+      for (int ch = 0; ch < 3; ++ch) d += (px[i][ch] - px[j][ch]) * (px[i][ch] - px[j][ch]);
+      if (d > span) {
+        span = d;
+        a = i;
+        b = j;
+      }
+    }
+  }
+  Dxt1Block best;
+  bool have = false;
+  for (int start = 0; start < 2; ++start) {
+    const Rgb& p = start == 0 ? px[a] : hi;
+    const Rgb& q = start == 0 ? px[b] : lo;
+    Ends e{};
+    for (int ch = 0; ch < 3; ++ch) {
+      e[ch] = (p[ch] * kTop[ch] + 127) / 255;
+      e[ch + 3] = (q[ch] * kTop[ch] + 127) / 255;
+    }
+    Dxt1Block now = FitDxt1(px, e);
+    for (int round = 0; round < 64 && now.err > 0; ++round) {
+      Ends next = e;
+      Dxt1Block step = now;
+      for (int i = 0; i < 6; ++i)
+        for (int d = -1; d <= 1; d += 2) {
+          Ends t = e;
+          t[i] += d;
+          if (t[i] < 0 || t[i] > kTop[i % 3]) continue;
+          const Dxt1Block f = FitDxt1(px, t);
+          if (f.err < step.err) {
+            step = f;
+            next = t;
+          }
+        }
+      if (step.err >= now.err) break;
+      now = step;
+      e = next;
+    }
+    if (!have || now.err < best.err) best = now;
+    have = true;
+  }
+  return best;
+}
+
+}  // namespace
+
+void PackLargeRgba(std::vector<core::TexSpan>& textures) {
+  for (core::TexSpan& t : textures) {
+    const auto fc = tpr::TexFc(t.desc);
+    const uint32_t w = (fc[2] & 0x1FFFu) + 1u, h = ((fc[2] >> 13) & 0x1FFFu) + 1u;
+    if ((fc[1] & 0x3Fu) != 6u || uint64_t(w) * h < (uint64_t(1) << 20)) continue;
+    // tiled, 8-in-32 endian, the A R G B byte order of DOAX2's files, one level, whole 32 x 32 tiles
+    if ((fc[0] >> 31) == 0u || (fc[1] & 0xFFFu) != 0x086u || fc[3] != 0xC14u || t.mip != 0u || w % 128u != 0u || h % 128u != 0u)
+      throw ConvertError("PackLargeRgba: a texture layout the suits do not use");
+    if (t.span.size() < size_t(w) * h * 4u) throw ConvertError("PackLargeRgba: texture data truncated for dimensions");
+    const uint32_t bw = w / 4u, bh = h / 4u;
+    std::vector<uint8_t> out(size_t(bw) * bh * 8u, 0);
+    for (uint32_t by = 0; by < bh; ++by)
+      for (uint32_t bx = 0; bx < bw; ++bx) {
+        std::array<Rgb, 16> px{};
+        for (uint32_t k = 0; k < 16u; ++k) {
+          const size_t o = size_t(XenosTiledBlock(bx * 4u + (k & 3u), by * 4u + (k >> 2), w, 2u)) * 4u;
+          if (t.span[o] != 255u) throw ConvertError("PackLargeRgba: a see-through texel");
+          for (size_t ch = 0; ch < 3; ++ch) px[k][ch] = t.span[o + 1u + ch];
+        }
+        const Dxt1Block b = EncodeDxt1Block(px);
+        const uint8_t le[8] = {uint8_t(b.c0), uint8_t(b.c0 >> 8), uint8_t(b.c1), uint8_t(b.c1 >> 8),
+                               uint8_t(b.bits), uint8_t(b.bits >> 8), uint8_t(b.bits >> 16), uint8_t(b.bits >> 24)};
+        const size_t o = size_t(XenosTiledBlock(bx, by, bw, 3u)) * 8u;
+        for (size_t i = 0; i < 8; ++i) out[o + (i ^ 1u)] = le[i];
+      }
+    // DXT1, 8-in-16 endian, its own channel order; the base is BuildTpr's to write
+    const size_t at = t.desc.size() - 24u;
+    const auto put = [&](size_t word, uint32_t v) {
+      for (size_t i = 0; i < 4; ++i) t.desc[at + 4u * word + i] = uint8_t(v >> (24u - 8u * i));
+    };
+    put(1, (fc[1] & 0xFFFFF000u) | 0x052u);
+    put(3, 0xD10u);
+    t.span = std::move(out);
+  }
 }
 
 std::array<uint8_t, 3> SampleNearestTexel(const RgbImage& img, double u, double v) {

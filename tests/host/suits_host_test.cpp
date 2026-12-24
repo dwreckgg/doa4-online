@@ -359,6 +359,67 @@ static void TestLoadsTwo() {
         SourceHolds(s.suits[1].cat, w.files["ay.cat"]));
 }
 
+// Moves every loose suit file of `folder` into suits.pack + suits.idx, as an import writes them.
+static void PackFolder(const fs::path& folder) {
+  doa4::suits::SuitPackWriter pack;
+  std::string why;
+  CHECK(pack.Create(folder, &why));
+  std::vector<fs::path> loose;
+  for (const auto& e : fs::directory_iterator(folder)) {
+    const std::string ext = doa4::Utf8(e.path().extension());
+    if (ext == ".tpr" || ext == ".cat") loose.push_back(e.path());
+  }
+  CHECK(!loose.empty());
+  for (const fs::path& p : loose) {
+    const std::vector<uint8_t> b = ReadAll(p);
+    CHECK(pack.Add(doa4::Utf8(p.filename()), b.data(), b.size(), &why));
+    fs::remove(p);
+  }
+  CHECK(pack.Close(&why));
+  Write(folder / "suits.idx", pack.Index());
+}
+
+// The same import with its files in a pack loads the same suits, the same bytes and the same fingerprint (what an online
+// session compares), and says so when the pack or its index is not usable.
+static void TestLoadsPacked() {
+  World w;
+  FakeGuest g;
+  const std::string text = w.TwoSuits();
+  WriteText(w.import / "manifest.txt", text);
+  PackFolder(w.import);
+  CHECK(!fs::exists(w.import / "ka.tpr") && fs::exists(w.import / "suits.pack"));
+  {
+    const ImportStatus s = LoadImport(w.import, w.game, g.guest);
+    CHECK(s.problem.empty() && s.skipped.empty() && s.suits.size() == 2);
+    CHECK(s.fingerprint == Sha(std::vector<uint8_t>(text.begin(), text.end())));
+    CHECK(s.suits.size() == 2 && SourceHolds(s.suits[0].tpr, w.files["ka.tpr"]) &&
+          SourceHolds(s.suits[0].cat, w.files["ka.cat"]) && SourceHolds(s.suits[1].tpr, w.files["ay.tpr"]) &&
+          SourceHolds(s.suits[1].cat, w.files["ay.cat"]));
+    CHECK(WriteOpenError(w.import / "suits.pack") == ERROR_SHARING_VIOLATION);  // held, as loose files are
+  }
+  CHECK(WriteOpenError(w.import / "suits.pack") == 0);
+  const std::vector<uint8_t> index = ReadAll(w.import / "suits.idx"), pack = ReadAll(w.import / "suits.pack");
+  {
+    std::vector<uint8_t> b = pack;  // a changed byte costs the suits that hold it, and only them
+    b[0] ^= 1;
+    Write(w.import / "suits.pack", b);
+    const ImportStatus s = LoadImport(w.import, w.game, g.guest);
+    CHECK(s.suits.size() == 1 && s.skipped.size() == 1 && SkippedAt(s, 0).find("does not match its checksum") != std::string::npos);
+    Write(w.import / "suits.pack", pack);
+  }
+  {
+    std::vector<uint8_t> b = index;
+    b[20] ^= 1;
+    Write(w.import / "suits.idx", b);
+    const ImportStatus s = LoadImport(w.import, w.game, g.guest);
+    CHECK(s.suits.empty() && s.problem == "suits.idx is damaged (its checksum)");
+    Write(w.import / "suits.idx", index);
+  }
+  fs::remove(w.import / "suits.pack");
+  const ImportStatus s = LoadImport(w.import, w.game, g.guest);
+  CHECK(s.suits.empty() && s.problem == "suits.pack is missing or in use");
+}
+
 // The fingerprint is the SHA-1 of the CANONICAL text (spec: it keys the saved state), so the same
 // manifest with a BOM, CRLF line ends, comments and blank lines has the same fingerprint, and it
 // is not the SHA-1 of the file's bytes.
@@ -1522,7 +1583,7 @@ static void TestClassifySlotExposed() {
   CHECK(ClassifySlot(*source, *toc, 0) == Slot::kWrongSize);
 }
 
-// ---- Task 10b (the DOAX2 converter's extra swimsuits): the block of file numbers 1640-2263 (doa4_suits_extra.h) ----
+// ---- Task 10b (the DOAX2 converter's extra swimsuits): the block of file numbers 1640-2319 (doa4_suits_extra.h) ----
 
 // Puts back "no second table" (ruling C21) when a test that installed one ends, also when a check failed.
 struct PutBackNoSecond {
@@ -1571,38 +1632,38 @@ static std::vector<uint8_t> DistinctChrone(uint32_t count = 73) {
 
 // second_table_rows: the block's numbers and its rows in the second file table.
 static void TestSecondTableRows() {
-  CHECK(extra::kFirst == 1640 && extra::kFiles == 624 && extra::kRetailEntries == 73 && extra::kArchiveId == 3);
+  CHECK(extra::kFirst == 1640 && extra::kFiles == 680 && extra::kRetailEntries == 73 && extra::kArchiveId == 3);
   CHECK(std::string(extra::kArchive) == "chrone.afs");
-  CHECK(!extra::IsExtraFile(0) && !extra::IsExtraFile(1639) && extra::IsExtraFile(1640) && extra::IsExtraFile(2263));
-  CHECK(!extra::IsExtraFile(2264) && !extra::IsExtraFile(0xFFFF) && !extra::IsExtraFile(65536 + 1640));
-  CHECK(extra::EntryOf(1640) == 73 && extra::EntryOf(1641) == 74 && extra::EntryOf(2263) == 696);
+  CHECK(!extra::IsExtraFile(0) && !extra::IsExtraFile(1639) && extra::IsExtraFile(1640) && extra::IsExtraFile(2319));
+  CHECK(!extra::IsExtraFile(2320) && !extra::IsExtraFile(0xFFFF) && !extra::IsExtraFile(65536 + 1640));
+  CHECK(extra::EntryOf(1640) == 73 && extra::EntryOf(1641) == 74 && extra::EntryOf(2319) == 752);
   const std::vector<uint8_t> table = extra::SecondTable();
-  CHECK(table.size() == 624 * 4);
+  CHECK(table.size() == 680 * 4);
   const auto row = [&table](size_t i) {
     return table.size() >= 4 * i + 4 ? std::vector<uint8_t>(table.begin() + 4 * i, table.begin() + 4 * i + 4)
                                      : std::vector<uint8_t>();
   };
   CHECK((row(0) == std::vector<uint8_t>{3, 0, 0x00, 0x49}));
-  CHECK((row(623) == std::vector<uint8_t>{3, 0, 0x02, 0xB8}));
+  CHECK((row(679) == std::vector<uint8_t>{3, 0, 0x02, 0xF0}));
   size_t right = 0;
-  for (size_t i = 0; i < 624; ++i) {
+  for (size_t i = 0; i < 680; ++i) {
     const uint32_t entry = 73 + uint32_t(i);
     right += row(i) == std::vector<uint8_t>{3, 0, uint8_t(entry >> 8), uint8_t(entry & 0xFFu)} ? 1 : 0;
   }
-  CHECK(right == 624);
+  CHECK(right == 680);
 }
 
 // is_extra_pair: both numbers in the block, the first even, the second the next one.
 static void TestIsExtraPair() {
   CHECK(extra::IsExtraPair(1640, 1641) && extra::IsExtraPair(1642, 1643) && extra::IsExtraPair(1688, 1689) &&
-        extra::IsExtraPair(2262, 2263));
+        extra::IsExtraPair(2318, 2319));
   CHECK(!extra::IsExtraPair(1641, 1642));  // the first one odd
   CHECK(!extra::IsExtraPair(1640, 1640));
   CHECK(!extra::IsExtraPair(1641, 1641));
   CHECK(!extra::IsExtraPair(1641, 1640));
   CHECK(!extra::IsExtraPair(1640, 1643));
-  CHECK(!extra::IsExtraPair(2263, 2264));
-  CHECK(!extra::IsExtraPair(2264, 2265));
+  CHECK(!extra::IsExtraPair(2319, 2320));
+  CHECK(!extra::IsExtraPair(2320, 2321));
   CHECK(!extra::IsExtraPair(1639, 1640));
   CHECK(!extra::IsExtraPair(1638, 1639));
   CHECK(!extra::IsExtraPair(270, 1640));
@@ -1645,18 +1706,18 @@ static void TestExtraSuitsHeld() {
   CHECK(doa4::suits::ExtraSuitsHeld(empty) == 0 && !doa4::suits::AnyExtraSuit(empty));
   const ImportStatus last = status_of({{269, 270}, {271, 272}, {1640, 1641}});
   CHECK(doa4::suits::ExtraSuitsHeld(last) == 1 && doa4::suits::AnyExtraSuit(last));
-  const ImportStatus first = status_of({{2262, 2263}, {269, 270}, {271, 272}});
+  const ImportStatus first = status_of({{2318, 2319}, {269, 270}, {271, 272}});
   CHECK(doa4::suits::ExtraSuitsHeld(first) == 1 && doa4::suits::AnyExtraSuit(first));
   std::vector<std::pair<uint16_t, uint16_t>> block;
-  for (uint16_t i = 0; i < 312; ++i) block.push_back({uint16_t(1640 + 2 * i), uint16_t(1641 + 2 * i)});
+  for (uint16_t i = 0; i < 340; ++i) block.push_back({uint16_t(1640 + 2 * i), uint16_t(1641 + 2 * i)});
   block.push_back({269, 270});
   const ImportStatus all = status_of(block);
-  CHECK(doa4::suits::ExtraSuitsHeld(all) == 312 && doa4::suits::AnyExtraSuit(all));
-  const ImportStatus not_pairs = status_of({{1641, 1642}, {1640, 270}, {2264, 2265}, {269, 1641}});
+  CHECK(doa4::suits::ExtraSuitsHeld(all) == 340 && doa4::suits::AnyExtraSuit(all));
+  const ImportStatus not_pairs = status_of({{1641, 1642}, {1640, 270}, {2320, 2321}, {269, 1641}});
   CHECK(doa4::suits::ExtraSuitsHeld(not_pairs) == 0 && !doa4::suits::AnyExtraSuit(not_pairs));
 }
 
-// block_overlay: one extra suit held and one retail entry replaced (an `extra` start-up replacement) in one overlay of 697
+// block_overlay: one extra suit held and one retail entry replaced (an `extra` start-up replacement) in one overlay of 753
 // entries. Reads no costume table (no retail suit).
 static void TestBlockOverlay() {
   World w;
@@ -1670,15 +1731,15 @@ static void TestBlockOverlay() {
   std::string error;
   const Overlays overlays = BuildOverlays(s, w.game, g.guest, &error, {{"chrone.afs", {{10, Bytes(other)}}}}, true);
   CHECK(error.empty() && overlays.size() == 1 && overlays.count("chrone.afs") == 1);
-  CHECK(BlockEntryCount(overlays) == 697);
+  CHECK(BlockEntryCount(overlays) == 753);
   CHECK(BlockHolds(overlays, 73, tpr) && BlockHolds(overlays, 74, cat));
-  CHECK(PlaceholdersIn(overlays, 75, 697) == 622);
+  CHECK(PlaceholdersIn(overlays, 75, 753) == 678);
   CHECK(BlockHolds(overlays, 10, other));
   CHECK(RetailKept(overlays, chrone, {10}) == 72);
   if (overlays.count("chrone.afs")) {  // the combined archive's own header (what the game reads)
     const doa4::afs::Overlay& o = *overlays.at("chrone.afs");
     std::vector<uint8_t> head(8);
-    CHECK(o.Read(0, head.data(), head.size()) && Get32(head, 4) == 697);
+    CHECK(o.Read(0, head.data(), head.size()) && Get32(head, 4) == 753);
   }
   CHECK(!game_before.empty() && Snapshot(w.game) == game_before);  // the game folder is only read
 }
@@ -1691,16 +1752,16 @@ static void TestBlockOverlayTwoSuits() {
   Write(w.game / "chrone.afs", chrone);
   const std::vector<uint8_t> t0 = Content(81, 6000), c0 = Content(83, 900), t1 = Content(85, 5100), c1 = Content(87, 800);
   ImportStatus s;
-  s.suits.push_back(HandSuit("vxx_cs_a", 2262, 2263, t0, c0));
+  s.suits.push_back(HandSuit("vxx_cs_a", 2318, 2319, t0, c0));
   s.suits.push_back(HandSuit("vxx_cs_b", 1642, 1643, t1, c1));
   std::string error;
   const Overlays overlays = BuildOverlays(s, w.game, g.guest, &error, {}, true);
   CHECK(error.empty() && overlays.size() == 1);
-  CHECK(BlockEntryCount(overlays) == 697);
-  CHECK(BlockHolds(overlays, 695, t0) && BlockHolds(overlays, 696, c0));
+  CHECK(BlockEntryCount(overlays) == 753);
+  CHECK(BlockHolds(overlays, 751, t0) && BlockHolds(overlays, 752, c0));
   CHECK(BlockHolds(overlays, 75, t1) && BlockHolds(overlays, 76, c1));
-  CHECK(PlaceholdersIn(overlays, 73, 697) == 620);
-  CHECK(PlaceholdersIn(overlays, 73, 75) == 2 && PlaceholdersIn(overlays, 77, 695) == 618);
+  CHECK(PlaceholdersIn(overlays, 73, 753) == 676);
+  CHECK(PlaceholdersIn(overlays, 73, 75) == 2 && PlaceholdersIn(overlays, 77, 751) == 674);
   CHECK(RetailKept(overlays, chrone, {}) == 73);
 }
 
@@ -1716,7 +1777,7 @@ static void TestBlockNoSuitsHeld() {
     std::string error;
     const Overlays overlays = BuildOverlays(ImportStatus{}, w.game, g.guest, &error, {}, true);
     CHECK(error.empty() && overlays.size() == 1);
-    CHECK(BlockEntryCount(overlays) == 697 && PlaceholdersIn(overlays, 73, 697) == 624);
+    CHECK(BlockEntryCount(overlays) == 753 && PlaceholdersIn(overlays, 73, 753) == 680);
     CHECK(RetailKept(overlays, chrone, {}) == 73);
   }
   {
@@ -1725,7 +1786,7 @@ static void TestBlockNoSuitsHeld() {
     CHECK(error.empty() && overlays.size() == 2 && overlays.count("chrtwo.afs") == 1);
     CHECK(EntryHolds(overlays, "chrtwo.afs", 5, other));
     CHECK(overlays.count("chrtwo.afs") && overlays.at("chrtwo.afs")->entry_count() == 128);  // only chrone.afs grows
-    CHECK(BlockEntryCount(overlays) == 697 && PlaceholdersIn(overlays, 73, 697) == 624);
+    CHECK(BlockEntryCount(overlays) == 753 && PlaceholdersIn(overlays, 73, 753) == 680);
   }
   std::error_code ec;
   fs::remove(w.game / "chrone.afs", ec);
@@ -1760,7 +1821,7 @@ static void TestBlockWrongEntryCount() {
   Write(w.game / "chrone.afs", DistinctChrone(73));  // the control
   std::string error;
   const Overlays on = BuildOverlays(ImportStatus{}, w.game, g.guest, &error, {{"avt.afs", {{3, Bytes(other)}}}}, true);
-  CHECK(error.empty() && on.size() == 2 && BlockEntryCount(on) == 697);
+  CHECK(error.empty() && on.size() == 2 && BlockEntryCount(on) == 753);
 }
 
 // block_off, an extra suit: an error, with a second table that names its files' rows installed (the library's shape: a
@@ -1789,7 +1850,7 @@ static void TestBlockOffRefused() {
     struct Pair {
       uint16_t tpr, cat;
     };
-    for (const Pair& p : {Pair{2264, 2265}, Pair{1641, 1642}, Pair{1640, 1640}, Pair{1640, 1643}, Pair{2263, 2264},
+    for (const Pair& p : {Pair{2320, 2321}, Pair{1641, 1642}, Pair{1640, 1640}, Pair{1640, 1643}, Pair{2319, 2320},
                           Pair{1640, 270}, Pair{269, 1641}}) {
       ImportStatus bad;
       bad.suits.push_back(HandSuit("vxx_cs_b", p.tpr, p.cat, Content(71, 5000), Content(73, 700)));
@@ -1863,24 +1924,24 @@ static void TestLoadExtra() {
   const std::string text = "doax2-suits 1\nconverter test\n" +
                            w.Line("suit 5 own:7 269 270 509 510 vks_ch_d 0", "ka", 1) +
                            w.Line("suit 13 append 1640 1641 543 544 vay_cs_x 0", "xa", 3) +
-                           w.Line("suit 0 append 2262 2263 - - vti_cs_y 0", "xt", 5);
+                           w.Line("suit 0 append 2318 2319 - - vti_cs_y 0", "xt", 5);
   WriteText(w.import / "manifest.txt", text);
   CHECK(doa4::file_rows::Installed().count == 0);  // precondition
   {
     const ImportStatus s = LoadImport(w.import, w.game, g.guest);
     CHECK(s.problem.empty() && s.suits.size() == 3 && s.skipped.empty());
     if (s.suits.size() == 3) {
-      CHECK(s.suits[0].suit.body_tpr == 269 && s.suits[1].suit.body_tpr == 1640 && s.suits[2].suit.body_tpr == 2262);
+      CHECK(s.suits[0].suit.body_tpr == 269 && s.suits[1].suit.body_tpr == 1640 && s.suits[2].suit.body_tpr == 2318);
       CHECK(SourceHolds(s.suits[1].tpr, w.files["xa.tpr"]) && SourceHolds(s.suits[1].cat, w.files["xa.cat"]));
       CHECK(SourceHolds(s.suits[2].tpr, w.files["xt.tpr"]) && SourceHolds(s.suits[2].cat, w.files["xt.cat"]));
     }
     std::string error;
     const Overlays overlays = BuildOverlays(s, w.game, g.guest, &error, {}, true);
-    CHECK(error.empty() && overlays.size() == 1 && BlockEntryCount(overlays) == 697);
+    CHECK(error.empty() && overlays.size() == 1 && BlockEntryCount(overlays) == 753);
     CHECK(BlockHolds(overlays, 65, w.files["ka.tpr"]) && BlockHolds(overlays, 66, w.files["ka.cat"]));
     CHECK(BlockHolds(overlays, 73, w.files["xa.tpr"]) && BlockHolds(overlays, 74, w.files["xa.cat"]));
-    CHECK(BlockHolds(overlays, 695, w.files["xt.tpr"]) && BlockHolds(overlays, 696, w.files["xt.cat"]));
-    CHECK(PlaceholdersIn(overlays, 73, 697) == 620);
+    CHECK(BlockHolds(overlays, 751, w.files["xt.tpr"]) && BlockHolds(overlays, 752, w.files["xt.cat"]));
+    CHECK(PlaceholdersIn(overlays, 73, 753) == 676);
   }
   {  // the retail suit's entry stopped being an empty slot: the block changes nothing about that recheck
     const ImportStatus s = LoadImport(w.import, w.game, g.guest);
@@ -1893,7 +1954,7 @@ static void TestLoadExtra() {
     const ImportStatus s = LoadImport(w.import, w.game, g.guest);
     CHECK(s.suits.size() == 2 && s.skipped.size() == 1);
     CHECK(SkippedAt(s, 0) == "vks_ch_d c0: file 270 (entry 66 of chrone.afs) is not an empty costume slot (it holds data)");
-    if (s.suits.size() == 2) CHECK(s.suits[0].suit.body_tpr == 1640 && s.suits[1].suit.body_tpr == 2262);
+    if (s.suits.size() == 2) CHECK(s.suits[0].suit.body_tpr == 1640 && s.suits[1].suit.body_tpr == 2318);
   }
   // A second table that puts the extras' files on filled entries, and archives that are not there: an extra suit asks neither.
   const uint32_t table = 0x50000000;
@@ -1978,7 +2039,7 @@ static void TestMarkEmptyExtra() {
     status.suits = held;
     std::string error;
     const Overlays overlays = BuildOverlays(status, w.game, g.guest, &error, {}, true);
-    CHECK(error.empty() && BlockEntryCount(overlays) == 697);
+    CHECK(error.empty() && BlockEntryCount(overlays) == 753);
     doa4::costumes::GuardState state = applied.guard;
     CHECK(MarkEmptySlots(&state, g.guest, w.game, overlays).empty());
     return MarksOf(state);
@@ -2305,7 +2366,7 @@ static void TestRealGameFolder() {
     std::string error;
     const Overlays block = BuildOverlays(ImportStatus{}, game, g.guest, &error, {}, true);
     CHECK(error.empty() && block.size() == 1);
-    CHECK(BlockEntryCount(block) == 697 && PlaceholdersIn(block, 73, 697) == 624);
+    CHECK(BlockEntryCount(block) == 753 && PlaceholdersIn(block, 73, 753) == 680);
     std::printf("real chrone.afs: %u entries, %u with the extra block\n", toc ? toc->count : 0u, BlockEntryCount(block));
   }
   // A pair that is real data in the game (Ayane's head-part files, chrthree 138/139) is refused
@@ -2363,7 +2424,7 @@ static std::string DifferenceFromPicks(const std::vector<Suit>& suits) {
 
 static void TestPicksTable() {
   const std::vector<Suit> picks = PickSuits();
-  CHECK(picks.size() == 346);
+  CHECK(picks.size() == 367);
   // A real manifest's rules hold for the table: ParseManifest refuses a repeated file, placeholder or label.
   Manifest m;
   m.converter = "picks";
@@ -2384,25 +2445,31 @@ static void TestPicksTable() {
   for (const Pick& p : kPicks) ++slots[{p.tpr, p.cat}];
   size_t found = 0;
   for (const Suit& s : picks) found += slots.count({s.body_tpr, s.body_cat});
-  CHECK(found == 34);  // the first 34; the other 312 are in the extra block (24 X040 + 228 Wave 1 + 41 Wave 2 + 19 Wave 3)
+  // The first 31 (the 34 of kPicks without Hitomi's vks_wi_b, Kokoro's vhe_on_c and Tina's vls_on_b, retired 2026-12-23); the
+  // other 336 are in the extra block (20 X040 + 228 Wave 1 + 41 Wave 2 + 19 Wave 3 + 28 Wave 4).
+  CHECK(found == 31);
   size_t in_block = 0;
   for (const Suit& s : picks) in_block += extra::IsExtraPair(s.body_tpr, s.body_cat);
-  CHECK(in_block == 312);
-  // Per girl, as the full 346-suit catalogue has them.
+  CHECK(in_block == 336);
+  // Per girl, as the full 367-suit catalogue has them (Wave 4: Hitomi +5, Lei Fang +2, Kokoro, Ayane and Lisa +7 each).
   std::map<int, int> per;
   for (const Suit& s : picks) ++per[s.character];
-  CHECK(per[5] == 42 && per[13] == 41 && per[21] == 37 && per[10] == 46 && per[7] == 39 && per[15] == 28 &&
-        per[20] == 38 && per[12] == 33 && per[1] == 42);
-  // Pinned for a run with no real manifest: the SHA-1 of the table's own lines (first 58 legacy rows keep their
-  // 9d58585c... pin; all 346 rows pin to a8ac250b...).
-  std::string lines58, lines;
+  CHECK(per[5] == 41 && per[13] == 48 && per[21] == 41 && per[10] == 51 && per[7] == 39 && per[15] == 34 &&
+        per[20] == 37 && per[12] == 35 && per[1] == 41);
+  // Pinned for a run with no real manifest: the SHA-1 of the table's own lines (the 51 legacy rows, the 339 before Wave 4,
+  // which it may only add to, then all 367, computed outside this program from the header's rows). The first two were
+  // computed outside this program, from the 346-row table's lines (whose own pins, 9d58585c... for 58 rows and a8ac250b...
+  // for 346, that computation reproduced) with the seven retired suits' lines taken out: no other line changed.
+  std::string lines51, lines339, lines;
   for (size_t i = 0; i < picks.size(); ++i) {
     const std::string line = FormatSuitLine(picks[i]);
-    if (i < 58) lines58 += line;
+    if (i < 51) lines51 += line;
+    if (i < 339) lines339 += line;
     lines += line;
   }
-  CHECK(doa4::gamefiles::Sha1Hex(lines58.data(), lines58.size()) == "9d58585c6bf8889050aa776d3f0d8175f86c973b");
-  CHECK(doa4::gamefiles::Sha1Hex(lines.data(), lines.size()) == "a8ac250beb585bc33a491712840590b5f89bfb90");
+  CHECK(doa4::gamefiles::Sha1Hex(lines51.data(), lines51.size()) == "7c04e9ebcb0eb5aeb8c4f57691162523e0d7024c");
+  CHECK(doa4::gamefiles::Sha1Hex(lines339.data(), lines339.size()) == "2766d9f0ae847b71799da6ba40a4bbe50edeaa47");
+  CHECK(doa4::gamefiles::Sha1Hex(lines.data(), lines.size()) == "98b46120679837df8722024cd72fc9b2800fb779");
   // The instrument can see each field: one change each, every one named.
   const std::vector<Suit> base = picks;
   CHECK(DifferenceFromPicks(base).empty());
@@ -2425,7 +2492,9 @@ static void TestPicksTable() {
 
 // picks_extra_rows (X040 Task 10c): rows 0-33 are the base commit's (8d24422, copied by script from git show, not from the
 // table under test), so no existing costume moves; rows 34-57 are appended records on files 1640 + 2i and 1641 + 2i, with
-// the head part pairs, girls, designs and colours of the recon table the files were numbered by.
+// the head part pairs, girls, designs and colours of the recon table the files were numbered by. The seven rows of another
+// girl's suit (retired 2026-12-23) stay written out here, marked by kRetiredHere: the check walks the table past them, so it
+// also shows that taking them out moved no other suit's file number.
 static const picks::Row kOldRows[] = {
     {5, 7, 269, 270, 509, 510, "vks_ch_d", 0},
     {5, 8, 271, 272, 509, 510, "vks_cs_a", 0},
@@ -2493,39 +2562,163 @@ static const struct {
     {1, kNoPart, kNoPart, "vtn_sp_e", 2},
     {1, kNoPart, kNoPart, "vtn_tk_b", 1},
 };
+static const struct {
+  int character;
+  const char* design;
+  int colour;
+} kRetiredHere[] = {{21, "vks_wi_b", 0}, {10, "vhe_on_c", 0}, {1, "vls_on_b", 1}, {5, "vle_hn_a", 0},
+                    {10, "vhe_on_l", 0}, {15, "vay_wi_c", 1}, {20, "vtn_on_m", 1}};
+static bool RetiredHere(int character, const std::string& design, int colour) {
+  for (const auto& r : kRetiredHere) {
+    if (r.character == character && design == r.design && r.colour == colour) return true;
+  }
+  return false;
+}
 static void TestPicksExtraRows() {
-  static_assert(std::size(kOldRows) == 34 && std::size(kExtraRows) == 24);
+  static_assert(std::size(kOldRows) == 34 && std::size(kExtraRows) == 24 && std::size(kRetiredHere) == 7);
   const size_t rows = std::size(picks::kRows);
-  CHECK(rows == 346);  // picks_extra_rows (34 retail + 24 X040 + 228 Wave 1 + 41 Wave 2 + 19 Wave 3)
-  size_t old_same = 0, extra_same = 0, wave12_ok = 0;
-  for (size_t i = 0; i < 34 && i < rows; ++i) {
-    const picks::Row &r = picks::kRows[i], &o = kOldRows[i];
+  CHECK(rows == 367);  // picks_extra_rows (31 retail + 20 X040 + 228 Wave 1 + 41 Wave 2 + 19 Wave 3 + 28 Wave 4)
+  size_t old_same = 0, extra_same = 0, wave12_ok = 0, retired = 0;
+  size_t at = 0;  // the table's row; kOldRows and kExtraRows also hold the retired ones, which it has not
+  for (size_t i = 0; i < 34 && at < rows; ++i) {
+    const picks::Row& o = kOldRows[i];
+    if (RetiredHere(o.character, o.design, o.colour)) {
+      ++retired;
+      continue;
+    }
+    const picks::Row& r = picks::kRows[at];
     const bool same = r.character == o.character && r.own_model == o.own_model && r.body_tpr == o.body_tpr &&
                       r.body_cat == o.body_cat && r.part_tpr == o.part_tpr && r.part_cat == o.part_cat &&
                       std::string(r.design) == o.design && r.colour == o.colour;
-    if (!same) std::printf("  (picks_extra_rows: row %zu, %s, is not the base commit's)\n", i, r.design);
+    if (!same) std::printf("  (picks_extra_rows: row %zu, %s, is not the base commit's)\n", at, r.design);
     old_same += same;
+    ++at;
   }
-  for (size_t i = 0; i < 24 && 34 + i < rows; ++i) {
-    const picks::Row& r = picks::kRows[34 + i];
+  CHECK(at == 31);
+  for (size_t i = 0; i < 24 && at < rows; ++i) {
     const auto& e = kExtraRows[i];
+    if (RetiredHere(e.character, e.design, e.colour)) {
+      ++retired;
+      continue;
+    }
+    const picks::Row& r = picks::kRows[at];
     const bool same = r.character == e.character && r.own_model == -1 && r.body_tpr == 1640 + 2 * i &&
                       r.body_cat == 1641 + 2 * i && r.part_tpr == e.part_tpr && r.part_cat == e.part_cat &&
                       std::string(r.design) == e.design && r.colour == e.colour;
-    if (!same) std::printf("  (picks_extra_rows: row %zu, %s c%d, differs)\n", 34 + i, r.design, r.colour);
+    if (!same) std::printf("  (picks_extra_rows: row %zu, %s c%d, differs)\n", at, r.design, r.colour);
     extra_same += same;
+    ++at;
   }
-  for (size_t i = 58; i < rows; ++i) {
+  CHECK(at == 51 && retired == 7);
+  for (size_t i = 51; i < rows; ++i) {
     const picks::Row& r = picks::kRows[i];
-    const uint16_t want_tpr = uint16_t(1688 + 2 * (i - 58));
+    const uint16_t want_tpr = uint16_t(1688 + 2 * (i - 51));
     const bool ok = r.own_model == -1 && r.body_tpr == want_tpr && r.body_cat == want_tpr + 1 &&
                     extra::IsExtraPair(r.body_tpr, r.body_cat);
     wave12_ok += ok;
   }
-  std::printf("picks_extra_rows: %zu/34 old rows, %zu/24 extra rows, %zu/288 Wave 1-3 rows\n", old_same, extra_same, wave12_ok);
-  CHECK(old_same == 34);     // picks_extra_rows
-  CHECK(extra_same == 24);   // picks_extra_rows
-  CHECK(wave12_ok == 288);   // Wave 1-3 rows (files 1688..2263)
+  std::printf("picks_extra_rows: %zu/31 old rows, %zu/20 extra rows, %zu/316 Wave 1-4 rows\n", old_same, extra_same, wave12_ok);
+  CHECK(old_same == 31);     // picks_extra_rows
+  CHECK(extra_same == 20);   // picks_extra_rows
+  CHECK(wave12_ok == 316);   // Wave 1-4 rows (files 1688..2319)
+}
+
+// The user's two rules of 2026-12-23. A suit in the table is on the girl whose code its design starts with, and the seven
+// that were not are exactly picks::kRetired, so an old import's copies are recognised. The one exception is DOAX2's own:
+// it sells the Chinese dress and the sailor uniform to every girl, one file per body type, named for one girl of it.
+// kShared is the shop table's list of who else wears which file (items 228-232 and 203-204), and its rows are the last
+// ones, in this order, each file name ending in the wearer's code.
+static const struct {
+  int character;
+  const char *design, *wearer;
+  int colours;
+} kShared[] = {
+    {13, "vks_on_p", "vay", 5}, {13, "vks_sk_f", "vay", 2},  // Ayane: Kasumi's body type
+    {21, "vle_on_i", "vht", 5},                             // Hitomi: Lei Fang's
+    {10, "vle_on_i", "vco", 5}, {10, "vht_sk_k", "vco", 2},  // Kokoro: Lei Fang's and Hitomi's
+    {15, "vhe_on_r", "vls", 5}, {15, "vhe_sk_i", "vls", 2},  // Lisa: Helena's
+    {12, "vht_sk_k", "vle", 2},                             // Lei Fang: Hitomi's
+};
+static void TestPicksOnlyHerOwn() {
+  const std::map<int, std::string> prefix = {{5, "vks"}, {13, "vay"}, {21, "vht"}, {10, "vco"}, {7, "vhe"},
+                                             {15, "vls"}, {20, "vcr"}, {12, "vle"}, {1, "vtn"}};
+  size_t own = 0;
+  for (size_t i = 0; i < std::size(picks::kRows); ++i) {
+    const picks::Row& r = picks::kRows[i];
+    CHECK(!picks::IsRetired(r.character, r.design, r.colour));
+    if (i >= 339) continue;
+    const auto it = prefix.find(r.character);
+    const bool ok = it != prefix.end() && std::string(r.design).substr(0, 3) == it->second;
+    if (!ok) std::printf("  (picks_only_her_own: charId %d has %s c%d)\n", r.character, r.design, r.colour);
+    own += ok;
+  }
+  CHECK(own == 339);
+  size_t at = 339, shared = 0;
+  for (const auto& w : kShared) {
+    CHECK(prefix.at(w.character) == w.wearer);
+    for (int c = 0; c < w.colours; ++c, ++at) {
+      CHECK(at < std::size(picks::kRows));
+      if (at >= std::size(picks::kRows)) return;
+      const picks::Row& r = picks::kRows[at];
+      const bool ok = r.character == w.character && std::string(r.design) == w.design && r.colour == c && r.file_tag &&
+                      std::string(r.file_tag) == w.wearer;
+      if (!ok) std::printf("  (picks_only_her_own: row %zu is charId %d %s c%d)\n", at, r.character, r.design, r.colour);
+      shared += ok;
+      // The design's own girl has the same colour, under the file name with no wearer's code.
+      size_t owner = 0;
+      for (const picks::Row& o : picks::kRows) {
+        owner += prefix.at(o.character) == std::string(w.design).substr(0, 3) && std::string(o.design) == w.design &&
+                 o.colour == c && !o.file_tag;
+      }
+      CHECK(owner == 1);
+    }
+  }
+  CHECK(shared == 28 && at == std::size(picks::kRows));
+  std::set<std::string> names;  // no two suits share a file name
+  for (const Suit& s : PickSuits()) names.insert(s.tpr.name);
+  CHECK(names.size() == 367);
+  CHECK(std::size(picks::kRetired) == 7);
+  for (const auto& r : kRetiredHere) {
+    CHECK(picks::IsRetired(uint32_t(r.character), r.design, r.colour));
+    CHECK(!picks::IsRetired(uint32_t(r.character), r.design, r.colour + 1));  // another colour of it is not
+    CHECK(!picks::IsRetired(6, r.design, r.colour));                          // nor the suit on another girl
+  }
+}
+
+// The order inside a girl's DOAX2 list, bottom up: sailor uniform, Chinese dress, animal suit; the rest above, class
+// kSwimsuit. Every girl has exactly one of each, the animal suits written out here from the suits' own pictures.
+static void TestPicksListClasses() {
+  using picks::ListClass;
+  CHECK(ListClass::kSwimsuit < ListClass::kAnimal && ListClass::kAnimal < ListClass::kChineseDress &&
+        ListClass::kChineseDress < ListClass::kSailor);
+  struct Want {
+    int character;
+    const char *animal, *dress, *sailor;
+  };
+  const Want want[] = {
+      {5, "vks_cs_a", "vks_on_p", "vks_sk_f"},  // Kasumi: rabbit
+      {13, "vay_cs_b", "vks_on_p", "vks_sk_f"},  // Ayane: raccoon dog
+      {21, "vht_cs_f", "vle_on_i", "vht_sk_k"},  // Hitomi: bear
+      {10, "vco_cs_i", "vle_on_i", "vht_sk_k"},  // Kokoro: fox
+      {7, "vhe_cs_d", "vhe_on_r", "vhe_sk_i"},  // Helena: white cat
+      {15, "vls_cs_h", "vhe_on_r", "vhe_sk_i"},  // Lisa: leopard
+      {20, "vcr_cs_g", "vcr_on_u", "vcr_sk_l"},  // Christie: grey leopard
+      {12, "vle_cs_c", "vle_on_i", "vht_sk_k"},  // Lei Fang: panda
+      {1, "vtn_cs_e", "vtn_on_s", "vtn_sk_j"},  // Tina: black cat
+  };
+  for (const Want& w : want) {
+    std::map<ListClass, std::set<std::string>> has;
+    for (const picks::Row& r : picks::kRows) {
+      if (r.character == w.character) has[picks::ListClassOf(r.design)].insert(r.design);
+    }
+    const auto only = [](const char* d) { return std::set<std::string>{d}; };
+    CHECK(has[ListClass::kAnimal] == only(w.animal));
+    CHECK(has[ListClass::kChineseDress] == only(w.dress));
+    CHECK(has[ListClass::kSailor] == only(w.sailor));
+    CHECK(has[ListClass::kSwimsuit].size() >= 9);
+  }
+  CHECK(picks::ListClassOf("vco_cs_j") == ListClass::kSwimsuit);  // a "cs" suit that is no animal
+  CHECK(picks::ListClassOf("vtn_on_m") == ListClass::kSwimsuit);  // Tina's bunny-girl suit
 }
 
 // Env-gated, as the disc's checks are: DOA4_SUITS_MANIFEST_REAL=<a real import's manifest.txt>.
@@ -2598,23 +2791,23 @@ static void TestImportChecksum() {
   CHECK(IsPick(s2));
 }
 
-// picks_checksum (X040 Task 10c): an extra suit is part of what makes two imports the same: (a) the first 34, (b) those and
-// extra 34, (c) those and extras 34 and 35 are three checksums, and (c) with extra 35 left out is (b). Every value comes from
+// picks_checksum (X040 Task 10c): an extra suit is part of what makes two imports the same: (a) the first 31, (b) those and
+// extra 31, (c) those and extras 31 and 32 are three checksums, and (c) with extra 32 left out is (b). Every value comes from
 // the code under test; only equality and inequality are asserted.
 static void TestPicksChecksum() {
-  const bool have = PickSuits().size() >= 36;
+  const bool have = PickSuits().size() >= 33;
   CHECK(have);  // picks_checksum: the table holds extra suits
   if (!have) return;
   const auto held = [](size_t i) { return PickWithFiles(i, Content(int(300 + 2 * i), 64), Content(int(301 + 2 * i), 64)); };
   std::vector<Suit> a;
-  for (size_t i = 0; i < 34; ++i) a.push_back(held(i));
+  for (size_t i = 0; i < 31; ++i) a.push_back(held(i));
   std::vector<Suit> b = a, c = a;
-  b.push_back(held(34));
-  c.push_back(held(34));
-  c.push_back(held(35));
+  b.push_back(held(31));
+  c.push_back(held(31));
+  c.push_back(held(32));
   std::set<std::string> hashes;  // precondition: no two files of the fixture hold the same bytes
   for (const Suit& s : c) hashes.insert({s.tpr.sha1, s.cat.sha1});
-  CHECK(hashes.size() == 72);
+  CHECK(hashes.size() == 66);
   const std::string sa = ImportChecksum(StatusOf(a)), sb = ImportChecksum(StatusOf(b)), sc = ImportChecksum(StatusOf(c));
   CHECK(sa.size() == 40 && sb.size() == 40 && sc.size() == 40);
   CHECK(sa != sb);  // picks_checksum: an extra suit more
@@ -2671,7 +2864,7 @@ static void TestSessionFilesAndGuard() {
   };
   const doa4::costumes::ApplyResult ra = build(with_files), rb = build(no_files);
   CHECK(with_files.bytes == no_files.bytes);  // the tables, byte for byte, whatever each PC holds
-  CHECK(ra.applied.size() == 346 && rb.applied.size() == 346);
+  CHECK(ra.applied.size() == 367 && rb.applied.size() == 367);
 
   doa4::costumes::GuardState ga = ra.guard, gb = rb.guard;
   CHECK(MarkEmptySlots(&ga, with_files.guest, w.game, overlays).empty());
@@ -2723,7 +2916,7 @@ static void TestLoadImportKasumiSplitOverride() {
   doa4::costumes::WriteSuitSplits(patched_split.guest);
   CHECK(patched_split.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kKasumiCharacter) == 0xE00000u);
   CHECK(patched_split.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kLeifangCharacter) == 0xE00000u);
-  CHECK(patched_split.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kAyaneCharacter) == 0xA00000u);
+  CHECK(patched_split.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kAyaneCharacter) == 0xE00000u);
   CHECK(patched_split.guest.ReadBe32(doa4::costumes::kSplitTable + 8 * doa4::costumes::kChristieCharacter) == 0xE00000u);
   const ImportStatus s_patched = LoadImport(w.import, w.game, patched_split.guest);
   CHECK(s_patched.suits.size() == 5 && s_patched.skipped.empty());
@@ -2753,12 +2946,15 @@ class SparseFillSource final : public doa4::afs::Source {
   uint8_t fill_;
 };
 
-static void TestExtraBlockRange624() {
-  CHECK(extra::kFiles == 624);
+static void TestExtraBlockRange680() {
+  CHECK(extra::kFiles == 680);
   CHECK(extra::IsExtraPair(1688, 1689));
-  CHECK(extra::IsExtraPair(2262, 2263));
-  CHECK(!extra::IsExtraPair(2264, 2265));
-  CHECK(extra::SecondTable().size() == 624 * 4);
+  CHECK(extra::IsExtraPair(2262, 2263) && extra::IsExtraPair(2264, 2265));  // the block's old end is inside it
+  CHECK(extra::IsExtraPair(2318, 2319));
+  CHECK(!extra::IsExtraPair(2320, 2321));
+  CHECK(extra::SecondTable().size() == 680 * 4);
+  // The accessories' own files start after the block.
+  CHECK(extra::kDynamicDefaultFirst == 2320 && extra::kFirst + extra::kFiles == extra::kDynamicDefaultFirst);
 }
 
 static void TestPicksFileTag() {
@@ -2981,6 +3177,8 @@ int main() {
   TestManifestSizeLimit();
   TestPicksTable();
   TestPicksExtraRows();
+  TestPicksOnlyHerOwn();
+  TestPicksListClasses();
   TestPicksAgainstRealManifest();
   TestImportChecksum();
   TestPicksChecksum();
@@ -2994,7 +3192,7 @@ int main() {
   TestBlockNoSuitsHeld();
   TestBlockWrongEntryCount();
   TestBlockOffRefused();
-  TestExtraBlockRange624();
+  TestExtraBlockRange680();
   TestPicksFileTag();
   TestMarkEmptySlotsPast4GiB();
   TestChroneOverlay327SuitsAndDoa2uPast4GiB();
@@ -3002,6 +3200,7 @@ int main() {
   if (const std::optional<doa4_test::CostumeImage> image = doa4_test::LoadCostumeImage(&why)) {
     g_image = &*image;
     TestLoadsTwo();
+    TestLoadsPacked();
     TestConverterWordRead();
     TestFingerprintIsCanonical();
     TestKnownChecksums();

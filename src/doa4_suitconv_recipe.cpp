@@ -1,6 +1,6 @@
 // Suit converter (Plan 2): the recipe tables. See doa4_suitconv_recipe.h. The rows hold the per-suit and per-girl
-// tables, the reference converter's bust strengths, and the verified cross-platform Level::kX044 (proto-4a / all 346)
-// output sizes and SHA-1s (346 suits). Python's file names are in comments.
+// tables, the reference converter's bust strengths, and the verified cross-platform Level::kX046 (proto-4d / all 367)
+// output sizes and SHA-1s (367 suits). Python's file names are in comments.
 
 #include "doa4_suitconv_fp.h"
 
@@ -53,11 +53,11 @@ constexpr GirlRecipe kGirls[] = {
     {"vay", 13, 10,
      {ArcId::kChrtwo, 116, 6625280, "43e8ed7c4e27303e70b7b768a2ce6c4cc97497fc"}, {ArcId::kChrtwo, 117, 704096, "bd684cd14799e2f29bce2c26e45756b305ee379b"},
      {ArcId::kChrtwo, 116, 6625280, "43e8ed7c4e27303e70b7b768a2ce6c4cc97497fc"}, {ArcId::kChrtwo, 117, 704096, "bd684cd14799e2f29bce2c26e45756b305ee379b"},
-     0xE00000, 0x200000, false, false, false, false},
+     0x1200000, 0x200000, false, false, false, false},
     {"vht", 21, 16,
      {ArcId::kChrthree, 72, 10311680, "6a6711bcc58a209c4dfdf5ac7a8292da087f7024"}, {ArcId::kChrthree, 73, 850832, "cc96e226f8930173a169e80865ad256198eaede5"},
      {ArcId::kChrthree, 72, 10311680, "6a6711bcc58a209c4dfdf5ac7a8292da087f7024"}, {ArcId::kChrthree, 73, 850832, "cc96e226f8930173a169e80865ad256198eaede5"},
-     0xE00000, 0x200000, false, false, false, false},
+     0x1200000, 0x200000, false, false, false, false},
     {"vco", 10, 6,
      {ArcId::kChrtwo, 40, 7481344, "dde5c97bd82900ab8aa1b6bb9af615b99e1eaf7c"}, {ArcId::kChrtwo, 41, 1129760, "5619b013e65fcaf721180232fbbcb18f96f6493c"},
      {ArcId::kChrtwo, 40, 7481344, "dde5c97bd82900ab8aa1b6bb9af615b99e1eaf7c"}, {ArcId::kChrtwo, 41, 1129760, "5619b013e65fcaf721180232fbbcb18f96f6493c"},
@@ -197,6 +197,19 @@ std::span<const EntryRef> FixDiscEntries() { return kFixDiscEntries; }
 std::span<const EntryRef> CheckedDiscEntries() { return kCheckedDiscEntries; }
 std::span<const EntryRef> CheckedGameEntries() { return kCheckedGameEntries; }
 std::span<const SuitFix> SuitFixes() { return kSuitFixes; }
+namespace {
+constexpr ClothFix kClothFixes[] = {
+    {"vks_on_o", true, nullptr, true},   // the babydoll's 18 x 6 sheet; the generated cloth and skirt_k1 stay below kX046
+    {"vay_sk_d", true, "", true},        // the denim skirt's 19 x 6 sheet and its two hip chains, not DOA4's aya03 sheet
+    {"vco_cs_j", false, "", false},      // the two upper-arm chains; thigh colliders at the authored radius
+};
+}  // namespace
+std::span<const ClothFix> ClothFixes() { return kClothFixes; }
+const ClothFix* ClothFixFor(std::string_view design) {
+  for (const ClothFix& f : kClothFixes)
+    if (design == f.design) return &f;
+  return nullptr;
+}
 const SuitFix& FixFor(const SuitRecipe& suit) {
   const std::string_view g = suit.girl ? suit.girl : "";
   const std::string_view d = suit.design ? suit.design : "";

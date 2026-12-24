@@ -920,7 +920,23 @@ AccChunk ConvertAccessory(std::span<const uint8_t> doax2_tpr,
           be::PackIntoU32(mm, 0x18u, 3u);
           be::PackIntoU32(mm, 0x30u, 0x34u);
         } else if (shader_id == 0x33u) {
+          // DOAX2 shader 0x33 ignores SpeqObjCol and ships with specular (1,1,1) / power 0.0
+          // plus stage 0/1 usage 0 (feet_013 sneakers, head_022..025 Morning Glory). On DOA4
+          // 0x34, power 0 blows out to pure flat white; zero specular and set power 50 + usage 1.
           be::PackIntoU32(mm, 0x30u, 0x34u);
+          const uint32_t mat_off = mrd.U32(0x20);
+          if (mat_off != 0u && uint64_t(mat_off) + 0x34u <= mm.size()) {
+            be::PackIntoU32(mm, static_cast<size_t>(mat_off) + 0x20u, 0u);
+            be::PackIntoU32(mm, static_cast<size_t>(mat_off) + 0x24u, 0u);
+            be::PackIntoU32(mm, static_cast<size_t>(mat_off) + 0x28u, 0u);
+            be::PackIntoU32(mm, static_cast<size_t>(mat_off) + 0x30u, std::bit_cast<uint32_t>(50.0f));
+          }
+          for (uint32_t k = 0; k < 2u && k < nst; ++k) {
+            const size_t usage_at = static_cast<size_t>(stage_base) + size_t(k) * 0x40u + 4u;
+            if (usage_at + 4u <= mm.size() && be::Reader(mm).U32(static_cast<int64_t>(usage_at)) == 0u) {
+              be::PackIntoU32(mm, usage_at, 1u);
+            }
+          }
         }
       }
       dst_meshes.push_back(std::move(mm));

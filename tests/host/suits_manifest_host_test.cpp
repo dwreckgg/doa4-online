@@ -125,7 +125,7 @@ static void TestRejects() {
   ExpectError(kHead + Swap("suit 5 ", "suit +5 ") + "\n", "line 3: bad character '+5'");
   ExpectError(kHead + Swap("own:7", "own:x") + "\n", "line 3: model must be own:N or append, not 'own:x'");
   ExpectError(kHead + Swap("own:7", "own:256") + "\n", "not 'own:256'");
-  ExpectError(kHead + Swap(" 269 270 ", " 2264 270 ") + "\n", "line 3: bad body file number '2264'");
+  ExpectError(kHead + Swap(" 269 270 ", " 2320 270 ") + "\n", "line 3: bad body file number '2320'");
   ExpectError(kHead + Swap(" 509 510 ", " - 510 ") + "\n", "line 3: head part must be two file numbers or - -");
   ExpectError(kHead + Swap("vks_ch_d", "VKS_CH_D") + "\n", "line 3: bad design name 'VKS_CH_D'");
   ExpectError(kHead + Swap(" vks_ch_d 0 ", " vks_ch_d 10 ") + "\n", "line 3: bad colour '10'");
@@ -293,7 +293,7 @@ static std::string WithBody(const std::string& pair) {
   return kHead + Swap("own:7 269 270 ", "append " + pair + " ") + "\n";
 }
 
-// manifest_extra_numbers: the extra swimsuits' block (files 1640-2263, doa4_suits_extra.h) is accepted as body numbers and
+// manifest_extra_numbers: the extra swimsuits' block (files 1640-2319, doa4_suits_extra.h) is accepted as body numbers and
 // one past it is not; part numbers stay below 1640; a block number is used once. Numbers are checked one at a time here, so
 // a pair CheckSuit refuses (1639/1640) parses.
 static void TestManifestExtraNumbers() {
@@ -303,13 +303,13 @@ static void TestManifestExtraNumbers() {
   CHECK(first.manifest && ParseManifest(FormatManifest(*first.manifest)).manifest == first.manifest);
   const ParseResult mid = ParseManifest(WithBody("1688 1689"));
   CHECK(OnlySuit(mid) && OnlySuit(mid)->body_tpr == 1688 && OnlySuit(mid)->body_cat == 1689);
-  const ParseResult last = ParseManifest(WithBody("2262 2263"));
-  CHECK(OnlySuit(last) && OnlySuit(last)->body_tpr == 2262 && OnlySuit(last)->body_cat == 2263);
+  const ParseResult last = ParseManifest(WithBody("2318 2319"));
+  CHECK(OnlySuit(last) && OnlySuit(last)->body_tpr == 2318 && OnlySuit(last)->body_cat == 2319);
   const ParseResult across = ParseManifest(WithBody("1639 1640"));
   CHECK(OnlySuit(across) && OnlySuit(across)->body_tpr == 1639 && OnlySuit(across)->body_cat == 1640);
   // One past the block, in either place.
-  CHECK(ErrorOf(WithBody("2264 2265")) == "line 3: bad body file number '2264'");
-  CHECK(ErrorOf(WithBody("2262 2264")) == "line 3: bad body file number '2264'");
+  CHECK(ErrorOf(WithBody("2320 2321")) == "line 3: bad body file number '2320'");
+  CHECK(ErrorOf(WithBody("2318 2320")) == "line 3: bad body file number '2320'");
   // The head part's bound does not move: 1639 is its last number, 1640 is refused in either place.
   const ParseResult part = ParseManifest(kHead + Swap(" 509 510 ", " 1639 1638 ") + "\n");
   CHECK(OnlySuit(part) && OnlySuit(part)->part_tpr == 1639 && OnlySuit(part)->part_cat == 1638);

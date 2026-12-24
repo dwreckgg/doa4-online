@@ -92,6 +92,9 @@ struct Chain {
     const core::Part* part = nullptr;
   };
   std::optional<Anchor> anchor;
+  // A one-joint chain without vertex lists whose target word names a whole object in its high half (the game turns the
+  // object about its node). Prep writes the lists that move the same vertices the same way.
+  bool node_target = false;
 };
 struct PlanEntry {
   Chain c;
@@ -151,13 +154,22 @@ std::vector<uint8_t> Build(const Plan& plan, const std::vector<std::optional<cor
                            const core::PyDict<int64_t, int64_t>& chan2id, const core::Model& body, const core::Maps& maps,
                            bool rest_pull);
 
+// How BuildSection adapts a kind-2 sheet. The defaults are kX044's; kX046 sets authored.
+struct SheetTuning {
+  // Closed skirt rings keep DOAX2's own cinch (the lateral chord limit as a share of the rest chord) and its flare, inertia
+  // and step coefficients. Off: the ring opens to at least 98 % of the rest chord and coefficients 2, 4 and 9 are raised to
+  // 0.55, 0.020 and 0.012, which made fitted skirts stand off the body.
+  bool authored = false;
+  bool thigh_margin = true;  // the extra 8 mm on the main thigh colliders
+};
+
 // Build a .cat +8 physics section from optional kind-1 chains and/or optional kind-2 sheets. When sheets is null/empty,
 // matches Build(*chains, ...) byte-for-byte.
 std::vector<uint8_t> BuildSection(const Plan* chains, const SheetPlan* sheets,
                                   const std::vector<std::optional<core::Object>>& objects,
                                   const std::vector<tpr::ObjGeo>& geos, const core::PyDict<int64_t, core::Vec3>& bind4,
                                   const core::PyDict<int64_t, int64_t>& chan2id, const core::Model& body,
-                                  const core::Maps& maps, bool rest_pull);
+                                  const core::Maps& maps, bool rest_pull, const SheetTuning& tuning = {});
 
 // merge(head_section, chain_section, ref_cat) (Tina: rule H1's head physics plus the chains): one section.
 std::vector<uint8_t> MergeHead(std::span<const uint8_t> head, std::span<const uint8_t> chain,

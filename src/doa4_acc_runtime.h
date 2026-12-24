@@ -44,6 +44,13 @@ struct RuntimeStats {
 // Present-but-corrupt folder leaves RuntimeActive() == false and returns false with *note set.
 bool InitializeRuntime(const std::filesystem::path& user_data_root, std::string* note);
 
+// True when the accessory folder is imported and loaded (independent of the user's Extras toggle).
+bool RuntimeLoaded();
+// Live user toggle from Esc -> Extras (doa4_doax2_accessories, default true).
+// When false, Level 3 picker and accessory splicing are suppressed locally and online while DOAX2 swimsuits stay usable.
+bool AccessoriesEnabled();
+void SetAccessoriesEnabled(bool enabled);
+// True when accessories are both loaded and enabled by the user toggle.
 bool RuntimeActive();
 std::string RuntimeChecksum();
 

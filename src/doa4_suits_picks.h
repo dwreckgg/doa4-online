@@ -1,10 +1,14 @@
-// The 58 picks, compiled in: what a session's costume tables hold, so a PC with no suit files builds the same bytes as a PC
-// with all of them (doa4_suits.h, "A session"). Design names and numbers only; no game data.
+// The 367 picks, compiled in: what a session's costume tables hold, so a PC with no suit files builds the same bytes as a PC
+// with all of them (doa4_suits.h, "A session"). Design names and numbers only; no game data. Every row is a suit its girl
+// wears in DOAX2: the seven copies of another girl's suit (kRetired) were taken out with converter proto-4c, and their file
+// numbers stay unused so that no other suit's numbers moved. A dress or a sailor uniform DOAX2 sells to every girl of one
+// body type is one file on its disc, named for one of them: the others' rows carry that name and a file_tag (Wave 4).
 //
-// One row per suit, in costume order per character: charId; her empty model record to fill (own) or kAppend for a record
+// One row per suit. The order a player sees is ListClass's below, not the rows'. A row: charId; her empty model record to
+// fill (own) or kAppend for a record
 // appended past her block; the placeholder file pair the suit replaces; her head part's file pair (kNoPart: Tina's head is in
 // the body); the DOAX2 design and colour. The same fields as a manifest line without its file sizes and hashes. Kasumi's
-// vks_on_o is an append because her model 9 draws nothing. Rows 34-57 are the extra suits (files 1640-1687,
+// vks_on_o is an append because her model 9 draws nothing. Rows 31 and up are the extra suits (files 1640-2319,
 // doa4_suits_extra.h): always appended records, after every older row. suits_host_test
 // compares this table with a real manifest when DOA4_SUITS_MANIFEST_REAL names one.
 
@@ -32,7 +36,9 @@ struct Row {
   uint16_t part_tpr, part_cat;
   const char* design;
   int colour;
-  const char* file_tag = nullptr;  // non-null for cross-girl shared (design, colour): "<design>_<colour>_<file_tag>"
+  // Non-null: the files are "<design>_<colour>_<file_tag>". On the seven suits that once had a copy on another girl, kept so
+  // that an import made before proto-4c still matches its picks; and on the 28 shared costumes, where it is the wearer's code.
+  const char* file_tag = nullptr;
 };
 
 inline constexpr Row kRows[] = {
@@ -49,11 +55,9 @@ inline constexpr Row kRows[] = {
     {21, 4, 481, 482, 559, 560, "vht_cs_f", 0},
     {21, kAppend, 347, 348, 559, 560, "vht_sp_h", 0},
     {21, kAppend, 345, 346, 559, 560, "vht_on_e", 0},
-    {21, kAppend, 245, 246, 559, 560, "vks_wi_b", 0},
     // Kokoro
     {10, 2, 321, 322, 569, 570, "vco_cs_i", 0},
     {10, kAppend, 319, 320, 569, 570, "vco_sk_c", 0},
-    {10, 9, 335, 336, 569, 570, "vhe_on_c", 0},
     {10, 13, 343, 344, 569, 570, "vco_ch_f", 0},
     // Helena
     {7, 4, 295, 296, 585, 586, "vhe_cm_a", 0},
@@ -78,18 +82,15 @@ inline constexpr Row kRows[] = {
     {1, 5, 225, 226, kNoPart, kNoPart, "vtn_cs_e", 0},
     {1, kAppend, 431, 432, kNoPart, kNoPart, "vtn_ch_i", 0},
     {1, kAppend, 449, 450, kNoPart, kNoPart, "vtn_sh_c", 0},
-    {1, kAppend, 451, 452, kNoPart, kNoPart, "vls_on_b", 1},
     // The extra suits (0.4.0), files 1640-1687. Later suits may only be added after these rows and files.
     // Kasumi
     {5, kAppend, 1640, 1641, 509, 510, "vks_sp_d", 0},
     {5, kAppend, 1642, 1643, 509, 510, "vks_ch_d", 1},
-    {5, kAppend, 1644, 1645, 509, 510, "vle_hn_a", 0},
     // Hitomi
     {21, kAppend, 1646, 1647, 559, 560, "vht_sh_g", 2},
     {21, kAppend, 1648, 1649, 559, 560, "vht_on_e", 3},
     // Kokoro
     {10, kAppend, 1650, 1651, 569, 570, "vco_sh_f", 0},
-    {10, kAppend, 1652, 1653, 569, 570, "vhe_on_l", 0},
     {10, kAppend, 1654, 1655, 569, 570, "vco_ch_f", 1},
     {10, kAppend, 1656, 1657, 569, 570, "vco_ch_f", 2},
     // Helena
@@ -97,13 +98,11 @@ inline constexpr Row kRows[] = {
     {7, kAppend, 1660, 1661, 585, 586, "vhe_cm_a", 1},
     {7, kAppend, 1662, 1663, 591, 592, "vhe_cs_d", 0},
     // Lisa
-    {15, kAppend, 1664, 1665, 545, 546, "vay_wi_c", 1},
     {15, kAppend, 1666, 1667, 545, 546, "vls_tk_a", 2},
     {15, kAppend, 1668, 1669, 545, 546, "vls_tk_a", 1},
     // Christie
     {20, kAppend, 1670, 1671, 557, 558, "vcr_sp_c", 0},
     {20, kAppend, 1672, 1673, 557, 558, "vcr_hn_c", 0},
-    {20, kAppend, 1674, 1675, 557, 558, "vtn_on_m", 1},
     // Leifang
     {12, kAppend, 1676, 1677, 517, 518, "vle_tk_c", 1},
     {12, kAppend, 1678, 1679, 517, 518, "vle_sh_b", 1},
@@ -112,7 +111,7 @@ inline constexpr Row kRows[] = {
     {1, kAppend, 1682, 1683, kNoPart, kNoPart, "vtn_on_y", 0},
     {1, kAppend, 1684, 1685, kNoPart, kNoPart, "vtn_sp_e", 2},
     {1, kAppend, 1686, 1687, kNoPart, kNoPart, "vtn_tk_b", 1},
-    // Wave 1 suits (rows 58-285, files 1688-2143): 104 missing colourways + 124 clean-design variants.
+    // Wave 1 suits (files 1688-2143): 104 missing colourways + 124 clean-design variants.
     // Kasumi
     {5, kAppend, 1688, 1689, 509, 510, "vks_ch_d", 2},
     {5, kAppend, 1690, 1691, 509, 510, "vks_cm_b", 0},
@@ -350,7 +349,7 @@ inline constexpr Row kRows[] = {
     {1, kAppend, 2138, 2139, kNoPart, kNoPart, "vtn_tk_e", 0},
     {1, kAppend, 2140, 2141, kNoPart, kNoPart, "vtn_tk_e", 1},
     {1, kAppend, 2142, 2143, kNoPart, kNoPart, "vtn_tk_e", 2},
-    // Wave 2 suits (rows 286-326, files 2144-2225): 41 authored-cloth variants across 13 designs.
+    // Wave 2 suits (files 2144-2225): 41 authored-cloth variants across 13 designs.
     // Kasumi
     {5, kAppend, 2144, 2145, 509, 510, "vks_on_p", 0},
     {5, kAppend, 2146, 2147, 509, 510, "vks_on_p", 1},
@@ -399,7 +398,7 @@ inline constexpr Row kRows[] = {
     {1, kAppend, 2220, 2221, kNoPart, kNoPart, "vtn_on_s", 4},
     {1, kAppend, 2222, 2223, kNoPart, kNoPart, "vtn_sk_j", 0},
     {1, kAppend, 2224, 2225, kNoPart, kNoPart, "vtn_sk_j", 1},
-    // Wave 3 suits (rows 327-345, files 2226-2263): final 19 variants across 6 designs (346 swimsuits total).
+    // Wave 3 suits (files 2226-2263): final 19 variants across 6 designs (339 swimsuits total).
     // Kasumi
     {5, kAppend, 2226, 2227, 509, 510, "vks_hn_d", 0},
     {5, kAppend, 2228, 2229, 509, 510, "vks_hn_d", 1},
@@ -422,7 +421,87 @@ inline constexpr Row kRows[] = {
     {12, kAppend, 2258, 2259, 517, 518, "vle_on_f", 0},
     {12, kAppend, 2260, 2261, 517, 518, "vle_on_f", 1},
     {12, kAppend, 2262, 2263, 517, 518, "vle_on_f", 2},
+    // Wave 4 suits (files 2264-2319): the Chinese dress (5 colours) and the sailor uniform (2) of the girls who wear another
+    // girl's file. DOAX2 keeps each as ONE shop item with five files, one per body type (items 228-232 and 203-204 of its item
+    // table): Kasumi and Ayane share vks_on_p / vks_sk_f, Helena and Lisa vhe_on_r / vhe_sk_i, Lei Fang, Hitomi and Kokoro
+    // vle_on_i / vht_sk_k; Tina and Christie have their own. The tag keeps their file names apart from the owner's.
+    // Ayane
+    {13, kAppend, 2264, 2265, 543, 544, "vks_on_p", 0, "vay"},
+    {13, kAppend, 2266, 2267, 543, 544, "vks_on_p", 1, "vay"},
+    {13, kAppend, 2268, 2269, 543, 544, "vks_on_p", 2, "vay"},
+    {13, kAppend, 2270, 2271, 543, 544, "vks_on_p", 3, "vay"},
+    {13, kAppend, 2272, 2273, 543, 544, "vks_on_p", 4, "vay"},
+    {13, kAppend, 2274, 2275, 543, 544, "vks_sk_f", 0, "vay"},
+    {13, kAppend, 2276, 2277, 543, 544, "vks_sk_f", 1, "vay"},
+    // Hitomi
+    {21, kAppend, 2278, 2279, 559, 560, "vle_on_i", 0, "vht"},
+    {21, kAppend, 2280, 2281, 559, 560, "vle_on_i", 1, "vht"},
+    {21, kAppend, 2282, 2283, 559, 560, "vle_on_i", 2, "vht"},
+    {21, kAppend, 2284, 2285, 559, 560, "vle_on_i", 3, "vht"},
+    {21, kAppend, 2286, 2287, 559, 560, "vle_on_i", 4, "vht"},
+    // Kokoro
+    {10, kAppend, 2288, 2289, 569, 570, "vle_on_i", 0, "vco"},
+    {10, kAppend, 2290, 2291, 569, 570, "vle_on_i", 1, "vco"},
+    {10, kAppend, 2292, 2293, 569, 570, "vle_on_i", 2, "vco"},
+    {10, kAppend, 2294, 2295, 569, 570, "vle_on_i", 3, "vco"},
+    {10, kAppend, 2296, 2297, 569, 570, "vle_on_i", 4, "vco"},
+    {10, kAppend, 2298, 2299, 569, 570, "vht_sk_k", 0, "vco"},
+    {10, kAppend, 2300, 2301, 569, 570, "vht_sk_k", 1, "vco"},
+    // Lisa
+    {15, kAppend, 2302, 2303, 545, 546, "vhe_on_r", 0, "vls"},
+    {15, kAppend, 2304, 2305, 545, 546, "vhe_on_r", 1, "vls"},
+    {15, kAppend, 2306, 2307, 545, 546, "vhe_on_r", 2, "vls"},
+    {15, kAppend, 2308, 2309, 545, 546, "vhe_on_r", 3, "vls"},
+    {15, kAppend, 2310, 2311, 545, 546, "vhe_on_r", 4, "vls"},
+    {15, kAppend, 2312, 2313, 545, 546, "vhe_sk_i", 0, "vls"},
+    {15, kAppend, 2314, 2315, 545, 546, "vhe_sk_i", 1, "vls"},
+    // Leifang
+    {12, kAppend, 2316, 2317, 517, 518, "vht_sk_k", 0, "vle"},
+    {12, kAppend, 2318, 2319, 517, 518, "vht_sk_k", 1, "vle"},
 };
+
+// The seven copies of another girl's suit that imports before proto-4c hold (the user's rule, 2026-12-23: a girl shows only
+// the suits she has in DOAX2). An old import's manifest still names them; both costume lists leave them out.
+struct Retired {
+  uint8_t character;
+  const char* design;
+  int colour;
+};
+inline constexpr Retired kRetired[] = {
+    {21, "vks_wi_b", 0},  // Hitomi in Kasumi's
+    {10, "vhe_on_c", 0},  // Kokoro in Helena's
+    {10, "vhe_on_l", 0},  // Kokoro in Helena's
+    {1, "vls_on_b", 1},   // Tina in Lisa's
+    {5, "vle_hn_a", 0},   // Kasumi in Lei Fang's
+    {15, "vay_wi_c", 1},  // Lisa in Ayane's
+    {20, "vtn_on_m", 1},  // Christie in Tina's
+};
+constexpr bool IsRetired(uint32_t character, std::string_view design, int colour) {
+  for (const Retired& r : kRetired) {
+    if (r.character == character && r.design == design && r.colour == colour) return true;
+  }
+  return false;
+}
+
+// Where a design stands in its girl's DOAX2 list (the user's order, 2026-12-23): her swimsuits in their own order, then her
+// animal suit (the DOAX2 suit with ears: every girl has exactly one), then the Chinese dress, then the sailor uniform.
+// Lists sort by it stably, so equal classes keep the order the rows give them.
+enum class ListClass : uint8_t { kSwimsuit, kAnimal, kChineseDress, kSailor };
+constexpr ListClass ListClassOf(std::string_view design) {
+  // The nine "cs" suits with an animal's ears (Kasumi's rabbit, Hitomi's bear, Lei Fang's panda, ...). vco_cs_j, Kokoro's
+  // white top and brown shorts, shares the letters and is no animal suit; nor is Tina's bunny-girl suit, vtn_on_m.
+  for (const char* d : {"vks_cs_a", "vay_cs_b", "vht_cs_f", "vco_cs_i", "vhe_cs_d", "vls_cs_h", "vcr_cs_g", "vle_cs_c",
+                        "vtn_cs_e"}) {
+    if (design == d) return ListClass::kAnimal;
+  }
+  for (const char* d : {"vks_on_p", "vle_on_i", "vhe_on_r", "vtn_on_s", "vcr_on_u"}) {
+    if (design == d) return ListClass::kChineseDress;
+  }
+  for (const char* d : {"vks_sk_f", "vht_sk_k", "vhe_sk_i", "vtn_sk_j", "vcr_sk_l"}) {
+    if (design == d) return ListClass::kSailor;
+  }
+  return ListClass::kSwimsuit;
+}
 
 inline bool MatchesFileName(std::string_view name, std::string_view design, int colour, const char* file_tag,
                             std::string_view ext) {

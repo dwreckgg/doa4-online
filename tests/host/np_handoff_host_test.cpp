@@ -349,6 +349,10 @@ static const char* const kPortNotCarried[] = {"doa4_game_files", "doa4_suits_imp
                                               "doa4_doa3_import_pending", "doa4_doa3_source",
                                               // never sent: a lobby-only setting; a match process ignores it
                                               "doa4_vanilla_only",
+                                              // never sent: the lobby's own view of the imported costumes
+                                              "doa4_hide_duplicate_costumes",
+                                              // host-only DOAX2 accessories toggle in Extras; never carried
+                                              "doa4_doax2_accessories",
                                               // never sent: the button pictures of this PC (doa4_button_prompts.h)
                                               "doa4_button_prompts",
                                               // never sent: lobby-only settings (doa4_ultrawide.h); a match process runs 16:9
@@ -2152,15 +2156,22 @@ static void TestVanillaNotCarried() {
   const std::vector<std::string>& names = ho::GuestSettingNames();
   CHECK(!names.empty());  // the absence below is read in a list that holds names
   CHECK(std::count(names.begin(), names.end(), std::string("doa4_vanilla_only")) == 0);
+  CHECK(std::count(names.begin(), names.end(), std::string("doa4_hide_duplicate_costumes")) == 0);
   CHECK(std::count(names.begin(), names.end(), std::string("doa4_bust_age")) == 1);  // a positive control of the search
   for (const doa4::tweaks::Tweak& t : doa4::tweaks::AllTweaks()) {
     g_ctx = t.cvar;
     CHECK(std::string(t.cvar) != "doa4_vanilla_only");
+    CHECK(std::string(t.cvar) != "doa4_hide_duplicate_costumes");
   }
   g_ctx.clear();
   bool listed_not_carried = false;
   for (const char* n : kPortNotCarried) listed_not_carried = listed_not_carried || std::string(n) == "doa4_vanilla_only";
   CHECK(listed_not_carried);  // classified in the census as host-only (R-i)
+  bool hide_dups_not_carried = false;
+  for (const char* n : kPortNotCarried) {
+    hide_dups_not_carried = hide_dups_not_carried || std::string(n) == "doa4_hide_duplicate_costumes";
+  }
+  CHECK(hide_dups_not_carried);  // the same class
 }
 
 static void TestApply() {

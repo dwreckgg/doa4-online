@@ -29,6 +29,7 @@
 // held around the copy in sub_82338668's wrapper.
 
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -39,6 +40,8 @@
 
 #include "doa2u_bridge.h"
 #include "doa2u_runtime.h"
+#include "doa4_acc_camera.h"
+#include "doa4_acc_camera_bridge.h"
 #include "doa4_acc_overlay.h"
 #include "doa4_acc_runtime.h"
 #include "doa4_acc_select.h"
@@ -172,23 +175,84 @@ REX_HOOK_RAW(sub_824F4878) {
 // named there too). AFTER, run by a scope guard when the wrapper exits normally, is the fallback: words still moved are
 // put back without the re-copy (`late_restore`). A throw out of the extern "C" body may skip the guard under /EHsc
 // (review N-2); the next BEFORE then puts the words back (`late_restore`). Every register is left as the body left it;
+namespace {
+void AccCameraBefore(PPCContext& ctx, uint8_t* base);
+void AccCameraAfter(PPCContext& ctx, uint8_t* base);
+struct AccCameraScope {
+  PPCContext& ctx;
+  uint8_t* base;
+  bool active = false;
+  ~AccCameraScope() {
+    if (active) AccCameraAfter(ctx, base);
+  }
+};
+}  // namespace
+
 // no lock is held across it.
 REX_HOOK_RAW(sub_8252B020) {
-  if (!doa4::doa2u::Active()) return __imp__sub_8252B020(ctx, base);
-  if (doa4::source_portrait_before_hook) doa4::source_portrait_before_hook(ctx, base);
-  doa4::SourcePortraitScope portrait_after{ctx, base};
+  const bool doa2u_on = doa4::doa2u::Active();
+  const bool acc_cam_on = doa4::acc::RuntimeActive() || doa4::doa2u_select::AnyOutfitsOrRemote();
+  if (!doa2u_on && !acc_cam_on) return __imp__sub_8252B020(ctx, base);
+  if (doa2u_on && doa4::source_portrait_before_hook) doa4::source_portrait_before_hook(ctx, base);
+  std::optional<doa4::SourcePortraitScope> portrait_after;
+  if (doa2u_on) portrait_after.emplace(ctx, base);
+  if (acc_cam_on) AccCameraBefore(ctx, base);
+  AccCameraScope acc_after{ctx, base, acc_cam_on};
   __imp__sub_8252B020(ctx, base);
 }
 
-// DOA4 Online (DOA2U/DOA3 shadows & reflections): planar/glass reflection vertex shader (sub_82474818).
-// Imported DOA2U/DOA3 submeshes carry shader type 2; native sub_82474818 accepts only 1, 12, 32 and otherwise binds
-// NULL VS. For a registered DOA2U/DOA3 submesh of type 2, source_reflect_shader_hook builds a 64-byte stack proxy with
-// +48 = 1 so __imp__sub_82474818 binds reflection VS 0x821C9C60 (*(0x831A62B4)) without mutating .tpr memory.
+// DOA4 Online (DOA2U/DOA3 & DOAX2 accessory reflections): planar/glass reflection vertex shader (sub_82474818).
+// Native sub_82474818 accepts only shader IDs 1, 12 (0xC), and 32 (0x20) and otherwise binds NULL VS.
+// - For DOA2U/DOA3 submeshes of type 2, source_reflect_shader_hook proxies +48 = 1.
+// - For spliced DOAX2 accessory submeshes (identified by mat+0x34 == 0xFFACC001u) carrying unsupported
+//   shader IDs (notably 0x34 or 0x02), build a 64-byte stack proxy with +48 = 0x20 (matching DOA4's own
+//   marker(2) reflection meshes) or 1 for type 2 without mutating .tpr memory.
 REX_HOOK_RAW(sub_82474818) {
-  if (!doa4::doa2u::Active()) return __imp__sub_82474818(ctx, base);
+  const bool doa2u_on = doa4::doa2u::Active();
+  const bool acc_on = doa4::acc::RuntimeActive();
+  if (!doa2u_on && !acc_on) return __imp__sub_82474818(ctx, base);
   const uint32_t saved_r1 = ctx.r1.u32;
-  const uint32_t proxy =
-      doa4::source_reflect_shader_hook ? doa4::source_reflect_shader_hook(ctx, base, ctx.r3.u32) : 0;
+  const uint32_t orig_submesh = ctx.r3.u32;
+  uint32_t proxy = (doa2u_on && doa4::source_reflect_shader_hook)
+                       ? doa4::source_reflect_shader_hook(ctx, base, orig_submesh)
+                       : 0u;
+  bool is_acc_submesh = false;
+  if (!proxy && acc_on && orig_submesh >= 0x10000u) {
+    const uint32_t mat_off = REX_LOAD_U32(orig_submesh + 0x20u);
+    if (mat_off >= 0x40u && mat_off <= 0x400u && REX_LOAD_U32(orig_submesh + mat_off + 0x34u) == 0xFFACC001u) {
+      is_acc_submesh = true;
+      const uint32_t sh = REX_LOAD_U32(orig_submesh + 48u);
+      if (sh != 1u && sh != 0xCu && sh != 0x20u) {
+        const uint32_t new_r1 = saved_r1 - 0x80u;
+        ctx.r1.u64 = new_r1;
+        DOA4_RB_ANNOUNCE(REX_RAW_ADDR(new_r1), 0x80u);
+        REX_STORE_U32(new_r1, saved_r1);
+        proxy = new_r1 + 0x40u;
+        std::memset(REX_RAW_ADDR(proxy), 0, 64);
+        REX_STORE_U32(proxy + 48u, (sh == 2u) ? 1u : 0x20u);
+      }
+    }
+  }
+  if (proxy || is_acc_submesh) {
+    // sub_82783218 ran right before us on orig_submesh's original shader (e.g. 0x34). When the stage's
+    // vfetch path is active (e.g. Seaside Beach 0x16), sub_827674E8 binds a vfetch VS and returns 0,
+    // making sub_82783218 set *(vb_desc + 28) = 1 so sub_82783700 binds NULL VertexDeclaration.
+    // The planar reflection VS bound by sub_82474818 (1 / 0xC / 0x20) is non-vfetch and requires a real
+    // D3DVertexDeclaration; clear *(vb_desc + 28) when *(vb_desc + 44) is valid, or skip the draw cleanly.
+    if (orig_submesh >= 0x10000u) {
+      const uint32_t vb_desc = REX_LOAD_U32(orig_submesh + 12u);
+      if (vb_desc >= 0x10000u && REX_LOAD_U32(vb_desc + 28u) != 0u) {
+        if (REX_LOAD_U32(vb_desc + 44u) >= 0x10000u) {
+          DOA4_RB_ANNOUNCE(REX_RAW_ADDR(vb_desc + 28u), 4u);
+          REX_STORE_U32(vb_desc + 28u, 0u);
+        } else {
+          ctx.r1.u64 = saved_r1;
+          ctx.r3.u64 = 0u;
+          return;
+        }
+      }
+    }
+  }
   if (proxy) {
     ctx.r3.u64 = proxy;
     __imp__sub_82474818(ctx, base);
@@ -332,10 +396,201 @@ struct PendingLevel3 {
   uint16_t base_tpr = 0;
   uint16_t base_cat = 0;
   int preview_slot = -1;
+  uint8_t view_panel = 0xFFu;
   acc::AccessorySelection last_preview_sel{};
 };
 
 std::array<PendingLevel3, sel::kPlayers> g_pending_l3{};
+std::array<uint8_t, sel::kPlayers> g_l2_suit_view_panel = {0xFFu, 0xFFu, 0xFFu, 0xFFu};
+
+// ---- Level 3 Character Select camera framing (P2 right-ear mirror + FEET view) ----
+struct AccCamMove {
+  uint32_t c = 0;
+  std::array<uint32_t, 38> words{};
+  std::array<uint32_t, 38> written{};
+};
+struct AccCamState {
+  std::array<AccCamMove, 4> moved{};
+  size_t count = 0;
+  uint32_t last_c = 0;
+};
+thread_local AccCamState tls_acc_cam_state;
+
+void AccCamPutBack(uint8_t* base, AccCamState& state) {
+  namespace cam = doa4::acc_camera;
+  for (size_t m = state.count; m-- > 0;) {
+    const AccCamMove& mv = state.moved[m];
+    const uint32_t rec = cam::kCameraRecords + mv.c * cam::kCameraStride;
+    size_t i = 0;
+    for (size_t g = 0; g < 4; ++g) {
+      for (uint32_t w = 0; w < cam::kCameraGroupWords[g]; ++w) {
+        REX_STORE_U32(rec + cam::kCameraGroups[g] + w * 4u, mv.words[i++]);
+      }
+    }
+  }
+  state.count = 0;
+}
+
+void AccCamPutBackLate(uint8_t* base, AccCamState& state) {
+  namespace cam = doa4::acc_camera;
+  for (size_t m = state.count; m-- > 0;) {
+    const AccCamMove& mv = state.moved[m];
+    const uint32_t rec = cam::kCameraRecords + mv.c * cam::kCameraStride;
+    size_t i = 0;
+    for (size_t g = 0; g < 4; ++g) {
+      for (uint32_t w = 0; w < cam::kCameraGroupWords[g]; ++w, ++i) {
+        const uint32_t at = rec + cam::kCameraGroups[g] + w * 4u;
+        if (REX_LOAD_U32(at) == mv.written[i]) REX_STORE_U32(at, mv.words[i]);
+      }
+    }
+  }
+  state.count = 0;
+}
+
+doa4::acc_camera::Vec3 ReadPaletteBonePos(uint8_t* base, uint32_t palette, uint32_t bone_off) {
+  const uint32_t row3 = palette + bone_off + 48u;
+  return {std::bit_cast<float>(REX_LOAD_U32(row3)), std::bit_cast<float>(REX_LOAD_U32(row3 + 4u)),
+          std::bit_cast<float>(REX_LOAD_U32(row3 + 8u))};
+}
+
+void AccCameraBefore(PPCContext& ctx, uint8_t* base) {
+  (void)ctx;
+  namespace cam = doa4::acc_camera;
+  AccCamState& state = tls_acc_cam_state;
+  if (state.count) {
+    try {
+      AccCamPutBackLate(base, state);
+    } catch (...) {
+      state.count = 0;
+    }
+  }
+  state = AccCamState{};
+  try {
+    // Quick exit if neither a Level 3 accessory menu nor a Level 2 DOAX2 swimsuit color list is open.
+    bool any_open = false;
+    const auto& live = acc_sel::LivePlayers();
+    const auto& l2_live = sel::LivePlayers();
+    for (size_t pl = 0; pl < sel::kPlayers; ++pl) {
+      if ((g_pending_l3[pl].active && g_pending_l3[pl].view_panel < 4u && live[pl].open) ||
+          (l2_live[pl].open && g_l2_suit_view_panel[pl] < 4u)) {
+        any_open = true;
+        break;
+      }
+    }
+    if (!any_open) return;
+
+    std::array<bool, 4> on{};
+    std::array<uint32_t, 4> camera{};
+    for (uint32_t p = 0; p < 4u; ++p) {
+      on[p] = REX_LOAD_U8(cam::kBoxEnable + p) != 0u;
+      if (!on[p]) continue;
+      camera[p] = REX_LOAD_U32(cam::kBoxRecords + p * cam::kBoxRecordStride + 12u);
+      state.last_c = camera[p];
+    }
+
+    for (uint32_t p = 0; p < 4u; ++p) {
+      if (!on[p]) continue;
+      uint8_t active_row = 0xFFu;
+      int character = -1;
+      for (size_t pl = 0; pl < sel::kPlayers; ++pl) {
+        if (g_pending_l3[pl].active && g_pending_l3[pl].view_panel == p && live[pl].open) {
+          active_row = live[pl].active_row;
+          character = g_pending_l3[pl].character;
+          break;
+        }
+      }
+      bool suit_l2 = false;
+      if (active_row > 2u) {
+        for (size_t pl = 0; pl < sel::kPlayers; ++pl) {
+          if (l2_live[pl].open && g_l2_suit_view_panel[pl] == p) {
+            suit_l2 = true;
+            break;
+          }
+        }
+        if (!suit_l2) continue;
+      }
+      const bool is_p2_side = ((p & 1u) != 0u);
+      if (!suit_l2 && active_row == 1u && !is_p2_side) continue;
+      const bool head_left_side = (character >= 0) && cam::HeadUsesLeftSide(static_cast<uint8_t>(character));
+
+      const uint32_t c = camera[p];
+      if (int32_t(c) < 0 || c >= cam::kCameraCount) continue;
+      bool shared = false;
+      for (uint32_t q = 0; q < 4u; ++q) shared = shared || (q != p && on[q] && camera[q] == c);
+      if (shared) continue;
+
+      const uint32_t rec = cam::kCameraRecords + c * cam::kCameraStride;
+      AccCamMove mv;
+      mv.c = c;
+      size_t i = 0;
+      for (size_t g = 0; g < 4; ++g) {
+        for (uint32_t w = 0; w < cam::kCameraGroupWords[g]; ++w) {
+          mv.words[i++] = REX_LOAD_U32(rec + cam::kCameraGroups[g] + w * 4u);
+        }
+      }
+      cam::Vec3 eye{}, aim{};
+      cam::Matrix view{}, view_proj{};
+      for (size_t j = 0; j < 3; ++j) {
+        eye[j] = std::bit_cast<float>(mv.words[j]);
+        aim[j] = std::bit_cast<float>(mv.words[3 + j]);
+      }
+      for (size_t j = 0; j < 16; ++j) {
+        view[j] = std::bit_cast<float>(mv.words[6 + j]);
+        view_proj[j] = std::bit_cast<float>(mv.words[22 + j]);
+      }
+
+      const uint32_t palette = cam::kPalettes + p * cam::kPaletteStride;
+      cam::SkeletonFrame skel;
+      skel.head_pos = ReadPaletteBonePos(base, palette, cam::kHeadBoneOffset);
+      skel.eye0_pos = ReadPaletteBonePos(base, palette, cam::kEye0BoneOffset);
+      skel.eye1_pos = ReadPaletteBonePos(base, palette, cam::kEye1BoneOffset);
+      skel.ankle_r_pos = ReadPaletteBonePos(base, palette, cam::kAnkleRBoneOffset);
+      skel.ankle_l_pos = ReadPaletteBonePos(base, palette, cam::kAnkleLBoneOffset);
+
+      const bool adjusted = suit_l2
+                                ? cam::AdjustSuitSelectCamera(skel, eye, aim, view, view_proj)
+                                : cam::AdjustSelectCamera(active_row, is_p2_side, skel, eye, aim, view, view_proj,
+                                                          head_left_side);
+      if (!adjusted) continue;
+
+      state.moved[state.count++] = mv;
+      for (uint32_t j = 0; j < 3; ++j) {
+        REX_STORE_U32(rec + 168u + j * 4u, std::bit_cast<uint32_t>(eye[j]));
+        REX_STORE_U32(rec + 184u + j * 4u, std::bit_cast<uint32_t>(aim[j]));
+      }
+      for (uint32_t j = 0; j < 16; ++j) {
+        REX_STORE_U32(rec + 400u + j * 4u, std::bit_cast<uint32_t>(view[j]));
+        REX_STORE_U32(rec + 528u + j * 4u, std::bit_cast<uint32_t>(view_proj[j]));
+      }
+      AccCamMove& saved = state.moved[state.count - 1];
+      size_t k = 0;
+      for (size_t g = 0; g < 4; ++g) {
+        for (uint32_t w = 0; w < cam::kCameraGroupWords[g]; ++w) {
+          saved.written[k++] = REX_LOAD_U32(rec + cam::kCameraGroups[g] + w * 4u);
+        }
+      }
+    }
+  } catch (...) {
+    if (state.count) {
+      try {
+        AccCamPutBack(base, state);
+      } catch (...) {
+        state.count = 0;
+      }
+    }
+  }
+}
+
+void AccCameraAfter(PPCContext& ctx, uint8_t* base) {
+  (void)ctx;
+  AccCamState& state = tls_acc_cam_state;
+  if (!state.count) return;
+  try {
+    AccCamPutBack(base, state);
+  } catch (...) {
+    state.count = 0;
+  }
+}
 thread_local bool tls_force_acc_preview_reload = false;
 thread_local bool tls_committing_acc_confirm = false;
 
@@ -495,7 +750,9 @@ bool TryEnterLevel3(PPCContext& ctx, uint8_t* base, uint32_t s, int player, uint
   uint16_t base_cat = 0;
   if (!ResolveBaseTprCat(base, character, costume, variant, &base_tpr, &base_cat)) return false;
 
-  const int preview_slot = ResolvePreviewSlot(ctx, base, s);
+  uint8_t view_panel = 0xFFu;
+  QuerySelectPanelAndIdx(ctx, base, s, &view_panel, nullptr);
+  const int preview_slot = acc_sel::ResolvePreviewSlotFromTable(base + kPreviewSlotBase, view_panel);
   PendingLevel3& pending = g_pending_l3[size_t(player)];
   pending = PendingLevel3{};
   pending.active = true;
@@ -507,6 +764,7 @@ bool TryEnterLevel3(PPCContext& ctx, uint8_t* base, uint32_t s, int player, uint
   pending.base_tpr = base_tpr;
   pending.base_cat = base_cat;
   pending.preview_slot = preview_slot;
+  pending.view_panel = view_panel;
   pending.last_preview_sel = {};
 
   if (preview_slot >= 0) {
@@ -789,9 +1047,11 @@ REX_HOOK_RAW(sub_82525200) {
   if (!doa2u_active) return __imp__sub_82525200(ctx, base);
   sel::SelectFrame frame;
   frame.player = player;
+  int cursor_character = -1;
   std::optional<sel::Dims> cursor_dims;
   if (frame.player >= 0 && !sel::LivePlayers()[size_t(frame.player)].open) {
     const Cursor cursor = CursorOf(base, s, frame.player);
+    cursor_character = cursor.character;
     frame.costume = cursor.costume;
     cursor_dims = cursor.dims;
     frame.dims = cursor_dims ? &*cursor_dims : nullptr;
@@ -831,6 +1091,15 @@ REX_HOOK_RAW(sub_82525200) {
         sub_82526CF0(ctx, base);
         ctx.lr = saved_lr;
       });
+  if (result == sel::SelectStep::kOpened && frame.player >= 0 && frame.player < sel::kPlayers) {
+    if (IsLocalDoax2Suit(cursor_character, frame.costume, frame.dims)) {
+      uint8_t view_panel = 0xFFu;
+      QuerySelectPanelAndIdx(ctx, base, s, &view_panel, nullptr);
+      g_l2_suit_view_panel[size_t(frame.player)] = view_panel;
+    } else {
+      g_l2_suit_view_panel[size_t(frame.player)] = 0xFFu;
+    }
+  }
   if (result != sel::SelectStep::kConsumed) return;
   // The open list's frame (Task 8, OnOpenList): the pressed word, the Dims of the costume the list was opened on
   // (Player.costume, the field the drawer and the preview also read, so one field decides R in all three) and the
@@ -841,6 +1110,12 @@ REX_HOOK_RAW(sub_82525200) {
       character < doa4::costumes::kCharCount
           ? sel::DimsForPlayer(SelectGuest(base), frame.player, int(character), opened_costume)
           : std::nullopt;
+  if (g_l2_suit_view_panel[size_t(frame.player)] == 0xFFu && character < doa4::costumes::kCharCount &&
+      IsLocalDoax2Suit(int(character), opened_costume, opened_dims ? &*opened_dims : nullptr)) {
+    uint8_t view_panel = 0xFFu;
+    QuerySelectPanelAndIdx(ctx, base, s, &view_panel, nullptr);
+    g_l2_suit_view_panel[size_t(frame.player)] = view_panel;
+  }
   const uint32_t pad = base[SelectBe32(base, s + sel::kPadPointerOffset)];
   const uint32_t pressed = SelectBe32(base, sel::kPadRecords + sel::kPadStride * pad + sel::kPressedOffset);
   const uint64_t saved_lr = ctx.lr;
@@ -886,6 +1161,9 @@ REX_HOOK_RAW(sub_82525200) {
         ctx.lr = saved_lr;
       },
       opened_taken);
+  if (!sel::LivePlayers()[size_t(frame.player)].open) {
+    g_l2_suit_view_panel[size_t(frame.player)] = 0xFFu;
+  }
 }
 
 // sub_825249A0(r4 = select struct): the select screen's start (Task 8, ruling Q8.3): that player's list state is reset.
@@ -905,7 +1183,10 @@ REX_HOOK_RAW(sub_825249A0) {
   cf::HideOverlayBadge(player);
   acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
   acc_ov::ClearPanel(player);
-  if (player >= 0 && player < sel::kPlayers) g_pending_l3[size_t(player)] = {};
+  if (player >= 0 && player < sel::kPlayers) {
+    g_pending_l3[size_t(player)] = {};
+    g_l2_suit_view_panel[size_t(player)] = 0xFFu;
+  }
   __imp__sub_825249A0(ctx, base);
   if (acc_active && player >= 0) {
     ClearPlayerSlotsOnReset(ctx, base, s, /*all_team_fighters=*/true);
@@ -929,7 +1210,10 @@ REX_HOOK_RAW(sub_82524D78) {
   cf::HideOverlayBadge(player);
   acc_sel::ResetPlayer(acc_sel::LivePlayers(), player);
   acc_ov::ClearPanel(player);
-  if (player >= 0 && player < sel::kPlayers) g_pending_l3[size_t(player)] = {};
+  if (player >= 0 && player < sel::kPlayers) {
+    g_pending_l3[size_t(player)] = {};
+    g_l2_suit_view_panel[size_t(player)] = 0xFFu;
+  }
   __imp__sub_82524D78(ctx, base);
   if (acc_active && player >= 0) {
     ClearPlayerSlotsOnReset(ctx, base, s, /*all_team_fighters=*/false);
@@ -982,6 +1266,7 @@ REX_HOOK_RAW(sub_82525848) {
   if (player >= 0) {
     cf::HideOverlayBadge(player);
     acc_ov::ClearPanel(player);
+    if (player < sel::kPlayers) g_l2_suit_view_panel[size_t(player)] = 0xFFu;
   }
   int character = -1, costume = -1;
   if (player >= 0) {
@@ -1053,3 +1338,27 @@ extern "C" void doa4_doa2u_preview_lookup_args(PPCContext& ctx, uint8_t* base) {
     }
   }
 }
+
+namespace doa4::acc_camera {
+
+void LoopEndRestore(PPCContext& ctx, uint8_t* base) {
+  if (uint32_t(ctx.lr) != doa4::kPortraitLoopEndReturn) return;
+  AccCamState& state = tls_acc_cam_state;
+  if (!state.count) return;
+  try {
+    AccCamPutBack(base, state);
+    const PPCContext saved = ctx;
+    const uint32_t saved_csr = ctx.fpscr.GetCSR();
+    ctx.r3.u64 = state.last_c;
+    ctx.lr = 0x8252B100u;
+    sub_8231D750(ctx, base);
+    ctx.lr = 0x8252B108u;
+    sub_8231DCD8(ctx, base);
+    ctx = saved;
+    ctx.fpscr.SetCSR(saved_csr);
+  } catch (...) {
+    state.count = 0;
+  }
+}
+
+}  // namespace doa4::acc_camera

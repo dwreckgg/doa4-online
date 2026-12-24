@@ -96,6 +96,7 @@ struct GuestLoadedSlot {
 struct RuntimeState {
   std::mutex mu;
   bool active = false;
+  bool enabled = true;
   std::string checksum;
   std::string last_resolve_error;
   std::unordered_map<ChunkKey, std::shared_ptr<const AccChunkData>, ChunkKeyHash> chunks;
@@ -229,7 +230,7 @@ const SlotState* SelectSlotLocked(const RuntimeState& s, int slot, bool is_previ
 AccessorySelection WantedSelectionLocked(const RuntimeState& s, int load_slot, bool is_preview, int fighter_hint,
                                          uint8_t character, MatchFallbackMode fallback, uint16_t base_tpr,
                                          uint16_t base_cat) {
-  if (!s.active || load_slot < 0 || load_slot >= static_cast<int>(kMatchSlotCount)) return {};
+  if (!s.active || !s.enabled || load_slot < 0 || load_slot >= static_cast<int>(kMatchSlotCount)) return {};
   auto suit_matches = [&](const SlotState& cand) -> bool {
     if (!cand.has_selection) return false;
     if (cand.character != character) return false;
@@ -351,10 +352,39 @@ bool InitializeRuntime(const fs::path& user_data_root, std::string* note) {
   return true;
 }
 
-bool RuntimeActive() {
+bool RuntimeLoaded() {
   RuntimeState& s = State();
   std::lock_guard<std::mutex> lock(s.mu);
   return s.active;
+}
+
+bool AccessoriesEnabled() {
+  RuntimeState& s = State();
+  std::lock_guard<std::mutex> lock(s.mu);
+  return s.enabled;
+}
+
+void SetAccessoriesEnabled(bool enabled) {
+  RuntimeState& s = State();
+  std::lock_guard<std::mutex> lock(s.mu);
+  if (s.enabled == enabled) return;
+  s.enabled = enabled;
+  if (!enabled) {
+    s.slots = {};
+    for (OutputSlotState& out : s.out_slots) {
+      if (out.last_active_was_dynamic) {
+        out.last_active_was_dynamic = false;
+        ++out.generation;
+      }
+    }
+    s.match_bindings = {};
+  }
+}
+
+bool RuntimeActive() {
+  RuntimeState& s = State();
+  std::lock_guard<std::mutex> lock(s.mu);
+  return s.active && s.enabled;
 }
 
 std::string RuntimeChecksum() {
@@ -485,7 +515,7 @@ std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool i
   RuntimeState& s = State();
   std::unique_lock<std::mutex> lock(s.mu);
   s.last_resolve_error.clear();
-  if (!s.active) return std::nullopt;
+  if (!s.active || !s.enabled) return std::nullopt;
   EnsureDynamicSourcesLocked(s);
 
   const size_t out_idx = (is_preview ? 0u : kPreviewSlotCount) + static_cast<size_t>(slot);
@@ -611,7 +641,7 @@ std::optional<std::pair<uint16_t, uint16_t>> ResolveDynamicPair(int slot, bool i
   auto cat_sp = std::make_shared<const std::vector<uint8_t>>(std::move(out.cat));
 
   lock.lock();
-  if (!s.active) return std::nullopt;
+  if (!s.active || !s.enabled) return std::nullopt;
   EnsureDynamicSourcesLocked(s);
 
   std::shared_ptr<const std::vector<uint8_t>> final_tpr = tpr_sp;
@@ -745,6 +775,7 @@ void ClearRuntime() {
   RuntimeState& s = State();
   std::lock_guard<std::mutex> lock(s.mu);
   s.active = false;
+  s.enabled = true;
   s.checksum.clear();
   s.last_resolve_error.clear();
   s.chunks.clear();

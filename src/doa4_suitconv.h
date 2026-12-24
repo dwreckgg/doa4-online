@@ -11,9 +11,12 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,10 +28,12 @@ namespace doa4::suitconv {
 
 class InputSet;
 
-enum class Level { kL0, kL1, kL2, kL3, kM1, kX040, kX041, kX042, kX043, kX044 };
-// The converter's `>= kL1/kL2/kL3/kM1/kX040/kX041/kX042/kX043` gates give each higher level every lower level's stages.
-static_assert(Level::kX044 > Level::kX043 && Level::kX043 > Level::kX042 && Level::kX042 > Level::kX041 &&
-              Level::kX041 > Level::kX040 && Level::kX040 > Level::kM1);
+enum class Level { kL0, kL1, kL2, kL3, kM1, kX040, kX041, kX042, kX043, kX044, kX045, kX046 };
+// The converter's `>= kL1/kL2/kL3/kM1/kX040/kX041/kX042/kX043/kX044/kX045/kX046` gates give each higher level every lower
+// level's stages (kX046's EffectiveRows swaps three designs' generated or borrowed cloth for the disc's own).
+static_assert(Level::kX046 > Level::kX045 && Level::kX045 > Level::kX044 && Level::kX044 > Level::kX043 &&
+              Level::kX043 > Level::kX042 && Level::kX042 > Level::kX041 && Level::kX041 > Level::kX040 &&
+              Level::kX040 > Level::kM1);
 
 using Bytes = std::shared_ptr<const std::vector<uint8_t>>;
 
@@ -55,6 +60,39 @@ struct SuitInputs {
 struct SuitOutput {
   std::vector<uint8_t> tpr, cat;
 };
+
+namespace core {
+struct Part;
+struct Model;
+}
+
+// X045 material pass (exposed for host unit tests): on DOAX2 suit parts only (never body/head parts),
+// applies any matching type-3 tag-4 (0x01000400) override from `suit_cat` (f[4..7] -> mat+0x00,
+// f[0..3] -> mat+0x10, f[8..11] -> mat+0x20, f[12] -> mat+0x30) and stamps mat+0x34 = 0xFE501701u
+// when originally 0 (preserving any existing non-zero key).
+inline constexpr uint32_t kSuitMaterialSentinel = 0xFE501701u;
+void ApplySuitTag4AndStampSentinel(std::span<core::Part* const> parts,
+                                   const std::shared_ptr<const std::vector<uint8_t>>& suit_cat);
+
+// X046 specular pass. DOAX2's shader 0x3B multiplies the material's specular colour by a specular colour map (texture stage
+// 3, TEXCOORD3); DOA4's 0x34 has no such stage, so DecodePart drops the map and the full specular colour would shine over the
+// whole mesh (the maps average about 0.2). SpecularMapMeans gives each such map's mean colour (0..1 per channel) over the
+// surface of `suit` it covers, keyed by the suit's texture index. One mean per map, over every mesh that uses it, so two
+// meshes that meet at a seam keep the same shine. A map in a format DecodeXenosRgb does not read has no entry.
+std::map<int64_t, std::array<double, 3>> SpecularMapMeans(const core::Model& suit);
+// Multiplies the specular colour (mat+0x20..0x28) of each mesh whose specular map was dropped (Part::spec_maps) by that
+// map's mean. After ApplySuitTag4AndStampSentinel, whose override keys match on the unscaled colour.
+void ScaleSpecularByMapMeans(std::span<core::Part* const> parts, const std::map<int64_t, std::array<double, 3>>& means);
+
+// The suit's recipe and fix rows as `level` applies them. Below kX046 they are the tables' rows. At kX046 and above a design
+// with a ClothFixFor row takes that row's changes (see ClothFix).
+struct EffectiveRows {
+  SuitRecipe recipe;
+  SuitFix fix;
+  bool hang_sheet = false;    // ClothFix::authored_sheet took effect: the sheet hangs by the leg scales (core::HangMaps)
+  bool thigh_margin = true;   // chains::SheetTuning::thigh_margin
+};
+EffectiveRows EffectiveRowsAt(const SuitRecipe& suit, Level level);
 
 struct ConvertFailure {
   std::string stage, what;

@@ -17,14 +17,14 @@ struct CategoryRange {
   uint8_t design_count = 0;
 };
 
-inline constexpr size_t kHeadCount = 80;
+inline constexpr size_t kHeadCount = 40;
 inline constexpr size_t kEyesCount = 36;
 inline constexpr size_t kFeetCount = 18;
 inline constexpr size_t kTotalCount = kHeadCount + kEyesCount + kFeetCount;
 
 constexpr CategoryRange RangeFor(Category cat) {
   switch (cat) {
-    case Category::kHead: return {0, kHeadCount, 33};
+    case Category::kHead: return {0, kHeadCount, 11};
     case Category::kEyes: return {kHeadCount, kEyesCount, 15};
     case Category::kFeet: return {kHeadCount + kEyesCount, kFeetCount, 11};
   }
@@ -122,30 +122,37 @@ uint8_t ColorCount(Category cat, uint8_t design_id) {
   return first ? first->color_count : 0;
 }
 
+namespace {
+// Held FEET designs 2..7 (high heels & wedges, feet_004..009) require DOAX2's raised heel foot meshes
+// (objects 4/10/23/29) and are hidden from selection for now while remaining in AllAccessories()/manifest.
+inline constexpr std::array<uint8_t, 5> kSelectableFeetDesigns = {1, 8, 9, 10, 11};
+}  // namespace
+
+uint8_t SelectableDesignCount(Category cat) {
+  if (cat == Category::kFeet) return static_cast<uint8_t>(kSelectableFeetDesigns.size());
+  return DesignCount(cat);
+}
+
+uint8_t SelectableDesignId(Category cat, uint8_t selectable_index) {
+  if (selectable_index == 0) return 0;
+  if (cat == Category::kFeet) {
+    if (selectable_index > kSelectableFeetDesigns.size()) return 0;
+    return kSelectableFeetDesigns[selectable_index - 1];
+  }
+  return selectable_index <= DesignCount(cat) ? selectable_index : 0;
+}
+
 FitTransform FitFor(uint8_t character, Category cat, uint8_t design_id) {
   if (design_id == 0 || design_id > DesignCount(cat)) return {};
   const size_t cat_idx = static_cast<size_t>(cat);
   if (cat_idx >= 3) return {};
   for (const auto& row : kGirlFits) {
     if (row.character == character) {
-      const FitTransform base = row.defaults[cat_idx];
-      if (cat == Category::kHead) {
-        const AccessoryRecipe* rec = FindByDesignColor(cat, design_id, 1);
-        if (rec && rec->knockoff_eligible) {
-          // Keep native 1.00x scale (matching retail DOA4 tin00 cowboy hat crown width 0.082 m vs
-          // DOAX2 hats 0.083-0.085 m) with a gentle +1.2 cm Y / +0.4 cm Z lift so full hats,
-          // visors, caps, and crowns sit snugly over DOA4 hair without floating or oversizing.
-          return {base.tx, base.ty + 0.012f, base.tz + 0.004f, 1.0f};
-        }
-        return base;
-      }
-      if (cat == Category::kFeet) {
-        // DOAX2 flat sandals (designs 2..4 = feet_004..006; designs 5..7 = feet_007..009)
-        // are authored ~3.0 cm below DOA4's bare foot sole (-0.090 m) and ~1.5-1.8 cm behind.
-        if (design_id >= 2 && design_id <= 4) return {0.0f, 0.030f, 0.018f, 1.0f};
-        if (design_id >= 5 && design_id <= 7) return {0.0f, 0.030f, 0.015f, 1.0f};
-      }
-      return base;
+      // Head & Eyes use exact DOA4-minus-DOAX2 0x9001 bone displacement (0.0 mm delta vs retail DOAX2
+      // v??AA heads across all 9 girls and all 11 kept non-hat head designs + all 15 eye designs).
+      // Feet use DOAX2's own ankle-space geometry (0.00000 m median delta on converted DOAX2 suits),
+      // so zero fit is exact for all feet designs.
+      return row.defaults[cat_idx];
     }
   }
   return {};

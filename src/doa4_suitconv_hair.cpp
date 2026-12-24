@@ -307,19 +307,20 @@ std::vector<uint8_t> ExpandSailorBackSpares(std::span<const uint8_t> spare) {
     }
     std::optional<std::vector<uint8_t>> lower_back;
     for (size_t k = 1; k < recs.size(); ++k) {
-      if (I32(recs[k], 0) == 4 && I32(recs[k], 4) == 0 && !U32(recs[k], 0x14) && F3(recs[k], 0x30)[2] < 0.0) {
+      // The one on the spine only: Kokoro's and Lei Fang's shoulder ellipsoids lie behind the chest joint too and stay.
+      const auto at_x = F3(recs[k], 0x30)[0];
+      if (!lower_back && I32(recs[k], 0) == 4 && I32(recs[k], 4) == 0 && !U32(recs[k], 0x14) &&
+          F3(recs[k], 0x30)[2] < 0.0 && at_x > -0.01 && at_x < 0.01) {
         // Upper-back bone-0 ellipsoid: expand to clear the sailor collar flap with margin.
         Put3F(recs[k], 0x30, {0.0, 0.192, -0.035});
         Put3F(recs[k], 0x40, {0.168, 0.148, 0.105});
         // Clone for lower-back torso ellipsoid (matching retail kas01's appended 5th bone-0 ellipsoid).
-        if (!lower_back) {
-          std::vector<uint8_t> lb = recs[k];
-          be::PackIntoU32(lb, 0x14, 0);
-          be::PackIntoU32(lb, 0x18, 0);
-          Put3F(lb, 0x30, {0.0, 0.030, -0.020});
-          Put3F(lb, 0x40, {0.145, 0.135, 0.100});
-          lower_back = std::move(lb);
-        }
+        std::vector<uint8_t> lb = recs[k];
+        be::PackIntoU32(lb, 0x14, 0);
+        be::PackIntoU32(lb, 0x18, 0);
+        Put3F(lb, 0x30, {0.0, 0.030, -0.020});
+        Put3F(lb, 0x40, {0.145, 0.135, 0.100});
+        lower_back = std::move(lb);
       }
     }
     if (lower_back) recs.push_back(std::move(*lower_back));

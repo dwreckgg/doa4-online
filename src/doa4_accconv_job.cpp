@@ -111,7 +111,32 @@ fs::path OldDir(const fs::path& ud) { return ud / L"doax2_accessories.old"; }
 
 bool HasMarker(const fs::path& dir) { return Exists(dir / kMarkerName); }
 
+bool IsReparseOrLink(const fs::path& p) {
+#if defined(_WIN32)
+  const DWORD attr = GetFileAttributesW(p.c_str());
+  return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+  std::error_code ec;
+  const fs::file_status st = fs::symlink_status(p, ec);
+  return !ec && fs::is_symlink(st);
+#endif
+}
+
+bool RemoveLinkOnly(const fs::path& p) {
+#if defined(_WIN32)
+  const DWORD attr = GetFileAttributesW(p.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES) return true;
+  if ((attr & FILE_ATTRIBUTE_DIRECTORY) != 0) return RemoveDirectoryW(p.c_str()) != 0;
+  return DeleteFileW(p.c_str()) != 0;
+#else
+  std::error_code ec;
+  fs::remove(p, ec);
+  return !ec && !IsReparseOrLink(p);
+#endif
+}
+
 bool IsOwnerless(const fs::path& dir) {
+  if (IsReparseOrLink(dir)) return false;
   std::error_code ec;
   if (!fs::is_directory(dir, ec)) return false;
   int n = 0;
@@ -157,6 +182,13 @@ bool RemoveOurs(const fs::path& dir, std::string* why = nullptr) {
     if (why) *why = what;
     return false;
   };
+  if (IsReparseOrLink(dir)) {
+    if (!HasMarker(dir)) {
+      return fail(Utf8(dir) + " has no .doa4-accconv marker, so it is not ours to delete");
+    }
+    if (!RemoveLinkOnly(dir) || IsReparseOrLink(dir)) return fail("cannot delete link " + Utf8(dir));
+    return true;
+  }
   std::error_code ec;
   if (!Exists(dir)) return true;
   if (!HasMarker(dir)) {
@@ -169,6 +201,12 @@ bool RemoveOurs(const fs::path& dir, std::string* why = nullptr) {
   for (const fs::path& e : entries) {
     if (e.filename() == kMarkerName) continue;
     std::error_code e2;
+    if (IsReparseOrLink(e)) {
+      if (!RemoveLinkOnly(e) || IsReparseOrLink(e)) {
+        return fail("cannot delete link " + Utf8(e) + "; the marker stays");
+      }
+      continue;
+    }
     fs::remove_all(e, e2);
     if (e2 || Exists(e)) return fail("cannot delete " + Utf8(e) + " (open in another program?); the marker stays");
   }
@@ -183,6 +221,13 @@ bool RemoveOurs(const fs::path& dir, std::string* why = nullptr) {
 }
 
 bool RemoveCreated(const fs::path& dir, std::string* why = nullptr) {
+  if (IsReparseOrLink(dir)) {
+    if (!RemoveLinkOnly(dir) || IsReparseOrLink(dir)) {
+      if (why) *why = "cannot delete link " + Utf8(dir);
+      return false;
+    }
+    return true;
+  }
   if (HasMarker(dir)) return RemoveOurs(dir, why);
   std::error_code ec;
   fs::remove_all(dir, ec);

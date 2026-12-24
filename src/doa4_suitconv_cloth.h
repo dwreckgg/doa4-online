@@ -97,20 +97,35 @@ struct Pin {
 // through maps.At(0) from DOAX2 chest space into DOA4 chest space before MoveBustColliders shifts bone-23 colliders.
 // When extend_back_collider is true (sailor uniforms), extends any central bone-0 torso ellipsoid's back face (-Z only,
 // leaving +Z front untouched) out to 2 mm inside the rest back cloth hem so forward-shifted DOA4 chest bones do not
-// leave the lower-back skin poking past the collider.
+// leave the lower-back skin poking past the collider. waist (kX046): DOA4 has no waist bone, so MoveBustColliders puts the
+// bone-23 colliders on the chest bone. With waist each point is taken from DOAX2's waist joint through maps.At(40), so the
+// collider sits at the converted body's waist; without it they go to a point just under the bust peak.
+struct WaistOrigin {
+  core::Vec3 waist_x2;  // DOAX2 joint 40
+  core::Vec3 chest4;    // DOA4 chest bone (0x9000)
+};
 std::vector<uint8_t> BuildCloth(const core::Model& suit, const Spec& spec, const std::vector<tpr::ObjGeo>& geos,
                                 const core::PyDict<int64_t, core::Vec3>& bind4, const core::Maps& maps,
                                 std::vector<Pin>* pins_out, const std::optional<std::array<double, 2>>& peak,
-                                const core::Vec3* chest_joint_x2 = nullptr, bool extend_back_collider = false);
+                                const core::Vec3* chest_joint_x2 = nullptr, bool extend_back_collider = false,
+                                const WaistOrigin* waist = nullptr);
 
 // fit_cloth_chunk(chunk, bones, bind_own, legs, hips, report, unstick, fit, back). bones: bone n (0..14) -> its bind
 // position, in ascending n; legs: bone 6 and 12 -> the limb's vertices; hips: the pelvis object's vertices.
 // When fit_pelvis_back is true, extends bone-2 back pelvis repulsor and bounding ellipsoids in -Z to clear the
 // converted back hip/bikini geometry before UnstickNodes runs.
+// hip_skin (SuitFix::fit_hip_balls): moves the two hip balls of bone 2 down and back, whole millimetres and as few as
+// possible, until every point of the back of the pelvis lies 3 mm inside bone 2's own shapes. A Chinese dress is one file for
+// several girls: made for Lei Fang's or Kasumi's hips it leaves part of Hitomi's, Kokoro's and Ayane's uncovered as soon as a
+// thigh, and its shape with it, swings forward, and the skin then shows through the skirt.
 std::vector<uint8_t> FitClothChunk(const std::vector<uint8_t>& chunk, const core::PyDict<int64_t, core::Vec3>& bones,
                                    const core::Vec3& bind_own, const std::map<int64_t, std::vector<core::Vec3>>& legs,
                                    const std::vector<core::Vec3>& hips, bool unstick, bool fit, double back,
-                                   bool fit_pelvis_back = false);
+                                   bool fit_pelvis_back = false, const std::vector<core::Vec3>* hip_skin = nullptr);
+
+// The pelvis object's vertices without the parts the cloth is drawn with: hip_skin of FitClothChunk.
+std::vector<core::Vec3> PelvisSkin(const std::vector<std::optional<core::Object>>& objects, int64_t pelvis_oid,
+                                   const core::Model& suit, const std::vector<Spec>& cloth_specs);
 
 // pin_rows(pins, objects, chest, bind4, report, suit): one row per pin (rel = the pin's offset in the chunk).
 std::vector<bust::PinRow> PinRows(const std::vector<Pin>& pins, const std::vector<std::optional<core::Object>>& objects,

@@ -317,6 +317,168 @@ void TestSyntheticDecodeEncodeAndGuards() {
   EXPECT_ERR(sheet::PatchCatWithSheet(nullptr, dec), "PatchCatWithSheet null cat");
 }
 
+// DecodeXenosRgb: the four formats the suits' specular maps use, on textures small enough to place every block by hand
+// (tiled: an 8-byte block's (x, y) is at 8x + 16y, a 16-byte block's at 32x + 16y, a 4-byte texel's at 4x + 16(y & 1) +
+// 256(y >> 1) for x < 4).
+void TestDecodeXenosRgb() {
+  std::printf("[decode_xenos_rgb]\n");
+  auto xpr = [](uint32_t fc0, uint32_t fc1, uint32_t w, uint32_t h, uint32_t fc3, core::Bytes data) {
+    core::Bytes d(24, 0);
+    be::PackIntoU32(d, 0, fc0);
+    be::PackIntoU32(d, 4, fc1);
+    be::PackIntoU32(d, 8, (w - 1) | ((h - 1) << 13));
+    be::PackIntoU32(d, 12, fc3);
+    tpr::Xpr x;
+    x.res.push_back(tpr::Res{tpr::MakeFourcc("TX2D"), d});
+    x.data = std::move(data);
+    return x;
+  };
+  auto at = [](const sheet::RgbImage& i, int x, int y) {
+    const size_t o = (size_t(y) * size_t(i.w) + size_t(x)) * 3;
+    return std::array<int, 3>{i.rgb[o], i.rgb[o + 1], i.rgb[o + 2]};
+  };
+  using Rgb = std::array<int, 3>;
+  // Colour block: c0, c1 (big-endian 5:6:5), then 2 index bits a texel, the same for all 16.
+  auto block = [](core::Bytes& b, size_t o, uint32_t c0, uint32_t c1, uint8_t idx) {
+    be::PackIntoU32(b, o, (c0 << 16) | c1);
+    for (size_t i = 0; i < 4; ++i) b[o + 4 + i] = uint8_t(idx * 0x55);
+  };
+  // 8 x 8 texels, blocks (0,0) red, (1,0) green, (0,1) blue, (1,1) index 2 of black to white (c0 <= c1).
+  for (const uint32_t fmt : {18u, 19u, 20u}) {
+    const bool dxt1 = fmt == 18u;
+    const size_t bs = dxt1 ? 8 : 16, dx = dxt1 ? 8 : 32, dy = 16;
+    core::Bytes data(64, 0x00);
+    if (!dxt1) std::fill(data.begin(), data.end(), uint8_t(0xA5));  // the alpha halves: must not be read as colour
+    block(data, 0 * dx + 0 * dy + bs - 8, 0xF800, 0x0000, 0);
+    block(data, 1 * dx + 0 * dy + bs - 8, 0x07E0, 0x0000, 0);
+    block(data, 0 * dx + 1 * dy + bs - 8, 0x001F, 0x0000, 0);
+    block(data, 1 * dx + 1 * dy + bs - 8, 0x0000, 0xFFFF, 2);
+    const sheet::RgbImage img = sheet::DecodeXenosRgb(xpr(0x80000000u, fmt | (1u << 6), 8, 8, 0, data), 0);
+    CK(img.w == 8 && img.h == 8 && img.rgb.size() == 8u * 8u * 3u);
+    if (img.rgb.size() != 8u * 8u * 3u) continue;
+    CK((at(img, 0, 0) == Rgb{255, 0, 0} && at(img, 3, 3) == Rgb{255, 0, 0}));
+    CK((at(img, 4, 0) == Rgb{0, 255, 0} && at(img, 7, 3) == Rgb{0, 255, 0}));
+    CK((at(img, 0, 4) == Rgb{0, 0, 255} && at(img, 3, 7) == Rgb{0, 0, 255}));
+    // DXT1 with c0 <= c1 has three colours (index 2 is the middle); DXT3 and DXT5 always have four (index 2 is a third).
+    const int v = dxt1 ? 127 : 85;
+    CKF((at(img, 5, 5) == Rgb{v, v, v}), "format %u index 2: %d, want %d", fmt, at(img, 5, 5)[0], v);
+  }
+  {
+    core::Bytes data(512, 0);
+    auto texel = [&](size_t o, uint8_t r, uint8_t g, uint8_t b) { data[o] = 9, data[o + 1] = r, data[o + 2] = g, data[o + 3] = b; };
+    texel(0, 1, 2, 3);
+    texel(12, 4, 5, 6);         // (3, 0)
+    texel(16, 7, 8, 9);         // (0, 1)
+    texel(256 + 4, 10, 11, 12);  // (1, 2)
+    texel(256 + 16, 13, 14, 15);  // (0, 3)
+    constexpr uint32_t kArgb = (2u << 1) | (1u << 4) | (0u << 7), kAbgr = (0u << 1) | (1u << 4) | (2u << 7);
+    const sheet::RgbImage img = sheet::DecodeXenosRgb(xpr(0x80000000u, 6u | (2u << 6), 4, 4, kArgb, data), 0);
+    CK((at(img, 0, 0) == Rgb{1, 2, 3} && at(img, 3, 0) == Rgb{4, 5, 6} && at(img, 0, 1) == Rgb{7, 8, 9}));
+    CK((at(img, 1, 2) == Rgb{10, 11, 12} && at(img, 0, 3) == Rgb{13, 14, 15}));
+    CK((at(sheet::DecodeXenosRgb(xpr(0x80000000u, 6u | (2u << 6), 4, 4, kAbgr, data), 0), 3, 0) == Rgb{6, 5, 4}));
+    EXPECT_ERR(sheet::DecodeXenosRgb(xpr(0u, 6u | (2u << 6), 4, 4, kArgb, data), 0), "linear 8_8_8_8");
+    EXPECT_ERR(sheet::DecodeXenosRgb(xpr(0x80000000u, 6u | (1u << 6), 4, 4, kArgb, data), 0), "8_8_8_8 in 8-in-16");
+    EXPECT_ERR(sheet::DecodeXenosRgb(xpr(0x80000000u, 6u | (2u << 6), 4, 4, kArgb, core::Bytes(256, 0)), 0), "short data");
+    EXPECT_ERR(sheet::DecodeXenosRgb(xpr(0x80000000u, 4u | (2u << 6), 4, 4, kArgb, data), 0), "5_6_5");
+    EXPECT_ERR(sheet::DecodeXenosRgb(xpr(0x80000000u, 6u | (2u << 6), 4, 4, kArgb, data), 1), "texture 1 of 1");
+  }
+}
+
+// PackLargeRgba: a 1024 x 1024 tiled 8_8_8_8 texture whose 4 x 4 blocks each hold two colours DXT1 can store exactly, other
+// ones in every block, comes back through DecodeXenosRgb texel for texel (within 1: the decoder widens 5 and 6 bits by *255/31
+// and *255/63, the GPU and the encoder by repeating the top bits) (so the block order, the byte order and the index
+// bits are right); a smooth one comes back close; what is no such texture stays or is refused.
+void TestPackLargeRgba() {
+  std::printf("[pack_large_rgba]\n");
+  constexpr uint32_t kSide = 1024;
+  constexpr uint32_t kArgb = 0xC14u;
+  auto desc = [](uint32_t fc0, uint32_t fc1, uint32_t w, uint32_t h, uint32_t fc3) {
+    core::Bytes d(24, 0);
+    be::PackIntoU32(d, 0, fc0);
+    be::PackIntoU32(d, 4, fc1);
+    be::PackIntoU32(d, 8, (w - 1) | ((h - 1) << 13));
+    be::PackIntoU32(d, 12, fc3);
+    return d;
+  };
+  auto decode = [](const core::TexSpan& t) {
+    tpr::Xpr x;
+    x.res.push_back(tpr::Res{tpr::MakeFourcc("TX2D"), t.desc});
+    x.data = t.span;
+    return sheet::DecodeXenosRgb(x, 0);
+  };
+  // Where each texel lies in the tiled data, asked of the decoder: every texel holds its own number.
+  core::TexSpan where;
+  where.desc = desc(0x80000000u, 0x086u, kSide, kSide, kArgb);
+  where.span.assign(size_t(kSide) * kSide * 4, 0xFF);
+  for (uint32_t i = 0; i < kSide * kSide; ++i) {
+    for (int ch = 0; ch < 3; ++ch) where.span[size_t(i) * 4 + 1 + ch] = uint8_t(i >> (16 - 8 * ch));
+  }
+  const sheet::RgbImage at = decode(where);
+  CK(at.w == int(kSide) && at.h == int(kSide));
+  auto make = [&](auto&& colour) {
+    core::TexSpan t = where;
+    for (uint32_t y = 0; y < kSide; ++y) {
+      for (uint32_t x = 0; x < kSide; ++x) {
+        const size_t p = (size_t(y) * kSide + x) * 3;
+        const size_t i = (size_t(at.rgb[p]) << 16) | (size_t(at.rgb[p + 1]) << 8) | at.rgb[p + 2];
+        const std::array<uint8_t, 3> c = colour(x, y);
+        for (size_t ch = 0; ch < 3; ++ch) t.span[i * 4 + 1 + ch] = c[ch];
+      }
+    }
+    return t;
+  };
+  auto wide = [](uint32_t r5, uint32_t g6, uint32_t b5) {
+    return std::array<uint8_t, 3>{uint8_t((r5 << 3) | (r5 >> 2)), uint8_t((g6 << 2) | (g6 >> 4)), uint8_t((b5 << 3) | (b5 >> 2))};
+  };
+  const core::TexSpan exact = make([&](uint32_t x, uint32_t y) {
+    const uint32_t bx = x / 4, by = y / 4;
+    const bool second = ((x & 3) * 3 + (y & 3) * 5 + bx) % 7 < 3;  // no symmetry inside a block
+    return second ? wide(by % 32, (bx * 3 + by) % 64, (bx / 32) % 32) : wide(bx % 32, by % 64, (by / 8) % 32);
+  });
+  // A small texture and a large one that is DXT1 already go through as they are.
+  core::TexSpan small, dxt1;
+  small.desc = desc(0x80000000u, 0x086u, 512, 1024, kArgb);
+  small.span.assign(512u * 1024u * 4u, 0x40);
+  dxt1.desc = desc(0x80000000u, 0x052u, kSide, kSide, 0xD10u);
+  dxt1.span.assign(size_t(kSide) * kSide / 2, 0x33);
+  std::vector<core::TexSpan> v{small, exact, dxt1};
+  v[1].desc.insert(v[1].desc.begin(), 28, 0x5A);  // the files' descriptors have 28 bytes before the fetch constant
+  v[1].base = 0x1234;
+  sheet::PackLargeRgba(v);
+  CK(v.size() == 3 && v[0].span == small.span && v[0].desc == small.desc && v[2].span == dxt1.span && v[2].desc == dxt1.desc);
+  CK(v[1].span.size() == size_t(kSide) * kSide / 2);  // an eighth of 4 MiB
+  CK(v[1].base == 0x1234 && v[1].desc.size() == 52 && std::count(v[1].desc.begin(), v[1].desc.begin() + 28, 0x5A) == 28);
+  core::TexSpan packed = v[1];
+  packed.desc.erase(packed.desc.begin(), packed.desc.begin() + 28);
+  const sheet::RgbImage want = decode(exact), got = decode(packed);
+  CK(got.w == want.w && got.h == want.h && got.rgb.size() == want.rgb.size());
+  size_t wrong = 0;
+  for (size_t i = 0; i < want.rgb.size() && i < got.rgb.size(); ++i) wrong += std::abs(int(want.rgb[i]) - int(got.rgb[i])) > 1;
+  CKF(wrong == 0, "%zu of %zu colour bytes differ by more than 1", wrong, want.rgb.size());
+  {  // a smooth ramp: within a few steps of 8 bits everywhere
+    const core::TexSpan ramp = make([](uint32_t x, uint32_t y) {
+      return std::array<uint8_t, 3>{uint8_t(x / 4), uint8_t(y / 4), uint8_t((x + y) / 8)};
+    });
+    std::vector<core::TexSpan> r{ramp};
+    sheet::PackLargeRgba(r);
+    const sheet::RgbImage a = decode(ramp), b = decode(r[0]);
+    int worst = 0;
+    for (size_t i = 0; i < a.rgb.size() && i < b.rgb.size(); ++i) worst = std::max(worst, std::abs(int(a.rgb[i]) - int(b.rgb[i])));
+    CKF(worst > 0 && worst <= 8, "the ramp's worst byte is %d off", worst);
+  }
+  // Refused, not written wrong: one see-through texel, mip levels, another byte order, linear data, short data.
+  auto refuse = [&](auto&& change, const char* what) {
+    std::vector<core::TexSpan> r{exact};
+    change(r[0]);
+    EXPECT_ERR(sheet::PackLargeRgba(r), what);
+  };
+  refuse([](core::TexSpan& t) { t.span[4 * 777] = 254; }, "a see-through texel");
+  refuse([](core::TexSpan& t) { t.mip = 0x1000; }, "mip levels");
+  refuse([](core::TexSpan& t) { be::PackIntoU32(t.desc, 12, 0xD10u); }, "another channel order");
+  refuse([](core::TexSpan& t) { be::PackIntoU32(t.desc, 0, 0u); }, "linear data");
+  refuse([](core::TexSpan& t) { t.span.pop_back(); }, "short data");
+}
+
 void TestGeometryPrimitives() {
   std::printf("[geometry_primitives]\n");
   // ShapeSd exact pins vs Python retail_sheet.shape_sd
@@ -787,6 +949,8 @@ void RunGroup(Fn&& fn, const char* name) {
 void RunAll(void* raw) {
   const auto* ctx = static_cast<const RunCtx*>(raw);
   RunGroup(TestSyntheticDecodeEncodeAndGuards, "synthetic_decode_encode_guards");
+  RunGroup(TestDecodeXenosRgb, "decode_xenos_rgb");
+  RunGroup(TestPackLargeRgba, "pack_large_rgba");
   RunGroup(TestGeometryPrimitives, "geometry_primitives");
   RunGroup(TestNelderMeadPins, "nelder_mead_pins");
   RunGroup(TestSyntheticBindPoints, "synthetic_bind_points");

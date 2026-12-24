@@ -39,8 +39,9 @@ std::string HashSource(const afs::Source& source) {
 }
 
 std::shared_ptr<const afs::Source> OpenChecked(const std::filesystem::path& folder, const SuitFile& f,
-                                               std::string* why) {
-  std::shared_ptr<afs::FileSource> source = afs::FileSource::Open(folder / PathFromUtf8(f.name));
+                                               std::string* why, const SuitPack* pack) {
+  std::shared_ptr<const afs::Source> source = pack ? pack->Find(f.name) : nullptr;
+  if (!source) source = afs::FileSource::Open(folder / PathFromUtf8(f.name));
   if (!source) {
     *why = f.name + " is missing or in use";
     return nullptr;
@@ -115,6 +116,14 @@ ImportStatus LoadImport(const std::filesystem::path& folder, const std::filesyst
   status.fingerprint = gamefiles::Sha1Hex(canonical.data(), canonical.size());
   status.converter = parsed.manifest->converter;  // here, not after the suit checks: a manifest whose suits all fail still reports it
 
+  // The shared storage of an import that has one (doa4_suit_pack.h); an older import's files are loose.
+  std::string pack_problem;
+  const std::shared_ptr<const SuitPack> pack = SuitPack::Open(folder, &pack_problem);
+  if (!pack_problem.empty()) {
+    status.problem = pack_problem;
+    return status;
+  }
+
   // Each game archive is opened once for the whole import: its TOC, and the open file the slot
   // contents are read through. Released when LoadImport returns.
   struct GameArchive {
@@ -165,8 +174,8 @@ ImportStatus LoadImport(const std::filesystem::path& folder, const std::filesyst
       }
     }
     LoadedSuit loaded{s, nullptr, nullptr};
-    if (why.empty()) loaded.tpr = OpenChecked(folder, s.tpr, &why);
-    if (why.empty()) loaded.cat = OpenChecked(folder, s.cat, &why);
+    if (why.empty()) loaded.tpr = OpenChecked(folder, s.tpr, &why, pack.get());
+    if (why.empty()) loaded.cat = OpenChecked(folder, s.cat, &why, pack.get());
     if (!why.empty()) {
       status.skipped.push_back(s.Label() + ": " + why);
       continue;

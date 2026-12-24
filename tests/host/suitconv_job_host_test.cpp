@@ -34,6 +34,7 @@
 #define NOMINMAX
 #include "../../src/doa4_suitconv_job.h"
 #include "../../src/doa4_costumes.h"
+#include "../../src/doa4_suit_pack.h"
 #include "../../src/doa4_suits.h"
 #include "../../src/doa4_suits_manifest.h"
 #include "doa4_test_image.h"
@@ -116,6 +117,57 @@ static long long MsSince(Clock::time_point t) {
 // A folder tree as relative path -> content ("<dir>" for a folder). Missing root: empty.
 using Snap = std::map<std::string, std::string>;
 
+// This test's own reader of suits.pack + suits.idx (the layout in doa4_suit_pack.h), so that the product's reader is not its
+// own judge: in a snapshot, a folder that has both shows the files they hold instead of the two. An index that does not
+// parse leaves the two as they are, and the checks that expect the files fail.
+static void ExpandPacks(Snap* s) {
+  std::vector<std::string> folders;
+  for (const auto& [k, v] : *s) {
+    const std::string tail = "suits.idx";
+    if (k.size() >= tail.size() && k.compare(k.size() - tail.size(), tail.size(), tail) == 0) folders.push_back(k.substr(0, k.size() - tail.size()));
+  }
+  for (const std::string& f : folders) {
+    if (!s->count(f + "suits.pack")) continue;
+    const std::string idx = s->at(f + "suits.idx");
+    std::string pack = s->at(f + "suits.pack");
+    int parts = 1;
+    for (; s->count(f + "suits.pack." + std::to_string(parts)); ++parts) pack += s->at(f + "suits.pack." + std::to_string(parts));
+    size_t at = 0;
+    bool ok = idx.size() > 60 && idx.compare(0, 8, "D4SPACK1") == 0;
+    const auto num = [&](size_t n) {
+      uint64_t v = 0;
+      if (at + n > idx.size()) ok = false;
+      for (size_t i = 0; ok && i < n; ++i) v |= uint64_t(uint8_t(idx[at + i])) << (8 * i);
+      at += n;
+      return v;
+    };
+    at = 8;
+    ok = ok && num(8) == pack.size();
+    ok = num(4) == (16u << 20) && ok;  // the part size
+    Snap files;
+    for (uint64_t left = num(4); ok && left > 0; --left) {
+      const size_t n = size_t(num(2));
+      if (!ok || at + n > idx.size()) { ok = false; break; }
+      const std::string name = idx.substr(at, n);
+      at += n;
+      const uint64_t size = num(8);
+      std::string bytes;
+      for (uint64_t e = num(4); ok && e > 0; --e) {
+        const uint64_t off = num(8), len = num(4);
+        if (!ok || off + len > pack.size()) { ok = false; break; }
+        bytes += pack.substr(size_t(off), size_t(len));
+      }
+      if (bytes.size() != size) ok = false;
+      files[f + name] = bytes;
+    }
+    if (!ok || at + 40 != idx.size()) continue;
+    s->erase(f + "suits.idx");
+    s->erase(f + "suits.pack");
+    for (int i = 1; i < parts; ++i) s->erase(f + "suits.pack." + std::to_string(i));
+    s->insert(files.begin(), files.end());
+  }
+}
+
 static Snap SnapTree(const fs::path& root) {
   Snap s;
   std::error_code ec;
@@ -140,6 +192,7 @@ static Snap SnapTree(const fs::path& root) {
       s[rel] = data;
     }
   }
+  ExpandPacks(&s);
   return s;
 }
 
@@ -176,8 +229,8 @@ static void WriteText(const fs::path& p, const std::string& text) {
 // The fake world
 // ---------------------------------------------------------------------------------------------------------------
 
-constexpr int kSuits = 346;
-constexpr int kTotalWrites = 2 * kSuits + 2;  // marker (1) + 2 files per suit + manifest (1)
+constexpr int kSuits = 367;
+constexpr int kTotalWrites = 2 * kSuits + 3;  // marker (1) + 2 files per suit (into the pack) + the pack's index (1) + manifest (1)
 static const char* kMarker = ".doa4-suitconv";
 
 // What the fake sources share: read counters, and the two ways a read can go wrong after a test arms it. A stalled read
@@ -367,7 +420,7 @@ struct World {
     return h;
   }
 
-  // The 58 picks as a manifest: the converted suits only (not in `skip`), with the fake outputs' sizes and hashes.
+  // The picks as a manifest: the converted suits only (not in `skip`), with the fake outputs' sizes and hashes.
   std::string ExpectedManifest(const std::set<int>& skip = {}) const {
     dsuits::Manifest m;
     m.converter = std::string(kConverterWord);
@@ -565,18 +618,22 @@ static void TestBytesNeeded() {
   uint64_t refs = 0;
   for (const SuitRecipe& s : Suits()) refs += s.out_tpr_size + s.out_cat_size;
   const std::string manifest = ReferenceManifestText(Suits());
-  // Wave 3 (all 346 suits, proto-4a): check BytesNeeded equals refs + manifest + 64 MiB and matches pinned manifest size.
-  CKF(manifest.size() == 59092, "manifest %zu", manifest.size());
-  CKF(BytesNeeded() == 3632063636ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
-  CK(BytesNeeded() == refs + manifest.size() + (uint64_t(64) << 20));
-  CK(BytesNeeded() != refs + 2 * manifest.size() + (uint64_t(64) << 20));
+  // All 367 suits (proto-4d): check BytesNeeded equals refs / 4 + manifest + 64 MiB and matches pinned manifest size.
+  CKF(manifest.size() == 62940, "manifest %zu", manifest.size());
+  CKF(BytesNeeded() == 1019869232ull, "BytesNeeded %llu", (unsigned long long)BytesNeeded());
+  CK(refs == 3810789712ull);
+  CK(BytesNeeded() == refs / 4 + manifest.size() + (uint64_t(64) << 20));
+  CK(BytesNeeded() != refs / 4 + 2 * manifest.size() + (uint64_t(64) << 20));
+  // What a full import really puts on the disk at its worst moment, measured on proto-4b (2026-12-23): the pack, the copy
+  // Windows makes of it while compressing, and the index.
+  CK(BytesNeeded() > 584290960ull + 242233344ull + (uint64_t(2) << 20));
   // The table overload follows the table it is given (a fake table has other sizes, hence another manifest length).
   World w("bytes_needed");
   uint64_t fake_refs = 0;
   for (const SuitRecipe& s : w.suits) fake_refs += s.out_tpr_size + s.out_cat_size;
   const std::string fake_manifest = ReferenceManifestText(w.suits);
   CK(fake_manifest.size() != manifest.size());
-  CKF(BytesNeeded(w.suits) == fake_refs + fake_manifest.size() + (uint64_t(64) << 20), "fake %llu",
+  CKF(BytesNeeded(w.suits) == fake_refs / 4 + fake_manifest.size() + (uint64_t(64) << 20), "fake %llu",
       (unsigned long long)BytesNeeded(w.suits));
   CK(BytesNeeded(w.suits) != BytesNeeded());
 }
@@ -585,7 +642,7 @@ static void TestDefaultsAreProduction() {
   Group("defaults_are_production");
   {
     // X044 / Wave 3: the import checks the 696 deduplicated recipe disc entries plus the 3 fix disc entries (699)
-    // and 21 game entries plus 8 fix game entries (29), and converts at kX044 (proto-4a, 346 suits).
+    // and 21 game entries plus 8 fix game entries (29), and converts at kX046 (proto-4d, 367 suits).
     const Hooks d;
     CKF(d.disc.size() == 699 && d.game.size() == 29, "default tables %zu / %zu", d.disc.size(), d.game.size());
     CK(d.disc.data() == CheckedDiscEntries().data() && d.game.data() == CheckedGameEntries().data());
@@ -600,7 +657,7 @@ static void TestDefaultsAreProduction() {
     for (size_t i = 0; head && i < 696; ++i) head = same(d.disc[i], DiscEntries()[i]);
     for (size_t i = 0; head && i < 21; ++i) head = same(d.game[i], GameEntries()[i]);
     CK(head);
-    CK(kImportLevel == Level::kX044);
+    CK(kImportLevel == Level::kX046);
   }
   World w("defaults_are_production");
   // 1. Everything defaulted, through Start: the real tables, the real disk, InputSet::Open over paths that do not exist.
@@ -610,7 +667,7 @@ static void TestDefaultsAreProduction() {
   const ImportResult r = job->result();
   CKF(Is(r, Outcome::kWrongDisc), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
   CK(!r.detail.empty());
-  CKF(r.bytes_needed == 3632063636ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
+  CKF(r.bytes_needed == 1019869232ull, "bytes_needed %llu", (unsigned long long)r.bytes_needed);
   CK(r.bytes_free > 0);  // the production free_bytes ran
   CK_SAME(before, SnapTree(w.root), "the root after a refused default import");
   // 2. The fake tables with the production read and convert hooks: the real ReadSuitInputs cannot read the real entries out of
@@ -646,6 +703,11 @@ static void TestFullImport() {
   CK(!Exists(w.New()) && !Exists(w.Old()));
   CK(!HasTmp(w.ud));
   CK(SuitLines(ReadText(w.Cur() / "manifest.txt")) == kSuits);
+  // On the disk: the marker, the pack, its index and the manifest; no loose suit file.
+  std::set<std::string> on_disk;
+  for (const auto& e : fs::directory_iterator(w.Cur())) on_disk.insert(e.path().filename().string());
+  CK(on_disk == (std::set<std::string>{kMarker, "suits.pack", "suits.idx", "manifest.txt"}));
+  CKF(w.LogCount("swimsuits stored in ") == 1, "%d lines", w.LogCount("swimsuits stored in "));
   // A healthy run logs no recovery line and no reference difference (the needles of the later tests).
   CK(w.LogCount("swap recovery") == 0);
   CK(w.LogCount("differs from the reference") == 0);
@@ -904,15 +966,15 @@ static void TestAllFail() {
 static void TestOverBudgetSkipped() {
   Group("over_budget_skipped");
   World w("over_budget_skipped");
-  // vks is suits 0-3 (.tpr sizes 2000, 2037, 2074, 2111), extra suits 34-36 (3258, 3295, 3332), and 32 Wave 1+2 suits;
-  // vay is suits 4-6 (.cat sizes 544, 555, 566) and 38 Wave 1 suits. A file is over budget when it is LARGER than the budget:
+  // vks is suits 0-3 (.tpr sizes 2000, 2037, 2074, 2111), extra suits 31-32 (3147, 3184), and 35 later suits;
+  // vay is suits 4-6 (.cat sizes 544, 555, 566) and 45 later suits. A file is over budget when it is LARGER than the budget:
   // suit 2 (== budget) is kept, suit 3 skipped; suit 5 kept, suit 6 skipped; every later vks (.tpr > 2074) and vay (.cat > 555)
-  // suit is skipped too (36 vks + 39 vay = 75 skipped).
+  // suit is skipped too (38 vks + 46 vay = 84 skipped).
   CK(w.outs[2].tpr.size() == 2074 && w.outs[3].tpr.size() == 2111 && w.outs[5].cat.size() == 555 &&
      w.outs[6].cat.size() == 566);
   CK(std::string(w.suits[3].girl) == "vks" && std::string(w.suits[6].girl) == "vay");
-  CK(w.outs[34].tpr.size() == 3258 && w.outs[35].tpr.size() == 3295 && w.outs[36].tpr.size() == 3332 &&
-     std::string(w.suits[34].girl) == "vks" && std::string(w.suits[36].girl) == "vks" && std::string(w.suits[37].girl) == "vht");
+  CK(w.outs[31].tpr.size() == 3147 && w.outs[32].tpr.size() == 3184 && std::string(w.suits[31].girl) == "vks" &&
+     std::string(w.suits[32].girl) == "vks" && std::string(w.suits[33].girl) == "vht");
   std::vector<int> expect_skip_vec;
   std::set<int> expect_skip;
   for (int i = 0; i < kSuits; ++i) {
@@ -922,7 +984,7 @@ static void TestOverBudgetSkipped() {
       expect_skip.insert(i);
     }
   }
-  CKF(expect_skip_vec.size() == 78, "expected %zu over-budget suits", expect_skip_vec.size());
+  CKF(expect_skip_vec.size() == 84, "expected %zu over-budget suits", expect_skip_vec.size());
   for (GirlRecipe& g : w.girls) {
     if (std::string(g.girl) == "vks") g.budget_tpr = 2074;
     if (std::string(g.girl) == "vay") g.budget_cat = 555;
@@ -971,7 +1033,7 @@ static void TestReferenceMismatchKept() {
 
 static void TestWriteFaultMidWay() {
   Group("write_fault_mid_way");
-  // The writes of a full import, counted: the marker (1), two per suit (572), the manifest (574). "The 20th file" is the 20th of
+  // The writes of a full import, counted: the marker (1), two per suit, the pack's index, the manifest. "The 20th file" is the 20th of
   // these; the marker counts.
   {
     World w("write_fault_20");
@@ -985,10 +1047,10 @@ static void TestWriteFaultMidWay() {
     CK(!Exists(w.New()));
     CK_SAME(before, SnapTree(w.ud), "user data after a failed write (old import intact, .new gone)");
   }
-  {
-    World w("write_fault_last");  // the kTotalWrites-th write is the manifest: the last one
+  for (int back : {0, 1}) {  // the kTotalWrites-th write is the manifest, the last one; the pack's index is the one before
+    World w("write_fault_last" + std::to_string(back));
     Hooks h = w.MakeHooks();
-    h.write_fault_at = kTotalWrites;
+    h.write_fault_at = kTotalWrites - back;
     const ImportResult r = RunJob(w, std::move(h), 3);
     CKF(Is(r, Outcome::kFailed), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
     CK(!Exists(w.New()) && !Exists(w.Cur()));
@@ -1004,7 +1066,7 @@ static void TestWriteFaultMidWay() {
 
 static void TestCrashLeavesNoPartialFile() {
   Group("crash_leaves_no_partial_file");
-  for (int n : {20, kTotalWrites}) {
+  for (int n : {20, kTotalWrites - 1, kTotalWrites}) {
     World w("crash_at_" + std::to_string(n));
     w.WriteCurrent(w.Cur(), "cur", true);
     const Snap cur_before = SnapTree(w.Cur());
@@ -1012,8 +1074,8 @@ static void TestCrashLeavesNoPartialFile() {
     h.crash_at_write = n;
     const ImportResult r = RunJob(w, std::move(h), 2);
     CKF(Is(r, Outcome::kFailed), "n=%d: outcome %d (%s)", n, int(r.outcome), r.detail.c_str());
-    // What a crash leaves in .new: the marker, no manifest (it is written last), every suit file under its final name
-    // complete, and the interrupted write only under a .tmp name.
+    // What a crash leaves in .new: the marker, no manifest (it is written last), and the pack; its index only once the pack
+    // was complete (then every suit file is whole), and an interrupted index or manifest only under a .tmp name.
     const Snap s = SnapTree(w.New());
     CKF(!s.empty() && s.count(kMarker) == 1, "n=%d: .new has %zu entries", n, s.size());
     CK(s.count("manifest.txt") == 0);
@@ -1029,11 +1091,18 @@ static void TestCrashLeavesNoPartialFile() {
         CKF(it->second == std::string(want.begin(), want.end()), "n=%d: %s is truncated under its final name", n, name.c_str());
       }
     }
-    CKF(complete >= (n == kTotalWrites ? 2 * kSuits : 8), "n=%d: %d complete files", n, complete);
+    CKF(complete == (n == kTotalWrites ? 2 * kSuits : 0), "n=%d: %d complete files", n, complete);
+    CK((s.count("suits.pack") == 1) == (n != kTotalWrites) && s.count("suits.idx") == 0);  // (with an index it shows as its files)
+    CKF(Has(VerifyImportFolder(w.New()), "manifest.txt"), "n=%d: an interrupted import was accepted", n);
     int halves = 0;
     for (const auto& [k, v] : s)
       if (k.size() > 4 && k.compare(k.size() - 4, 4, ".tmp") == 0) ++halves;
-    CKF(halves >= 1, "n=%d: %d .tmp files (the crash truncated none)", n, halves);
+    CKF(halves == (n == 20 ? 0 : 1), "n=%d: %d .tmp files", n, halves);
+    if (n == 20) {  // the interrupted write: fewer bytes than the 18 files before it and itself, more than those 18
+      const size_t have = s.at("suits.pack").size();
+      CKF(have > 0 && have < 20 * 3000, "%zu bytes", have);
+    }
+    if (n == kTotalWrites - 1) CK(s.count("suits.idx.tmp") == 1 && s.at("suits.idx.tmp").size() > 0);
     if (n == kTotalWrites) CK(s.count("manifest.txt.tmp") == 1 && s.at("manifest.txt.tmp").size() > 0);
     CK_SAME(cur_before, SnapTree(w.Cur()), "the current import");
     // Recovery from this state: .new has no manifest, so it is deleted; the current import stays.
@@ -1331,22 +1400,31 @@ static void TestEachSwapState() {
   }
 }
 
-// The files in .new are checked once more before the swap: one changed after it was written (here, while the job is in its
-// writing phase) ends the import, and nothing is swapped.
+// The files in .new are checked once more before the swap: one changed after it was written (here, in the finished pack, when
+// the manifest is down) ends the import, and nothing is swapped.
 static void TestVerificationCatchesDamage() {
   Group("verification_catches_damage");
   World w("verification_damage");
   w.WriteCurrent(w.Cur(), "cur", true);
   const std::string name = dsuits::PickSuits()[9].cat.name;
-  w.phase_hook = [&w, name](Phase p) {
-    if (p != Phase::kWriting) return;
-    std::vector<uint8_t> b = w.outs[9].cat;
-    b[3] ^= 0x01;  // the same size, one bit different
-    synth::WriteFileBytes(w.New() / name, b);
+  std::atomic<int> damaged{0};
+  w.on_write_hook = [&w, &damaged](int n) {
+    if (n != kTotalWrites) return;
+    std::vector<uint8_t> b;
+    {
+      std::ifstream f(w.New() / "suits.pack", std::ios::binary);
+      b.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    const auto at = std::search(b.begin(), b.end(), w.outs[9].cat.begin(), w.outs[9].cat.end());
+    if (at == b.end()) return;
+    at[3] ^= 0x01;  // the same size, one bit different
+    synth::WriteFileBytes(w.New() / "suits.pack", b);
+    ++damaged;
   };
   const Snap before = SnapTree(w.ud);
   const ImportResult r = RunJob(w, w.MakeHooks(), 2);
   CKF(Is(r, Outcome::kFailed), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
+  CK(damaged == 1);
   CKF(Has(r.detail, "verification") && Has(r.detail, name.c_str()), "detail: %s", r.detail.c_str());
   CK(!Exists(w.New()));
   CK_SAME(before, SnapTree(w.ud), "user data (nothing swapped, the current import intact)");
@@ -1430,7 +1508,7 @@ static void TestWritesOnlyUnderUserData() {
     ++under_ud;
     CKF(k == "ud/doax2_suits" || k.rfind("ud/doax2_suits/", 0) == 0, "unexpected entry %s", k.c_str());
   }
-  CKF(under_ud == kTotalWrites + 1, "%d entries under ud", under_ud);  // the folder and its kTotalWrites files
+  CKF(under_ud == 2 * kSuits + 3, "%d entries under ud", under_ud);  // the folder, the marker, the manifest, the suits' files
   CheckImportFolder(w, w.Cur(), {}, "the import");
 }
 
@@ -1574,26 +1652,26 @@ static std::string ReadSmall(const fs::path& p) {
 // CompletePendingSwap still recognises and deletes it; the marker goes last.
 static void TestBlockedCleanupKeepsMarker() {
   Group("blocked_cleanup_keeps_marker");
-  const std::string name = dsuits::PickSuits()[0].tpr.name;
   for (int variant = 0; variant < 3; ++variant) {
     World w("blocked_cleanup_" + std::to_string(variant));
     w.WriteCurrent(w.Cur(), "cur", true);
     const Snap cur_before = SnapTree(w.Cur());
     std::shared_ptr<doa4::afs::FileSource> held;
-    std::atomic<bool> opened{false};
+    std::atomic<bool> opened{false}, cancel_sent{false};
     if (variant < 2) {
-      // The job's own cleanup after a cancel in the writing phase, with one written suit file held open.
-      w.phase_hook = [&](Phase p) {
-        if (p != Phase::kWriting) return;
-        held = doa4::afs::FileSource::Open(w.New() / name);
+      // The job's own cleanup after a cancel in the writing phase, with the finished pack held open (the manifest is not down).
+      w.on_write_hook = [&](int n) {
+        if (n != kTotalWrites - 1) return;
+        held = doa4::afs::FileSource::Open(w.New() / "suits.pack");
         opened = true;
-        SleepMs(60);
+        for (int i = 0; i < 10000 && !cancel_sent.load(); ++i) SleepMs(1);
       };
       auto job = ImportJob::StartForTest(w.Req(2), w.MakeHooks());
       const auto t_wait = Clock::now();
       while (!opened.load() && MsSince(t_wait) < 10000) SleepMs(1);
       CK(opened.load() && held != nullptr);
       job->Cancel();
+      cancel_sent = true;
       CK(WaitDone(*job, 15000));
       CKF(Is(job->result(), Outcome::kCancelled), "outcome %d", int(job->result().outcome));
     } else {
@@ -1614,7 +1692,7 @@ static void TestBlockedCleanupKeepsMarker() {
     held.reset();
     if (variant == 1) {
       // The next import recovers the same way and goes on (the hook that held the file open is gone).
-      w.phase_hook = nullptr;
+      w.on_write_hook = nullptr;
       const ImportResult r = RunJob(w, w.MakeHooks(), 2);
       CKF(Is(r, Outcome::kImported), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
       CheckImportFolder(w, w.Cur(), {}, "the import after a blocked cleanup");
@@ -2320,29 +2398,42 @@ static void TestFreeSpaceCountsLeftover() {
       if (v != uint64_t(-1)) total += v;
     return total;
   };
-  // kind: 0 marked interrupted, 1 temp-marker only, 2 foreign (no marker), 3 nothing, 4 empty
-  for (int kind = 0; kind <= 4; ++kind) {
+  const std::vector<uint8_t> ten_mib(size_t(10) << 20, 0x5A);
+  // kind: 0 marked interrupted, 1 temp-marker only, 2 foreign (no marker), 3 nothing, 4 empty, 5 marked, with a part that Windows
+  // keeps compressed: it gives back what it takes on the disk, not its size
+  for (int kind = 0; kind <= 5; ++kind) {
     for (int edge = 0; edge < 2; ++edge) {  // free = needed - leftover (proceeds), one byte less (refused)
-      if (kind >= 2 && edge > 0) continue;
+      if (kind >= 2 && kind <= 4 && edge > 0) continue;
       World w("free_space_" + std::to_string(kind) + "_" + std::to_string(edge));
       w.WriteCurrent(w.Cur(), "cur", true);
       fs::create_directories(w.New());
       if (kind == 0) {
         WriteText(w.New() / kMarker, "doa4 suit importer\n");
-        WriteSparse(w.New() / "leftover.tpr", 10u << 20);
+        synth::WriteFileBytes(w.New() / "leftover.tpr", ten_mib);
       } else if (kind == 1) {
-        WriteSparse(w.New() / ".doa4-suitconv.tmp", 10u << 20);
+        synth::WriteFileBytes(w.New() / ".doa4-suitconv.tmp", ten_mib);
       } else if (kind == 2) {
-        WriteSparse(w.New() / "stray.bin", 10u << 20);
+        synth::WriteFileBytes(w.New() / "stray.bin", ten_mib);
+      } else if (kind == 5) {
+        WriteText(w.New() / kMarker, "doa4 suit importer\n");
+        synth::WriteFileBytes(w.New() / "suits.pack", ten_mib);
+        std::string no;
+        CKF(dsuits::CompressOnDisk(w.New() / "suits.pack", &no), "%s", no.c_str());
       } else {
         fs::remove_all(w.New());
         if (kind == 4) fs::create_directories(w.New());
       }
       const uint64_t need = BytesNeeded(w.suits);
-      const uint64_t counted = (kind == 0 || kind == 1) ? Sum(w.New()) : 0;
-      const bool proceeds = (kind == 0 || kind == 1) ? edge == 0 : false;
+      uint64_t counted = (kind == 0 || kind == 1 || kind == 5) ? Sum(w.New()) : 0;
+      if (kind == 5) {
+        DWORD high = 0;
+        const uint64_t taken = GetCompressedFileSizeW((w.New() / "suits.pack").c_str(), &high);
+        CK(high == 0 && taken < (1u << 20));
+        counted = counted - ten_mib.size() + taken;
+      }
+      const bool proceeds = (kind == 0 || kind == 1 || kind == 5) ? edge == 0 : false;
       w.free_value = need - counted - (edge == 0 ? 0 : 1);
-      if (kind >= 2) w.free_value = need - 1000;
+      if (kind >= 2 && kind <= 4) w.free_value = need - 1000;
       const Snap before = SnapTree(w.ud);
       const ImportResult r = RunJob(w, w.MakeHooks(), 2);
       if (proceeds) {
@@ -2423,6 +2514,54 @@ static void TestVerifyImportFolder() {
     CKF(Has(why, name.c_str()) && Has(why, "SHA-1"), "%s", why.c_str());
   }
   (void)label;
+  // The same folder with its files in a pack.
+  const std::vector<dsuits::Suit> picks = dsuits::PickSuits();
+  const auto Packed = [&](const char* tag) {
+    const fs::path p = Copy(tag);
+    dsuits::SuitPackWriter pw;
+    std::string e;
+    CK(pw.Create(p, &e));
+    for (int i = 0; i < 5; ++i) {
+      const SuitOutput& o = w.outs[size_t(i)];
+      CK(pw.Add(picks[size_t(i)].tpr.name, o.tpr.data(), o.tpr.size(), &e) && pw.Add(picks[size_t(i)].cat.name, o.cat.data(), o.cat.size(), &e));
+      fs::remove(p / picks[size_t(i)].tpr.name);
+      fs::remove(p / picks[size_t(i)].cat.name);
+    }
+    CK(pw.Close(&e));
+    synth::WriteFileBytes(p / "suits.idx", pw.Index());
+    return p;
+  };
+  CK(VerifyImportFolder(Packed("packed")).empty());
+  {
+    const fs::path p = Packed("packed_no_index");  // the pack alone is nothing: the files count as missing
+    fs::remove(p / "suits.idx");
+    const std::string why = VerifyImportFolder(p);
+    CKF(Has(why, "missing"), "%s", why.c_str());
+  }
+  {
+    const fs::path p = Packed("packed_no_pack");
+    fs::remove(p / "suits.pack");
+    const std::string why = VerifyImportFolder(p);
+    CKF(Has(why, "suits.pack"), "%s", why.c_str());
+  }
+  {
+    const fs::path p = Packed("packed_byte");  // one byte of the first file in the pack
+    std::vector<uint8_t> b;
+    {
+      std::ifstream f(p / "suits.pack", std::ios::binary);
+      b.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    b.at(100) ^= 1;
+    synth::WriteFileBytes(p / "suits.pack", b);
+    const std::string why = VerifyImportFolder(p);
+    CKF(Has(why, picks[0].tpr.name.c_str()) && Has(why, "SHA-1"), "%s", why.c_str());
+  }
+  {
+    const fs::path p = Packed("packed_index");
+    synth::WriteFileBytes(p / "suits.idx", std::vector<uint8_t>(200, 7));
+    const std::string why = VerifyImportFolder(p);
+    CKF(Has(why, "suits.idx"), "%s", why.c_str());
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2776,14 +2915,14 @@ static void TestRealImportEqualsOracle() {
   const Oracle& oracle = LoadOracle(env);
   const RealRun run = RunRealImport(env, "equals_oracle", {});
   CheckRealImport("real import", run, oracle);
-  CK(run.files.size() == size_t(kTotalWrites));  // the 654 suit files, manifest.txt and the marker
-  // The folder the job wrote is accepted by the game's own loader: all 327 suits pass every check, none skipped. (The loader
+  CK(run.files.size() == size_t(kTotalWrites));  // the suit files, manifest.txt and the marker
+  // The folder the job wrote is accepted by the game's own loader: all 367 suits pass every check, none skipped. (The loader
   // keeps the files open for the rest of the process.)
   {
     std::string why;
     if (const std::optional<doa4_test::CostumeImage> image = doa4_test::LoadCostumeImage(&why)) {
       FixtureGuest guest(*image);
-      // Matches dead_or_alive_4_app.h startup before LoadImport: raises Kasumi/Lei Fang/Ayane body tpr budgets.
+      // Matches dead_or_alive_4_app.h startup before LoadImport: raises Kasumi/Lei Fang/Ayane/Hitomi body tpr budgets.
       doa4::costumes::WriteSuitSplits(guest.guest);
       const dsuits::ImportStatus st = dsuits::LoadImport(run.ud / "doax2_suits", fs::path(env.game), guest.guest);
       CKF(st.problem.empty(), "LoadImport: %s", st.problem.c_str());
@@ -3053,6 +3192,42 @@ static void TestRealTimeAndMemory() {
       kTotalGateSeconds, longest_def.first.c_str(), longest_def.second);
 }
 
+// Regression: if doax2_suits is a junction/symlink to a folder that carries our marker, swapping a fresh
+// import over it must unlink only the junction/symlink and NEVER delete files inside the target folder.
+void TestJunctionOldPreservesTarget() {
+  Group("junction_old_preserves_target");
+  World w("junction_old_preserves_target");
+  const fs::path target = w.root / "external_wave3_target";
+  fs::create_directories(target);
+  WriteText(target / ".doa4-suitconv", "doa4 suit importer\n");
+  WriteText(target / "keep_me.tpr", "precious wave3 data");
+
+  const fs::path link = w.Cur();
+  const std::wstring cmd = L"cmd /c mklink /J \"" + link.wstring() + L"\" \"" + target.wstring() + L"\" >nul 2>&1";
+  const int rc = _wsystem(cmd.c_str());
+  CKF(rc == 0, "mklink /J failed rc=%d", rc);
+  if (rc != 0) return;
+
+  Hooks h = w.MakeHooks();
+  auto job = ImportJob::StartForTest(w.Req(), std::move(h));
+  CK(WaitDone(*job, 30000));
+  const ImportResult r = job->result();
+  CKF(Is(r, Outcome::kImported), "outcome %d (%s)", int(r.outcome), r.detail.c_str());
+  CK(!fs::exists(w.Old()));
+  // Target directory and its files must be 100% untouched.
+  CK(fs::exists(target));
+  CK(fs::exists(target / ".doa4-suitconv"));
+  CK(fs::exists(target / "keep_me.tpr"));
+  {
+    std::ifstream ifs(target / "keep_me.tpr", std::ios::binary);
+    std::string body((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    CK(body == "precious wave3 data");
+  }
+  // The newly installed doax2_suits must be a real directory, not a junction.
+  const DWORD attr = GetFileAttributesW(link.c_str());
+  CK(attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0);
+}
+
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash must still show how far the run got
   SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
@@ -3098,6 +3273,7 @@ int main() {
       TestCancelFromInsideTheWork();
       TestThreadAndRegistrationFailures();
       TestThrowBetweenSwapRenames();
+      TestJunctionOldPreservesTarget();
     }
     if (Want("final_guard")) TestInProcessGuard();
     if (Want("final_cross_process")) TestCrossProcessGuard();

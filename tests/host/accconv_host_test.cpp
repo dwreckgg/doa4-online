@@ -683,18 +683,47 @@ void TestShaderAndVertexNormalization() {
     }
   }
 
-  // 2. Shader 0x33 (nst=3) -> patched to DOA4-native 0x34.
+  // 2. Shader 0x33 (nst=3, stage usages 0,0,6, white specular with power 0.0) -> patched to
+  //    DOA4-native 0x34 with specular zeroed, power 50.0, and stage 0/1 usage normalized to 1.
   {
+    be::Writer mw;
+    mw.U32(0); mw.U32(0); mw.U32(0); mw.U32(0); mw.U32(0); mw.U32(3);
+    mw.U32(3u);      // w6 = nst
+    mw.U32(0xD0u);   // w7
+    mw.U32(0x80u);   // w8 = mat_off
+    mw.U32(0xC0u);   // w9
+    mw.U32(0); mw.U32(0);
+    mw.U32(0x33u);   // w12 = shader id
+    mw.U32(1);
+    mw.Zeros(0x48);  // pad to 0x80
+    // Material block at 0x80 (0x40 bytes): diff=(1,1,1,0), amb=(0.5,0.5,0.5,0), spec=(1,1,1,0), power=0.0, key=0
+    mw.F32(1.0f); mw.F32(1.0f); mw.F32(1.0f); mw.F32(0.0f);
+    mw.F32(0.5f); mw.F32(0.5f); mw.F32(0.5f); mw.F32(0.0f);
+    mw.F32(1.0f); mw.F32(1.0f); mw.F32(1.0f); mw.F32(0.0f);
+    mw.F32(0.0f); mw.U32(0u); mw.U32(0u); mw.U32(0u);
+    mw.Zeros(0x10);  // pad to 0xD0
+    // 3 stages with DOAX2 0x33 usages (0, 0, 6)
+    const std::pair<uint32_t, uint32_t> s33[] = {{0u, 0u}, {0u, 1u}, {6u, 2u}};
+    for (uint32_t si = 0; si < 3u; ++si) {
+      mw.U32(si); mw.U32(s33[si].first); mw.U32(s33[si].second); mw.Zeros(0x34);
+    }
+
     tp::Xpr x = tp::Xpr::Parse(syn.tpr);
     auto geos = tp::ParseMdlGeo(x.res[user_idxs[1]].blob);
-    geos[0].meshes = {make_full_mesh(0x33u, {{1u, 0u}, {1u, 1u}, {6u, 2u}})};
+    geos[0].meshes = {mw.Take()};
     x.res[user_idxs[1]].blob = tp::BuildMdlGeo(geos);
 
     const auto d = acc::ParseAccChunk(acc::ConvertAccessory(x.Build(4), syn.cat, syn.recipe).bytes);
     CK(!d.geos.empty() && d.geos[0].meshes.size() == 1u);
     if (!d.geos.empty() && !d.geos[0].meshes.empty()) {
-      const auto w = tp::MeshWords(d.geos[0].meshes[0]);
+      const auto& om = d.geos[0].meshes[0];
+      const auto w = tp::MeshWords(om);
       CK(w[6] == 3u && w.size() > 12u && w[12] == 0x34u);
+      const be::Reader ord(om);
+      CK(ord.F32(0x80 + 0x20) == 0.0f && ord.F32(0x80 + 0x24) == 0.0f && ord.F32(0x80 + 0x28) == 0.0f);
+      CK(ord.F32(0x80 + 0x30) == 50.0f);
+      const auto sts = tp::MeshTextures(om);
+      CK(sts.size() == 3u && sts[0].kind == 1u && sts[1].kind == 1u && sts[2].kind == 6u);
     }
   }
 }

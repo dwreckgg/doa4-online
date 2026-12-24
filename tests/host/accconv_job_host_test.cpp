@@ -474,7 +474,7 @@ void TestStrippedThreeArchiveDisc() {
     CK(SnapTree(ud / "doax2_suits") == suits_before);
   }
 
-  // Full ImportJob over a 3-archive source imports all 346 swimsuits cleanly and reports kSkippedNoItm.
+  // Full ImportJob over a 3-archive source imports all 367 swimsuits cleanly and reports kSkippedNoItm.
   {
     const fs::path ud2 = root / "ud_full";
     sc::ImportRequest req;
@@ -575,7 +575,7 @@ void TestOptionalItmPresentAndMismatch() {
     CK(last_done == expected_itm_bytes);
   }
 
-  // Corrupt itm.afs does NOT break CheckDisc for the 346 suits, and CheckOptionalArchive catches it
+  // Corrupt itm.afs does NOT break CheckDisc for the 367 suits, and CheckOptionalArchive catches it
   const fs::path bad_dir = root / "disc_bad_itm";
   WriteBytes(bad_dir / "chr.afs", chr.file);
   WriteBytes(bad_dir / "werone.afs", werone.file);
@@ -1274,21 +1274,21 @@ void TestRealItmJob() {
   sc::CancelToken cancel;
   size_t last_done = 0;
   const acc::AccJobResult jr = acc::RunAccImportJob(*inputs, ud, cancel, [&](size_t done, size_t total) {
-    CK(total == 134);
+    CK(total == 94);
     CK(done >= last_done);
     last_done = done;
   });
   const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   CK(jr.status == acc::AccJobStatus::kOk);
-  CK(jr.converted == 134);
-  CK(last_done == 134);
+  CK(jr.converted == 94);
+  CK(last_done == 94);
   CK(!fs::exists(ud / "doax2_accessories.staging"));
   CK(!fs::exists(ud / "doax2_accessories.old"));
   const fs::path acc_dir = ud / "doax2_accessories";
   const std::string ver = acc::VerifyAccImportFolder(acc_dir);
   CK(ver.empty());
   const acc::AccParseResult parsed = acc::ParseAccManifest(ReadText(acc_dir / "manifest.txt"));
-  CK(parsed.manifest.has_value() && parsed.manifest->items.size() == 134);
+  CK(parsed.manifest.has_value() && parsed.manifest->items.size() == 94);
   uint64_t total_bytes = 0;
   std::string csum;
   if (parsed.manifest) {
@@ -1296,7 +1296,7 @@ void TestRealItmJob() {
     csum = acc::AccessoriesChecksum(*parsed.manifest);
   }
   CK(csum.size() == 40);
-  std::printf("real_itm_job: %zu/134 imported in %.2f s | total=%llu bytes (%.2f MB) | checksum=%s\n",
+  std::printf("real_itm_job: %zu/94 imported in %.2f s | total=%llu bytes (%.2f MB) | checksum=%s\n",
               jr.converted, secs, static_cast<unsigned long long>(total_bytes),
               static_cast<double>(total_bytes) / 1048576.0, csum.c_str());
 

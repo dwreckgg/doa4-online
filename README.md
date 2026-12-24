@@ -58,7 +58,7 @@ No building required — just download, extract, and point the game at your disc
    ![The setup screen: choose the disc image or the extracted folder](docs/images/setup-screen.png)
 
    - **DOA4 files:** Pick your *Dead or Alive 4* `.iso` (extracted to `game/` beside the executable by default) or an already extracted folder.
-   - **Optional — DOAX2 swimsuits:** Pick your **USA** *DOAX2* `.iso` or folder to build all 346 swimsuits locally (~3.4 GB in `user/doax2_suits`), or skip and import later from **Esc -> Extras**.
+   - **Optional — DOAX2 swimsuits:** Pick your **USA** *DOAX2* `.iso` or folder to build all 367 swimsuits locally (~240 MB in `user/doax2_suits` on Windows, ~560 MB on Linux), or skip and import later from **Esc -> Extras**.
    - **Optional — DOA2U costumes (Windows):** Pick your **NTSC** *DOA2U* `.iso` or folder to import in the background (~1–2 minutes on a fast PC), or skip and import later from **Esc -> Extras**.
    - **Optional — DOA3 costumes (Windows):** Pick your **Japan edition** *Dead or Alive 3* `.iso` or folder to import in the background (~3 minutes on a fast PC), or skip and import later from **Esc -> Extras**.
 4. **Play online.** Select **DOA ONLINE** from the in-game **MODE SELECT** menu to join or create a public lobby — no Xbox account or port forwarding needed. Set your gamertag anytime in **Esc -> Online**.
@@ -150,13 +150,13 @@ For unranked 2-player direct matches outside the public server (where **Alpha-15
 
 ### DOAX2 swimsuits
 
-Build **346 swimsuits** (grouped into 112 colour-variant slots) from *Dead or Alive Xtreme 2* locally from your own disc. They appear after each character's regular and extra costumes and work both **offline** and in **DOA ONLINE** rooms.
+Build **367 swimsuits** (grouped into 113 colour-variant slots) from *Dead or Alive Xtreme 2* locally from your own disc. They appear after each character's regular and extra costumes and work both **offline** and in **DOA ONLINE** rooms.
 
 ![Ayane and Kasumi in two DOAX2 swimsuits on Seaside Market](docs/images/doax2-swimsuits.jpg)
 
 - **Required disc:** Your own **USA** copy of *DOAX2* (`.iso` or extracted folder), paired with *DOA4* Rev 1 files.
 - **How to import:** Offered during first-run setup, or anytime via **Esc -> Extras -> Import DOAX2 swimsuits...** (**Import again...** to refresh).
-- **Time & space:** ~30–60 seconds on a modern multi-core PC; writes ~3.4 GB to `user/doax2_suits` (needs ~3.6 GB free). Restart when prompted (**Restart now**).
+- **Time & space:** ~30–60 seconds on a modern multi-core PC; writes ~230 MB to `user/doax2_suits` on Windows (~560 MB on Linux or on a drive that is not NTFS; needs ~1 GB free). An import made by an older version (~3.4 GB) keeps working; use **Import again...** to shrink it. Restart when prompted (**Restart now**).
 - **Bonus:** Importing unlocks all retail DOA4 costumes for the nine girls who receive swimsuits without altering your save.
 - **Online:** Works in both **DOA ONLINE** (automatic per-player catalog sync; players without a suit see **COS. 1**) and private lobby-code sessions (best when both players use the same importer version).
 
@@ -186,7 +186,7 @@ Alpha-152 and Spartan-458 include extra colour variants built locally on first l
 - **Alpha-152** *(requires **Alpha-152 playable** in Extras; offline & private matches only)*: COS. 2 red, COS. 3 blue, COS. 4 lilac (with matching teleport glow).
 - **Spartan-458** *(works offline, in DOA ONLINE, and in private matches)*: COS. 8 Halo 3 pink, COS. 9 Halo 3 orchid, COS. 10 Halo 2 orange, COS. 11 Halo 2 cyan.
 
-Turn off all non-retail custom costumes offline with **Esc -> Extras -> Vanilla DoA4 content only**.
+Turn off all non-retail custom costumes offline with **Esc -> Extras -> Vanilla DoA4 content only**. If you imported from several games, **Hide duplicate imported costumes** below it shows an outfit they share only once (DOA4 > DOAX2 > DOA2U > DOA3).
 
 ---
 
@@ -203,7 +203,7 @@ Press **Esc** (or the **Xbox / PS** controller button) anytime to open the overl
 | **Game** | **General** (**Language** [8 languages], **Skip intro at start-up**, **Discord Rich Presence**, **Offline player name**, **Easy mode** [offline]), **Audio** (**Volume** 0–200%, **Slow the sound with the game**, **Speakers** Automatic / Stereo / 5.1), **Video** (**Display mode**, **VSync**, **Output size**, **Show FPS** `F7`, **Show hitboxes / hurtboxes** `F10`, **Render scale** x1 720p to x5 3600p, **Frame rate** 60 / 120 / 240 / Unlocked, **Anti-aliasing**, **Texture filtering**, **Batch GPU uploads** [on by default; follows your own setting in DOA ONLINE lobbies]), and **Files and saves** (**Game files** & **Save data** folders + **Move files into game folder...**). |
 | **Controls** | Per-slot **Controller remapping** (P1–P4, requires default SDL backend) & **Vibration** toggle, **Keyboard as controller** (P1–P4 + remappable keys; `Enter` is Start), **Free Camera** enable/sensitivity/bindings, and the **Hotkeys** table (rebindable with automatic conflict swapping; `Open / close this menu` always keeps a key). |
 | **Photo** | **F12** clean frame capture (no overlays), **Format** (PNG monitor size, PNG full render size, JPG full render size), **Folder** (default `Pictures/DOA4`), and **In-game snapshots** auto-copy (saves a full-quality copy whenever you save to DOA4's in-game Album). |
-| **Extras** | **Vanilla DoA4 content only** toggle (restart), **Unlocks** (characters, costumes, voices, stages, or everything — auto-backs up your save first) & **Wipe unlocks...**, **Game tweaks** (*All stages in Tag battle*, *Hidden characters in multiplayer select*, *Alpha-152 playable* [restart]), **Extra costumes** (*Helena's opera dress*, *Kokoro's kimonos*, *Christie's cutscene costume* — with reflections/shadows after restart), **Physics** (`Age:` 1–99; 18 = retail), and the **DOAX2**, **DOA2U (NTSC)**, and **DOA3 (Japan)** importers. |
+| **Extras** | **Vanilla DoA4 content only** toggle (restart), **Hide duplicate imported costumes** toggle (restart), **Unlocks** (characters, costumes, voices, stages, or everything — auto-backs up your save first) & **Wipe unlocks...**, **Game tweaks** (*All stages in Tag battle*, *Hidden characters in multiplayer select*, *Alpha-152 playable* [restart]), **Extra costumes** (*Helena's opera dress*, *Kokoro's kimonos*, *Christie's cutscene costume* — with reflections/shadows after restart), **Physics** (`Age:` 1–99; 18 = retail), and the **DOAX2**, **DOA2U (NTSC)**, and **DOA3 (Japan)** importers. |
 | **Online** | **DOA ONLINE** status, **Gamertag**, **Current Connections** (room pings & Auto delay), **Private Match 1v1 Netplay** Host / Join / Rollback *(experimental, Windows)* / Strict router? controls, **Input delay** (Auto / Manual 1–8), **Show ping and input delay** (`F9`), **Check for Updates**, **Read release notes**, **Start-up update notice**, and **Open session logs**. |
 
 ![A snapshot from the game's photo mode, saved as a full-quality copy (shown here reduced)](docs/images/photo-mode.jpg)
@@ -278,7 +278,7 @@ Native Linux x86-64 builds (`DOA4-alpha-v...-Linux-x64.tar.gz`) ship with every 
 | Game does not start after Check for Updates | Rename `dead_or_alive_4.exe.old` (and any `.dll.old`) back, or extract the latest release archive over the folder. |
 | Setup screen keeps reappearing | `dead_or_alive_4.toml` couldn't be written (check `logs/`), or the game folder moved. |
 | *"This folder holds an unfinished extraction"* | An earlier extraction was interrupted. Delete that folder and extract again. |
-| DOAX2 import refused | Use the **USA** DOAX2 disc/folder with **USA/Europe Rev 1** DOA4 files, ~3.6 GB free space, and write permissions in `user/`. |
+| DOAX2 import refused | Use the **USA** DOAX2 disc/folder with **USA/Europe Rev 1** DOA4 files, ~1 GB free space, and write permissions in `user/`. |
 | DOAX2 suits missing or mismatched online | Check `logs/`. If imported on an older version, run **Extras -> Import again...** and restart. |
 | Slowdown on older/integrated GPU | Try **Esc -> Game -> Performance -> Batch GPU uploads** (may draw moving hair/cloth 1 frame late occasionally). |
 | Private match: *"older release"* / *"self-built exe"* | Both players need the exact same official release — run **Check for Updates** and restart. |

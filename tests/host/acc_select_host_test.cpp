@@ -69,18 +69,59 @@ void TestFormatRowLabel() {
   CHECK(acc_sel::FormatRowLabel(acc::Category::kEyes, acc_sel::RowState{0, 1}) == "EYES");
   CHECK(acc_sel::FormatRowLabel(acc::Category::kFeet, acc_sel::RowState{0, 1}) == "FEET");
 
-  // 1-color design 4 in kHead omits "-color".
-  CHECK(acc_sel::FormatRowLabel(acc::Category::kHead, acc_sel::RowState{4, 1}) == "HEAD 04");
-  // 1-color design 5 in kEyes and design 2 in kFeet omit "-color".
+  // 1-color design 9 (crown) in kHead omits "-color".
+  CHECK(acc_sel::FormatRowLabel(acc::Category::kHead, acc_sel::RowState{9, 1}) == "HEAD 09");
+  // 1-color design 5 in kEyes and selectable FEET 03 (sneakers, real design 9) omit "-color".
   CHECK(acc_sel::FormatRowLabel(acc::Category::kEyes, acc_sel::RowState{5, 1}) == "EYES 05");
-  CHECK(acc_sel::FormatRowLabel(acc::Category::kFeet, acc_sel::RowState{2, 1}) == "FEET 02");
+  CHECK(acc_sel::FormatRowLabel(acc::Category::kFeet, acc_sel::RowState{3, 1}) == "FEET 03");
 
   // Multi-color designs include "-<color>".
   CHECK(acc_sel::FormatRowLabel(acc::Category::kHead, acc_sel::RowState{1, 1}) == "HEAD 01-1");
   CHECK(acc_sel::FormatRowLabel(acc::Category::kHead, acc_sel::RowState{1, 5}) == "HEAD 01-5");
   CHECK(acc_sel::FormatRowLabel(acc::Category::kHead, acc_sel::RowState{8, 2}) == "HEAD 08-2");
   CHECK(acc_sel::FormatRowLabel(acc::Category::kEyes, acc_sel::RowState{1, 3}) == "EYES 01-3");
-  CHECK(acc_sel::FormatRowLabel(acc::Category::kFeet, acc_sel::RowState{10, 2}) == "FEET 10-2");
+  CHECK(acc_sel::FormatRowLabel(acc::Category::kFeet, acc_sel::RowState{1, 3}) == "FEET 01-3");
+  CHECK(acc_sel::FormatRowLabel(acc::Category::kFeet, acc_sel::RowState{2, 2}) == "FEET 02-2");
+  CHECK(acc_sel::FormatRowLabel(acc::Category::kFeet, acc_sel::RowState{4, 2}) == "FEET 04-2");
+  CHECK(acc_sel::FormatRowLabel(acc::Category::kFeet, acc_sel::RowState{5, 3}) == "FEET 05-3");
+}
+
+void TestHeldFeetDesignsHidden() {
+  Group("HeldFeetDesignsHidden");
+  // Catalogue retains all 18 FEET items (11 designs) so on-disk manifests stay valid,
+  // while the picker exposes only the 5 flat-foot designs (real designs 1, 8, 9, 10, 11).
+  CHECK(acc::DesignCount(acc::Category::kFeet) == 11);
+  CHECK(acc::SelectableDesignCount(acc::Category::kFeet) == 5);
+  CHECK(acc::SelectableDesignId(acc::Category::kFeet, 1) == 1);
+  CHECK(acc::SelectableDesignId(acc::Category::kFeet, 2) == 8);
+  CHECK(acc::SelectableDesignId(acc::Category::kFeet, 3) == 9);
+  CHECK(acc::SelectableDesignId(acc::Category::kFeet, 4) == 10);
+  CHECK(acc::SelectableDesignId(acc::Category::kFeet, 5) == 11);
+  CHECK(acc::SelectableDesignId(acc::Category::kFeet, 6) == 0);
+
+  acc_sel::AccPlayerState st;
+  acc_sel::OpenLevel3(st, /*from_color_list=*/true);
+  // Move to FEET row (row 2).
+  acc_sel::StepLevel3(st, -1, 0, 0, 100);
+  CHECK(st.active_row == 2);
+
+  // Step through all 5 selectable designs and every color; verify exact local_ids and that held 4..9 never appear.
+  const uint8_t expected_first_ids[5] = {1, 10, 13, 14, 16};
+  const uint8_t expected_color_counts[5] = {3, 3, 1, 2, 3};
+  for (int i = 0; i < 5; ++i) {
+    acc_sel::StepResult r = acc_sel::StepLevel3(st, 0, 1, 0, 200 + i * 10);
+    CHECK(st.rows[2].design == uint8_t(i + 1));
+    CHECK(r.selection.feet == expected_first_ids[i]);
+    CHECK(r.selection.feet < 4 || r.selection.feet > 9);
+    for (int c = 1; c < expected_color_counts[i]; ++c) {
+      r = acc_sel::StepLevel3(st, 0, 0, acc_sel::kPadRB, 200 + i * 10 + c);
+      CHECK(r.selection.feet == uint8_t(expected_first_ids[i] + c));
+      CHECK(r.selection.feet < 4 || r.selection.feet > 9);
+    }
+  }
+  // One more Right wraps back to 0 (None).
+  acc_sel::StepResult wrap = acc_sel::StepLevel3(st, 0, 1, 0, 300);
+  CHECK(st.rows[2].design == 0 && wrap.selection.feet == 0);
 }
 
 void TestRowNavigationWrap() {
@@ -122,7 +163,7 @@ void TestDesignWrapAndColorCycle() {
   acc_sel::OpenLevel3(st, /*from_color_list=*/false);
 
   const uint8_t head_designs = acc::DesignCount(acc::Category::kHead);
-  CHECK(head_designs == 33);
+  CHECK(head_designs == 11);
 
   // Left from 0 wraps to DesignCount(kHead).
   acc_sel::StepResult r = acc_sel::StepLevel3(st, 0, -1, 0, 100);
@@ -169,10 +210,16 @@ void TestDesignWrapAndColorCycle() {
   CHECK(r.action == acc_sel::Action::kMoved && r.trigger_preview_now);
   CHECK(st.rows[0].color == 5);
 
-  // Changing design via Left/Right resets color back to 1; design 2 is 1-color so RB is a no-op.
+  // Changing design via Left/Right resets color back to 1; stepping to 1-color design 11 (Left wrap from 0)
+  // makes RB a no-op.
   r = acc_sel::StepLevel3(st, 0, 1, 0, 290);
   CHECK(st.rows[0].design == 2 && st.rows[0].color == 1);
-  CHECK(acc::ColorCount(acc::Category::kHead, 2) == 1);
+  CHECK(acc::ColorCount(acc::Category::kHead, 2) == 4);
+  // Jump to 1-color crown (design 9) via Y -> Left (11) to verify RB no-op on 1-color head design.
+  acc_sel::StepLevel3(st, 0, 0, acc_sel::kPadY, 291);
+  acc_sel::StepLevel3(st, 0, -1, 0, 292);
+  CHECK(st.rows[0].design == 11 && st.rows[0].color == 1);
+  CHECK(acc::ColorCount(acc::Category::kHead, 11) == 1);
   r = acc_sel::StepLevel3(st, 0, 0, acc_sel::kPadRB, 295);
   CHECK(r.action == acc_sel::Action::kNone && !r.play_move);
 
@@ -302,6 +349,7 @@ void TestTagPanelsAndNonConfirmReset() {
 int main() {
   TestShouldOpenAccessories();
   TestFormatRowLabel();
+  TestHeldFeetDesignsHidden();
   TestRowNavigationWrap();
   TestDesignWrapAndColorCycle();
   TestDebounceAndReviewFocus4();

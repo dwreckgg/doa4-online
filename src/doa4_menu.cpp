@@ -3,6 +3,7 @@
 #include "doa4_menu.h"
 #include "doa4_ta_tag_all.h"
 #include "doa4_vanilla.h"
+#include "doa4_duplicate_costumes.h"
 
 #include <imgui.h>
 // SetFocusID, ClosePopupToLevel, IsPopupOpen(ImGuiID), ImGuiContext (quit confirm plan, HK74). Never an inline
@@ -44,6 +45,9 @@
 #include <windows.h>
 #endif
 
+#include "doa4_acc_overlay.h"
+#include "doa4_acc_runtime.h"
+#include "doa4_acc_select.h"
 #include "doa4_age_sync.h"
 #include "doa4_button_prompts.h"
 #include "doa4_config.h"
@@ -194,6 +198,9 @@ constexpr ImVec4 kNoteColor(1.0f, 0.85f, 0.4f, 1.0f);
 // Beside the Extras tab's "Vanilla DoA4 content only" box (the user's text, 2026-11-23).
 constexpr const char* kVanillaNote =
     "(Turns off all custom costumes not included inside the retail DoA4 game files)";
+constexpr const char* kHideDuplicateCostumesLabel = "Hide duplicate imported costumes";
+constexpr const char* kHideDuplicateCostumesNote =
+    "(Shows an outfit you have from several games once, keeping DOA4 > DOAX2 > DOA2U > DOA3)";
 constexpr ImVec4 kDoneColor(0.45f, 0.9f, 0.5f, 1.0f);
 
 struct UnlockRow {
@@ -1082,6 +1089,7 @@ float MenuDialog::WidestRow() {
   w.push_back(row({button("Yes, wipe unlocks"), button("Cancel")}));
   w.push_back(text("Waiting for the game to save..."));
   w.push_back(toggle("Vanilla DoA4 content only"));  // kVanillaNote beside it is wrapped: not measured
+  w.push_back(toggle(kHideDuplicateCostumesLabel));  // kHideDuplicateCostumesNote beside it is wrapped: not measured
   w.push_back(row({text("Applies after a restart"), button("Restart now")}));
   for (const tweaks::Tweak& t : tweaks::AllTweaks()) w.push_back(toggle(t.label));
   for (const bool running : {false, true}) w.push_back(text(AlphaRestartNote(running)));  // the "Restart now" button: above
@@ -1802,6 +1810,33 @@ void MenuDialog::DrawExtrasTab() {
       }
     }
   }
+  {
+    const bool hide_dups_running = duplicate_costumes::Running();
+    bool saved = rex::cvar::Query<bool>("doa4_hide_duplicate_costumes");
+    ImGui::BeginDisabled(extras_locked || vanilla_running);
+    if (ImGui::Checkbox(kHideDuplicateCostumesLabel, &saved)) {
+      if (SetPresentationSetting("doa4_hide_duplicate_costumes", saved ? "true" : "false", false)) {
+        REXLOG_INFO("[doa4][DUPES] doa4_hide_duplicate_costumes = {}: saved for the next start", saved);
+      }
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", kHideDuplicateCostumesNote);
+    ImGui::PopStyleColor();
+    if (!vanilla_running && rex::cvar::Query<bool>("doa4_hide_duplicate_costumes") != hide_dups_running) {
+      ImGui::TextColored(kNoteColor, "Applies after a restart");
+      ImGui::SameLine();
+      ImGui::BeginDisabled(extras_locked);
+      if (ImGui::Button("Restart now##hide_dups")) {
+        Restart(online_view::Control::kExtras);
+      }
+      ImGui::EndDisabled();
+      if (const char* warning = UnsavedUnlocksWarning(*host_.extras)) {
+        ImGui::TextColored(kErrorColor, "%s", warning);
+      }
+    }
+  }
 
   if (ImGui::CollapsingHeader("Unlocks", ImGuiTreeNodeFlags_DefaultOpen)) {
     const std::optional<uint32_t> profile =
@@ -1965,6 +2000,21 @@ void MenuDialog::DrawExtrasTab() {
     ImGui::TextWrapped("%s", host_.suits_summary.empty() ? "DOAX2 swimsuits: none imported" : host_.suits_summary.c_str());
     for (const std::string& note : host_.suits_notes) ImGui::TextColored(kErrorColor, "%s", note.c_str());
     ImGui::TextWrapped("Imported suits come after each character's own and extra costumes.");
+    if (doa4::acc::RuntimeLoaded()) {
+      bool acc_on = rex::cvar::Query<bool>("doa4_doax2_accessories");
+      if (ImGui::Checkbox("DOAX2 swimsuit accessories", &acc_on)) {
+        if (SaveThenSet("doa4_doax2_accessories", acc_on ? "true" : "false", false)) {
+          doa4::acc::SetAccessoriesEnabled(acc_on);
+          if (!acc_on) {
+            doa4::acc_select::ClearAllPlayers(doa4::acc_select::LivePlayers());
+            doa4::acc_overlay::ClearAllPanels();
+          }
+        }
+      }
+      ImGui::SetItemTooltip(
+          "Show the HEAD / EYES / FEET accessory picker and render DOAX2 accessories offline and online. "
+          "Turn off to keep DOAX2 swimsuits usable without selecting or showing accessories.");
+    }
     DrawSuitsImport();
     DrawDoa2uImport();
     DrawDoa3Import();

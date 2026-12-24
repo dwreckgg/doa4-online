@@ -621,7 +621,7 @@ void TestRuntimeSlotsAndLru() {
   CK(!acc::ResolveDynamicPair(0, false, 1640, 1641).has_value());
 
   // 4) Extra-block + guest ceiling constants check
-  CK(doa4::suits::extra::kFiles == 624u);
+  CK(doa4::suits::extra::kFiles == 680u);
   CK(doa4::suits::extra::kDynamicPairs == 8u);
   CK(doa4::suits::extra::kDynamicFiles == 16u);
   CK(acc::kDynamicSlotMaxTpr >= doa4::costumes::kWholeTpr + 0x280000ull);
@@ -1059,6 +1059,28 @@ void TestGuestLoadedSlotReloadChecks() {
   CK(!acc::ResolveDynamicPair(0, true, 9998, 9999).has_value());
   CK(!acc::LastResolveError().empty());
   CK(!acc::GuestSlotHasAccessories(0));
+
+  // 7. Esc -> Extras toggle (SetAccessoriesEnabled): disabling keeps RuntimeLoaded() == true
+  //    while RuntimeActive() == false, clears active selections, suppresses dynamic splicing,
+  //    retains GuestSlotHasAccessories until bare reload, and re-enables cleanly live.
+  CK(acc::RuntimeLoaded() && acc::AccessoriesEnabled() && acc::RuntimeActive());
+  acc::SetPreviewSelection(0, 10, 1640, 1641, selH1);
+  CK(acc::ResolveDynamicPair(0, true, 1640, 1641).has_value());
+  CK(acc::GuestSlotHasAccessories(0));
+
+  acc::SetAccessoriesEnabled(false);
+  CK(acc::RuntimeLoaded() && !acc::AccessoriesEnabled() && !acc::RuntimeActive());
+  CK(acc::GuestSlotHasAccessories(0));
+  CK(acc::SlotNeedsReloadFor(0, true, -1, 10, acc::MatchFallbackMode::kNone, 1640, 1641));
+  acc::SetPreviewSelection(0, 10, 1640, 1641, selH2);
+  CK(!acc::ResolveDynamicPair(0, true, 1640, 1641).has_value());
+  acc::RecordGuestSlotBare(0, 10, 1640, 1641);
+  CK(!acc::GuestSlotHasAccessories(0));
+
+  acc::SetAccessoriesEnabled(true);
+  CK(acc::RuntimeLoaded() && acc::AccessoriesEnabled() && acc::RuntimeActive());
+  acc::SetPreviewSelection(0, 10, 1640, 1641, selH2);
+  CK(acc::ResolveDynamicPair(0, true, 1640, 1641).has_value());
 
   acc::ClearRuntime();
 }

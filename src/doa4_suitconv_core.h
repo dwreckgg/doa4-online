@@ -152,6 +152,11 @@ struct Context {
   bool expand = false;                         // EXPAND[0] (--expand-formats)
   std::optional<Bytes> dummy_mesh;             // DUMMY_MESH
   bool mesh_passes = false;                    // MESH_PASSES (--mesh-passes)
+  // kX046: the objects of hang_model in hang_objs (cloth hanging from the pelvis) are placed through hang_maps (HangMaps)
+  // instead of the maps the caller passes. All three unset: no such object.
+  const struct Model* hang_model = nullptr;
+  const struct Maps* hang_maps = nullptr;
+  std::set<int64_t> hang_objs;
 };
 
 // ---------------------------------------------------------------- skeleton and bone map
@@ -169,6 +174,23 @@ struct ChannelMap {
 };
 ChannelMap ChannelMapOf(const Model& ref);
 
+// kX046: the joints the game poses a body with. DOA4 does not take a fighter's bone positions from the model file: it has
+// its own skeleton per character, given to 0.1 mm, and every body's vertices are stored against THAT skeleton. The file's
+// node tree is the exporter's copy and is up to 0.05 mm off it on every girl but Helena (Kokoro's neck joint is
+// 0.486464, the game's 0.4865), so vertices stored against the file's joints leave a hairline crack where two objects
+// meet: the dotted line across Kokoro's lower neck, and the same at Kasumi's, Ayane's and Hitomi's shoulders, at Tina's
+// neck and at most girls' elbows or wrists. Each bone joint rounded to 0.1 mm IS the game's joint.
+// SnapBoneNodes moves the nodes in `bones` onto that grid in model space; every other node keeps its place relative to its
+// parent. A coordinate already on the grid (within the float32 noise of the summed offsets) keeps its bytes.
+std::vector<tpr::Node> SnapBoneNodes(std::vector<tpr::Node> nodes, const std::set<int64_t>& bones);
+// The DOA4 body .tpr with its bone nodes snapped (bones: the .cat main group's skeleton channels). Same size; only node
+// offsets change.
+std::shared_ptr<const Bytes> SnapBoneJoints(std::span<const uint8_t> tpr_bytes, std::shared_ptr<const Bytes> cat);
+// DOAX2's files carry the same exporter copy: six of its nine bodies (not Tina's, Helena's, Leifang's) have wrist joints up
+// to 0.05 mm off the 0.1 mm grid, and the hand is open against the forearm by just that much in the file itself. The girl's
+// DOAX2 body .tpr with every node snapped (all of them are bones).
+std::shared_ptr<const Bytes> SnapDoaxBody(std::span<const uint8_t> tpr_bytes);
+
 // select_copy: the kept suit ids, or nullopt for a single-copy file.
 std::optional<std::set<int64_t>> SelectCopy(const Model& suit, const Model& body);
 std::vector<int64_t> AccessoryIds(const Model& suit, const Model& body, const std::optional<std::set<int64_t>>& only,
@@ -181,6 +203,10 @@ struct TorsoFit {
   double yh2, yh4, ys2, ys4, zh2, zh4, zs2, zs4, xh, xs, a;
   bool neck_clamp = false;
   double yb2 = 0.0, yt2 = 0.0, a_neck = 1.0;
+  // HangMaps: below the hip joints (p.y < yh2) follow the legs instead of extrapolating the hip-to-shoulder fit: y by the
+  // hip-knee (a_thigh) and knee-ankle (a_shin) scales, x by the hip joints' own shift, z by the hip shift.
+  bool leg_hang = false;
+  double yk2 = 0.0, yk4 = 0.0, a_thigh = 1.0, a_shin = 1.0, xhip2 = 0.0;
 };
 struct RetargetMap {
   enum Kind { kTorso, kSeg, kMove } kind = kTorso;
@@ -203,6 +229,10 @@ struct Maps {
 };
 Maps FitMaps(const Model& body, const Model& ref, const PyDict<int64_t, int64_t>& chan2id, bool leg_midline,
              bool neck_clamp = false);
+// FitMaps' result with the torso fit's leg_hang on: the same maps at and above the hip joints, the legs' scales below them.
+// For cloth that hangs from the pelvis over the legs (dresses, sarongs): the torso fit is 6 to 11 % longer than the legs'
+// and narrows below the hips, which set DOAX2's hems 3 to 10 cm too low.
+Maps HangMaps(const Maps& base, const Model& body, const Model& ref, const PyDict<int64_t, int64_t>& chan2id);
 
 // ---------------------------------------------------------------- parts
 struct Vert {
@@ -249,6 +279,7 @@ struct Part {
   uint32_t icount = 0;
   std::vector<Bytes> meshes;
   std::vector<PassRec> passes;
+  std::vector<int64_t> spec_maps;  // per mesh: the source model's texture index of the dropped 0x3B specular map, or -1
   int64_t owner = 0;
   std::optional<AttachInfo> attach;
   bool writable = false;
@@ -306,6 +337,13 @@ std::pair<Part*, std::vector<uint32_t>> CarryRefDecl(PartArena& arena, const Mod
 std::vector<std::pair<Part*, size_t>> SnapSuitWeights(const std::vector<Part*>& body_parts,
                                                       const std::vector<Part*>& suit_parts, double tol = 0.0005,
                                                       const std::set<int64_t>& rigid_owners = {});
+
+// kX046: DOA4 draws the head from its own file, stored against the head bone, and the retail body's neck has the head's very
+// coordinates. Kokoro's and Hitomi's DOAX2 necks are that same mesh, but the torso fit leaves them up to 0.06 mm off it,
+// which shows as dots under the jaw. Every part vertex (skin and suit, on whichever object) within 0.1 mm of a vertex of
+// the reference's neck object goes exactly onto it; vertices that share a place move together, so no seam opens. The other
+// girls' necks are other meshes: next to nothing of theirs is that near. Returns the number of vertices moved.
+size_t WeldToRetailNeck(const std::vector<Part*>& parts, const Model& ref, int64_t neck_id);
 
 std::vector<Part*> AttachAccessories(const Context& ctx, PartArena& arena, const Model& suit,
                                      const std::vector<int64_t>& acc, const std::vector<Part*>& parts,

@@ -7,7 +7,7 @@
 //        <design> <colour> <tpr file> <tpr size> <tpr sha1> <cat file> <cat size> <cat sha1>
 // (one line per suit; numbers decimal; blank lines and '#' lines ignored; CRLF line ends and a
 // UTF-8 BOM accepted). A body number is a file of the game's table (below kFileCount: an empty costume slot the suit
-// fills) or of the extra swimsuits' block (1640-2263, doa4_suits_extra.h); a part number is below kFileCount. Each number is
+// fills) or of the extra swimsuits' block (1640-2319, doa4_suits_extra.h); a part number is below kFileCount. Each number is
 // checked alone here: costumes::CheckSuit says which pairs a suit may name.
 // Suit order is costume order: a character's suits become her next costumes
 // in the order they appear; a (character, design, colour) tuple may be listed once. Pure C++ (no SDK),

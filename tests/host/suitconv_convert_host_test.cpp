@@ -4221,9 +4221,8 @@ static void TestSelectCopyCoreJointFallback() {
   }
 }
 
-// X044 Task 4: FixFor disambiguates by (girl, design, colour) — looking up vle_hn_a c0 for girl="vks" returns
-// Kasumi's SuitFix row (neck=kKasAA, slim=true), whereas girl="vle" (not yet in the 58-suit table) falls back to the
-// all-off default row rather than returning Kasumi's SuitFix.
+// X044 Task 4: FixFor disambiguates by (girl, design, colour): vle_hn_a c0 is Lei Fang's row for girl="vle", and the all-off
+// default row, not hers, for any other girl (Kasumi's own copy of it was removed 2026-12-23).
 static void TestFixForDisambiguatesByGirl() {
   Group("fix_for_disambiguates_by_girl");
   CK(Level::kX044 > Level::kX043);
@@ -4232,10 +4231,8 @@ static void TestFixForDisambiguatesByGirl() {
   kas.colour = 0;
   kas.girl = "vks";
   const SuitFix& kf = FixFor(kas);
-  CKF(std::string_view(kf.girl) == "vks" && std::string_view(kf.design) == "vle_hn_a" && kf.colour == 0 &&
-          kf.neck == NeckHead::kKasAA && kf.slim,
-      "vks vle_hn_a c0: girl='%s' design='%s' colour=%d neck=%d slim=%d", kf.girl, kf.design, kf.colour, int(kf.neck),
-      int(kf.slim));
+  CKF(std::string_view(kf.girl).empty() && std::string_view(kf.design).empty() && kf.neck == NeckHead::kNone && !kf.slim,
+      "vks vle_hn_a c0 should fall back to the all-off row, got girl='%s' design='%s' colour=%d", kf.girl, kf.design, kf.colour);
 
   SuitRecipe lei = kas;
   lei.girl = "vle";
@@ -4625,6 +4622,152 @@ static void RunGroup(void (*fn)(), const char* name) {
   }
 }
 
+static void TestX045SuitMaterialOverrideAndSentinel() {
+  Group("x045_suit_material_override_and_sentinel");
+  CK(Level::kX045 > Level::kX044);
+
+  auto make_mat_mesh = [](float r, float g, float b, float spec, uint32_t key34) {
+    tpr::Bytes m(0x100u, 0u);
+    be::PackIntoU32(m, 0x14u, 3u);     // index_count
+    be::PackIntoU32(m, 0x18u, 1u);     // stage_count
+    be::PackIntoU32(m, 0x1Cu, 0xC0u);  // stage_off
+    be::PackIntoU32(m, 0x20u, 0x80u);  // mat_off
+    auto putf = [&](size_t off, float v) { be::PackIntoU32(m, off, std::bit_cast<uint32_t>(v)); };
+    putf(0x80u, 1.0f); putf(0x84u, 1.0f); putf(0x88u, 1.0f); putf(0x8Cu, 0.0f);
+    putf(0x90u, 0.5f); putf(0x94u, 0.5f); putf(0x98u, 0.5f); putf(0x9Cu, 0.0f);
+    putf(0xA0u, r);    putf(0xA4u, g);    putf(0xA8u, b);    putf(0xACu, 0.0f);
+    putf(0xB0u, spec);
+    be::PackIntoU32(m, 0xB4u, key34);
+    be::PackIntoU32(m, 0xC0u, 0u);
+    be::PackIntoU32(m, 0xC4u, 0u);
+    be::PackIntoU32(m, 0xC8u, 0xFFFFFFFFu);
+    return m;
+  };
+
+  // Build suit_cat tag-4 with:
+  //   entry 0: type=3, key=0x00FFFFFF -> f[0..3]=(0.4,0.3,0.2,0), f[4..7]=(0.8,0.7,0.6,0), f[8..11]=(0.25,0.5,0.75,0), f[12]=12.5
+  //   entry 1: type=1 (non-type-3, ignored), key=0x00336699 -> spec=99.0
+  be::Writer tw;
+  tw.U16(3u); tw.U16(3u);
+  tw.U32(0x00FFFFFFu);
+  tw.U16(0xFFFFu); tw.U16(0xFFFFu);
+  const float fs0[13] = {0.4f, 0.3f, 0.2f, 0.0f, 0.8f, 0.7f, 0.6f, 0.0f, 0.25f, 0.5f, 0.75f, 0.0f, 12.5f};
+  for (float f : fs0) tw.F32(f);
+  tw.U16(1u); tw.U16(1u);
+  tw.U32(0x00336699u);
+  tw.U16(0u); tw.U16(0u);
+  const float fs1[13] = {0.1f, 0.1f, 0.1f, 0.0f, 0.1f, 0.1f, 0.1f, 0.0f, 0.1f, 0.1f, 0.1f, 0.0f, 99.0f};
+  for (float f : fs1) tw.F32(f);
+  tw.U16(0xFFFFu);
+  tw.Zeros(0x3Eu);
+  auto suit_cat = std::make_shared<const std::vector<uint8_t>>(synth::conv::BuildCat({{4, tw.Take()}}));
+
+  // Build 1 body part (never passed to ApplySuitTag4AndStampSentinel) and 1 suit part with 3 meshes:
+  //   mesh 0: c2=(1,1,1,0), spec=50, key=0 -> overridden by tag-4 + stamped 0xFE501701u
+  //   mesh 1: c2=(0.5,0.5,0.5,0), spec=30, key=0x12345678u -> non-zero key preserved
+  //   mesh 2: c2=(0.2,0.4,0.6,0), spec=20, key=0 -> raw colours preserved + stamped 0xFE501701u
+  core::Part body_part;
+  body_part.meshes.push_back(make_mat_mesh(1.0f, 1.0f, 1.0f, 50.0f, 0u));
+
+  core::Part suit_part;
+  suit_part.meshes.push_back(make_mat_mesh(1.0f, 1.0f, 1.0f, 50.0f, 0u));
+  suit_part.meshes.push_back(make_mat_mesh(0.5f, 0.5f, 0.5f, 30.0f, 0x12345678u));
+  suit_part.meshes.push_back(make_mat_mesh(0.2f, 0.4f, 0.6f, 20.0f, 0u));
+
+  core::Part* suit_arr[1] = {&suit_part};
+  ApplySuitTag4AndStampSentinel(suit_arr, suit_cat);
+
+  // Body mesh untouched: key remains 0 and spec remains 50.
+  {
+    const be::Reader rd(body_part.meshes[0]);
+    CK(rd.U32(0xB4) == 0u);
+    CK(std::fabs(rd.F32(0xB0) - 50.0f) < 1e-5f);
+  }
+  // Suit mesh 0: tag-4 override applied with exact float-lane mapping AND stamped 0xFE501701u.
+  {
+    const be::Reader rd(suit_part.meshes[0]);
+    CK(rd.U32(0xB4) == kSuitMaterialSentinel);
+    CK(std::fabs(rd.F32(0x80) - 0.8f) < 1e-5f);
+    CK(std::fabs(rd.F32(0x84) - 0.7f) < 1e-5f);
+    CK(std::fabs(rd.F32(0x88) - 0.6f) < 1e-5f);
+    CK(std::fabs(rd.F32(0x90) - 0.4f) < 1e-5f);
+    CK(std::fabs(rd.F32(0x94) - 0.3f) < 1e-5f);
+    CK(std::fabs(rd.F32(0x98) - 0.2f) < 1e-5f);
+    CK(std::fabs(rd.F32(0xA0) - 0.25f) < 1e-5f);
+    CK(std::fabs(rd.F32(0xA4) - 0.5f) < 1e-5f);
+    CK(std::fabs(rd.F32(0xA8) - 0.75f) < 1e-5f);
+    CK(std::fabs(rd.F32(0xB0) - 12.5f) < 1e-5f);
+  }
+  // Suit mesh 1: existing non-zero key 0x12345678u preserved, spec untouched.
+  {
+    const be::Reader rd(suit_part.meshes[1]);
+    CK(rd.U32(0xB4) == 0x12345678u);
+    CK(std::fabs(rd.F32(0xB0) - 30.0f) < 1e-5f);
+  }
+  // Suit mesh 2: unmatched (type=1 entry ignored), raw colours preserved, stamped 0xFE501701u.
+  {
+    const be::Reader rd(suit_part.meshes[2]);
+    CK(rd.U32(0xB4) == kSuitMaterialSentinel);
+    CK(std::fabs(rd.F32(0xA0) - 0.2f) < 1e-5f);
+    CK(std::fabs(rd.F32(0xB0) - 20.0f) < 1e-5f);
+  }
+
+  // Also verify pre-X045 ConvertSuit (Level::kL0 and Level::kL2) leaves suit meshes unstamped and un-overridden.
+  {
+    auto s = synth::conv::MakeInputs();
+    auto patch_one = [&](std::vector<uint8_t>& tpr_bytes) {
+      tpr::Xpr x = tpr::Xpr::Parse(tpr_bytes);
+      auto geos = tpr::ParseMdlGeo(x.res[1].blob);
+      for (auto& g : geos) {
+        if (g.decls.size() == 1 && g.decls[0].head[5] == 1) continue;
+        for (auto& m : g.meshes) {
+          if (m.size() < 0x24u) continue;
+          const size_t mat_off = (m.size() + 15u) & ~size_t(15u);
+          m.resize(mat_off + 0x40u, 0u);
+          be::PackIntoU32(m, 0x20u, static_cast<uint32_t>(mat_off));
+          auto putf = [&](size_t rel, float v) {
+            be::PackIntoU32(m, mat_off + rel, std::bit_cast<uint32_t>(v));
+          };
+          putf(0x00u, 1.0f); putf(0x04u, 1.0f); putf(0x08u, 1.0f); putf(0x0Cu, 0.0f);
+          putf(0x10u, 0.5f); putf(0x14u, 0.5f); putf(0x18u, 0.5f); putf(0x1Cu, 0.0f);
+          putf(0x20u, 1.0f); putf(0x24u, 1.0f); putf(0x28u, 1.0f); putf(0x2Cu, 0.0f);
+          putf(0x30u, 50.0f);
+          be::PackIntoU32(m, mat_off + 0x34u, 0u);
+        }
+      }
+      x.res[1].blob = tpr::BuildMdlGeo(geos);
+      tpr_bytes = x.Build(4);
+    };
+    patch_one(s.body_tpr);
+    patch_one(s.suit_tpr);
+    s.suit_cat = *suit_cat;
+    SuitInputs in = SynthInputs(s);
+    in.waist_tpr = std::make_shared<const std::vector<uint8_t>>(synth::conv::MakeWaistTemplateTpr(0.2f));
+    ConvertFailure fl0;
+    const auto out_l0 = ConvertSuit(SynthSuit(), SynthGirl(), in, Level::kL0, nullptr, nullptr, &fl0);
+    CKF(out_l0.has_value(), "kL0 failed: %s / %s", fl0.stage.c_str(), fl0.what.c_str());
+    if (out_l0) {
+      const auto xl0 = tpr::Xpr::Parse(out_l0->tpr);
+      const auto gl0 = tpr::ParseMdlGeo(xl0.res[1].blob);
+      int seen = 0, stamped = 0, ov = 0;
+      for (const auto& g : gl0) {
+        for (const auto& m : g.meshes) {
+          if (m.size() < 0x24u) continue;
+          const be::Reader rd(m);
+          const uint32_t mo = rd.U32(0x20);
+          if (mo == 0u || size_t(mo) + 0x38u > m.size()) continue;
+          ++seen;
+          if (rd.U32(size_t(mo) + 0x34u) == kSuitMaterialSentinel) ++stamped;
+          if (std::fabs(rd.F32(size_t(mo) + 0x30u) - 12.5f) < 1e-4f) ++ov;
+        }
+      }
+      CK(seen > 0);
+      CK(stamped == 0);
+      CK(ov == 0);
+    }
+  }
+}
+
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   RunGroup(TestSyntheticBodyConverts, "synthetic_body_converts");
@@ -4685,6 +4828,7 @@ int main() {
   RunGroup(TestAccessoryDuplicateJoint, "accessory_duplicate_joint");
   RunGroup(TestMultiObjClothAndPins, "multi_obj_cloth_and_pins");
   RunGroup(TestPreLiftedGridDataDrift, "pre_lifted_grid_data_drift");
+  RunGroup(TestX045SuitMaterialOverrideAndSentinel, "x045_suit_material_override_and_sentinel");
   RunGroup([] { RunFixesGroups(&g_checks, &g_failures); }, "suitconv_fixes");  // suitconv_fixes_host_test.cpp
   std::printf("skipped sections: %d\n", g_skipped);
   if (g_failures) {

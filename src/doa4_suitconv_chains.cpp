@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <set>
 #include <string>
 #include <tuple>
@@ -65,8 +66,8 @@ void Pad16(std::vector<uint8_t>& b) { b.resize(b.size() + (16 - b.size() % 16) %
 
 // DOAX2_BONE: bone type -> DOAX2 body id (chain_port.py:232)
 const int64_t* DoaxBone(int64_t bone) {
-  static constexpr int64_t kIds[13] = {0, 1, 2, -1, -1, -1, 14, -1, -1, -1, -1, -1, 33};
-  return bone >= 0 && bone < 13 && kIds[bone] >= 0 ? &kIds[bone] : nullptr;
+  static constexpr int64_t kIds[15] = {0, 1, 2, -1, -1, -1, 14, -1, 18, -1, -1, -1, 33, -1, 37};
+  return bone >= 0 && bone < 15 && kIds[bone] >= 0 ? &kIds[bone] : nullptr;
 }
 int64_t DoaxBoneAt(int64_t bone) {
   const int64_t* id = DoaxBone(bone);
@@ -284,7 +285,7 @@ Vec3 VThighWorldToLocal(const VThighFrame& f, const Vec3& p) {
 
 std::vector<sheet::Shape> PortSheetShapes(const std::vector<sheet::Shape>& in_shapes, const c::Model& body,
                                           const c::Maps& maps, const c::PyDict<int64_t, Vec3>& bind4,
-                                          const c::PyDict<int64_t, int64_t>& chan2id) {
+                                          const c::PyDict<int64_t, int64_t>& chan2id, double thigh_margin) {
   bool has_rear_glute = false;
   for (const sheet::Shape& s : in_shapes) {
     if ((s.bone == 130 || s.bone == 134) && s.kind == 7 && s.params[1] < 0.0) {
@@ -365,7 +366,7 @@ std::vector<sheet::Shape> PortSheetShapes(const std::vector<sheet::Shape>& in_sh
           const double z0 = std::max(l0[2], 0.080);
           ns.params = {(l0[0] + l1[0]) * 0.5, 0.004, r0, r1, z0, l1[2]};
         } else {
-          const double r0 = sh.params[2] * radius_scale(g0) + 0.008;
+          const double r0 = sh.params[2] * radius_scale(g0) + thigh_margin;
           const double r1 = std::min(sh.params[3] * radius_scale(g1), r0 * 0.94);
           ns.params = {(l0[0] + l1[0]) * 0.5, 0.0, r0, r1, l0[2], l1[2]};
         }
@@ -384,7 +385,7 @@ std::vector<sheet::Shape> PortSheetShapes(const std::vector<sheet::Shape>& in_sh
     // Add the same +8 mm radial margin to standard bone-6/12 vertical thigh capsules (e.g. vht_sk_b, vle_on_f)
     // as kind-7 virtual thigh capsules above so DOA4's front thigh skin stays 4..6 mm inside the skirt collider.
     if ((ns.bone == 6 || ns.bone == 12) && ns.kind == 2 && ns.params[0] == 1.0) {
-      ns.params[3] += 0.008;
+      ns.params[3] += thigh_margin;
     }
     out.push_back(ns);
   }
@@ -394,7 +395,7 @@ std::vector<sheet::Shape> PortSheetShapes(const std::vector<sheet::Shape>& in_sh
 sheet::Kind2Sheet BuildOneSheet(const SheetEntry& e, const std::vector<std::optional<c::Object>>& objects,
                                 const std::vector<tpr::ObjGeo>& geos, const c::PyDict<int64_t, Vec3>& bind4,
                                 const c::PyDict<int64_t, int64_t>& chan2id, const c::Model& body,
-                                const c::Maps& maps) {
+                                const c::Maps& maps, const SheetTuning& tuning) {
   if (e.oid < 0 || static_cast<size_t>(e.oid) >= objects.size() || !objects[e.oid])
     c::Fail("TypeError: 'NoneType' object is not subscriptable");
   const c::Object& ob = *objects[e.oid];
@@ -553,12 +554,12 @@ sheet::Kind2Sheet BuildOneSheet(const SheetEntry& e, const std::vector<std::opti
       }
       // Retail DOA4 closed-ring pleated skirts (e.g., kas01) keep lateral ~96-98% of max rest chord so the ring
       // does not cinch drum-tight and pleats can sway and flare fluidly under movement load.
-      if (out.ring == 0 && out.bone == 2) v = std::max(v, dg.lateral[r] * 0.98);
+      if (!tuning.authored && out.ring == 0 && out.bone == 2) v = std::max(v, dg.lateral[r] * 0.98);
       c::Assert(std::isfinite(v), "rule T1: non-finite derived sheet lateral");
       out.lateral[r] = v;
     }
   }
-  if (out.ring == 0 && out.bone == 2 && (!out.offsets.empty() || (out.coeff[2] >= 0.4 && out.coeff[0] >= 0.01))) {
+  if (!tuning.authored && out.ring == 0 && out.bone == 2 && (!out.offsets.empty() || (out.coeff[2] >= 0.4 && out.coeff[0] >= 0.01))) {
     // Match retail DOA4 pleated/flowy skirt fluidity (kas01 radial flare 0.020, slightly livelier inertia & per-frame
     // step), while preserving fitted tight mini-skirts (coeff[2] < 0.4, e.g. vht_sk_b) and sheer chiffon wrap skirts
     // (offsets empty and coeff[0] < 0.01, e.g. vks_hn_d).
@@ -641,7 +642,7 @@ sheet::Kind2Sheet BuildOneSheet(const SheetEntry& e, const std::vector<std::opti
     }
   }
 
-  out.shapes = PortSheetShapes(out.shapes, body, maps, bind4, chan2id);
+  out.shapes = PortSheetShapes(out.shapes, body, maps, bind4, chan2id, tuning.thigh_margin ? 0.008 : 0.0);
   if (out.ring != 0 && out.bone == 0 && !rows.empty() && !out.anchor.empty()) {
     // Replace DOAX2's oversized horizontal bone-0 X-axis back capsule (which props the collar flap 16..48 mm off the
     // upper back and slices through character hair such as Hitomi's korAA) with a bone-0 ellipsoid (kind 4) fitted
@@ -788,10 +789,15 @@ std::vector<Chain> ReadDoax2(std::span<const uint8_t> cat, const std::optional<s
     for (int i = 0; i < 5; ++i) blk[i] = base + U32(cat, r + 0x48 + 4 * i);
     const int64_t A = blk[0], B = blk[1], C = blk[2], D = blk[3];
     const uint32_t target = U32(cat, B);
-    c::Assert((target >> 16) == 0xFFFF || (target >> 16) == 0xFFFE, "('chain target word', '" + Hex(target) + "')");
+    // A chain without vertex lists names its object in the high half: the game swings the whole object about its node.
+    // One joint only (vco_cs_j's sleeve ribbons); Prep gives it vertex lists.
+    ch.node_target = ch.joints == 1 && (target & 0xFFFFu) == 0 && (target >> 16) < 0x1000u && U32(cat, r + 0x50) == 0 &&
+                     U32(cat, r + 0x54) == 0;
+    c::Assert(ch.node_target || (target >> 16) == 0xFFFF || (target >> 16) == 0xFFFE,
+              "('chain target word', '" + Hex(target) + "')");
     std::vector<std::array<uint8_t, 16>> cur;
     int64_t p = C;
-    while (static_cast<int>(ch.blocks.size()) < ch.joints) {
+    while (!ch.node_target && static_cast<int>(ch.blocks.size()) < ch.joints) {
       const std::vector<uint8_t> v = Slice(cat, p, 16);
       p += 16;
       if (std::fabs(F32(v, 0) - 999.0) < 1e-3) {
@@ -825,7 +831,7 @@ std::vector<Chain> ReadDoax2(std::span<const uint8_t> cat, const std::optional<s
     }
     ch.rec = Slice(cat, r, kRec);
     ch.record = r - base;
-    ch.obj = target & 0x0FFF;
+    ch.obj = ch.node_target ? (target >> 16) : (target & 0x0FFF);
     ch.shape_list = A - base;
     out.push_back(std::move(ch));
   }
@@ -974,6 +980,52 @@ std::vector<ChainRecord> ReadDoa4Chains(std::span<const uint8_t> sec) {
   return out;
 }
 
+// The vertex lists of a chain that swings a whole object (Chain::node_target): one joint block with every vertex of the
+// object, in the frame the vertex chains use, whose origin is the segment's lower end (rec +4 is its length) and whose +y
+// points back to the pivot. Vertices at the same place share a group, as in the authored lists.
+static void AddNodeTargetLists(Chain& ch, const c::Model& suit, const c::Model& body) {
+  c::Assert(ch.obj >= 0 && static_cast<size_t>(ch.obj) < suit.geo.size() && suit.joint.Contains(ch.obj),
+            "('rule T1: chain node without an object', " + std::to_string(ch.obj) + ")");
+  const Vec3 own = suit.joint.At(ch.obj), bj = body.joint.At(DoaxBoneAt(ch.bone));
+  const Vec3 piv{F32(ch.rec, 0x14) + bj[0], F32(ch.rec, 0x18) + bj[1], F32(ch.rec, 0x1C) + bj[2]};
+  const double len = F32(ch.rec, 4);
+  const std::span<const uint8_t> data(suit.x.data);
+  std::map<std::array<uint32_t, 3>, size_t> at;  // the position's bits -> its group
+  std::vector<std::array<uint8_t, 16>> block;
+  const auto& decls = suit.geo[static_cast<size_t>(ch.obj)].decls;
+  for (size_t k = 0; k < decls.size(); ++k) {
+    const tpr::Decl& dc = decls[k];
+    if (dc.head[5] <= 1) continue;
+    const tpr::DeclElem* pe = nullptr;
+    for (size_t i = 0; i + 1 < dc.elems.size() && !pe; ++i)
+      if (dc.elems[i].a == 0 && dc.elems[i].e == 0 && dc.elems[i].f == 0) pe = &dc.elems[i];
+    c::Assert(pe && dc.Vb() < suit.vbs.size() && k < 0x80, "('rule T1: chain node decl', " + std::to_string(k) + ")");
+    const int64_t base = tpr::BufSpan(suit.vbs[dc.Vb()]).first;
+    for (uint32_t j = 0; j < dc.head[5]; ++j) {
+      const int64_t o = base + int64_t(j) * dc.Stride() + pe->b;
+      const uint64_t off = uint64_t(j) * dc.Stride();
+      c::Assert(off <= 0xFFFFFEu && (off & 1u) == 0, "('rule T1: chain node vertex offset', " + std::to_string(off) + ")");
+      const uint32_t word = static_cast<uint32_t>((k << 24) | off);
+      const auto [it, fresh] = at.try_emplace({U32(data, o), U32(data, o + 4), U32(data, o + 8)}, ch.words.size());
+      if (!fresh) {
+        ch.words[it->second].push_back(word);
+        continue;
+      }
+      ch.words.push_back({word});
+      std::vector<uint8_t> v;
+      AddF32(v, F32(data, o) + own[0] - piv[0]);
+      AddF32(v, F32(data, o + 4) + own[1] - piv[1] + len);
+      AddF32(v, F32(data, o + 8) + own[2] - piv[2]);
+      AddF32(v, 0.0);
+      std::array<uint8_t, 16> rec;
+      std::copy(v.begin(), v.end(), rec.begin());
+      block.push_back(rec);
+    }
+  }
+  c::Assert(!block.empty(), "('rule T1: chain node object has no vertices', " + std::to_string(ch.obj) + ")");
+  ch.blocks = {std::move(block)};
+}
+
 // ---------------------------------------------------------------- prep (:83-206)
 std::optional<Plan> Prep(const c::Model& suit, std::vector<std::optional<c::Object>>& objects, const char* only,
                          const c::Maps& maps, const c::PyDict<int64_t, int64_t>& chan2id, const c::Model& body,
@@ -991,6 +1043,7 @@ std::optional<Plan> Prep(const c::Model& suit, std::vector<std::optional<c::Obje
   };
   Plan plan;
   for (Chain& ch : chains) {
+    if (ch.node_target) AddNodeTargetLists(ch, suit, body);
     // Vertex-anchored kind-1 chains (rec[0x44] bit 31 set, e.g. sailor-uniform neckerchiefs): runtime sub_82338668
     // reads the live pivot vertex from object rec[2], decl ((w44 >> 24) & 0x7F), byte offset (w44 & 0xFFFFFF).
     // Resolve the DOAX2 anchor part, verify it lands on a rigid object, mark it writable, and use its converted
@@ -1465,7 +1518,7 @@ std::vector<uint8_t> BuildSection(const Plan* chains, const SheetPlan* sheets,
                                   const std::vector<std::optional<c::Object>>& objects,
                                   const std::vector<tpr::ObjGeo>& geos, const c::PyDict<int64_t, Vec3>& bind4,
                                   const c::PyDict<int64_t, int64_t>& chan2id, const c::Model& body,
-                                  const c::Maps& maps, bool rest_pull) {
+                                  const c::Maps& maps, bool rest_pull, const SheetTuning& tuning) {
   const size_t n_chains = chains ? chains->size() : 0;
   const size_t n_sheets = sheets ? sheets->size() : 0;
   struct Key {
@@ -1571,7 +1624,7 @@ std::vector<uint8_t> BuildSection(const Plan* chains, const SheetPlan* sheets,
   if (sheets) {
     built_sheets.reserve(sheets->size());
     for (const SheetEntry& se : *sheets)
-      built_sheets.push_back(BuildOneSheet(se, objects, geos, bind4, chan2id, body, maps));
+      built_sheets.push_back(BuildOneSheet(se, objects, geos, bind4, chan2id, body, maps, tuning));
   }
 
   const size_t n_total = n_chains + n_sheets;

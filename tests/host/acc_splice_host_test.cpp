@@ -373,13 +373,13 @@ acc::AccChunkData MakeSyntheticAccChunk(acc::Category cat, bool knockoff,
 
   if (use_girl_attaches) {
     for (uint8_t gs = 0; gs < 9; ++gs) {
-      // Give Kokoro (gs == 3) and Tina (gs == 0) distinct non-identity translations to verify slot selection!
+      // Give Kokoro (gs == 8) and Tina (gs == 0) distinct non-identity translations to verify slot selection!
       std::array<float, 16> m0{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
       if (cat == acc::Category::kHead) {
-        m0[13] = (gs == 3) ? 0.16f : 0.14f;
-        m0[14] = (gs == 3) ? 0.02f : 0.03f;
+        m0[13] = (gs == 8) ? 0.16f : 0.14f;
+        m0[14] = (gs == 8) ? 0.02f : 0.03f;
       } else if (cat == acc::Category::kEyes) {
-        m0[13] = (gs == 3) ? 0.05f : 0.04f;
+        m0[13] = (gs == 8) ? 0.05f : 0.04f;
         m0[14] = 0.08f;
       } else {
         m0[12] = -0.078f;
@@ -638,31 +638,37 @@ void TestKnockoffDualAndRigidAnklet() {
     CK(!has_t2(0x9001u, 3));  // Knockable eyes must NOT be in T2
 
     const auto phys = ParseCatPhys(out.cat);
-    CK(phys.type0.size() == 2);
-    if (phys.type0.size() == 2) {
+    // Each knock-off accessory emits paired main (+50 = oid) and reflection (+50 = 0x1000 | oid) type0 records.
+    CK(phys.type0.size() == 4);
+    if (phys.type0.size() == 4) {
       CK(phys.type0[0].mode == 1 && phys.type0[0].bone == 1 && phys.type0[0].thr > 0 && phys.type0[0].oid == 2);
-      CK(phys.type0[1].mode == 1 && phys.type0[1].bone == 1 && phys.type0[1].thr > 0 && phys.type0[1].oid == 3);
-      // Kokoro (10) had girl_slot 3 hat pivot y = +0.16, Tina (1) had girl_slot 0 hat pivot y = +0.14
+      CK(phys.type0[1].mode == 1 && phys.type0[1].bone == 1 && phys.type0[1].thr == phys.type0[0].thr &&
+         phys.type0[1].oid == (0x1000u | 2u));
+      CK(phys.type0[2].mode == 1 && phys.type0[2].bone == 1 && phys.type0[2].thr > 0 && phys.type0[2].oid == 3);
+      CK(phys.type0[3].mode == 1 && phys.type0[3].bone == 1 && phys.type0[3].thr == phys.type0[2].thr &&
+         phys.type0[3].oid == (0x1000u | 3u));
+      // Kokoro (10) had girl_slot 8 hat pivot y = +0.16, Tina (1) had girl_slot 0 hat pivot y = +0.14
       CK(Near(phys.type0[0].pivot[1], (char_id == 10) ? 0.16f : 0.14f));
+      CK(Near(phys.type0[1].pivot[1], phys.type0[0].pivot[1]));
     }
 
     // Check preserved base physics entries and relocated internal pointers!
     const be::Reader crd(out.cat);
     if (phys_kind == BasePhysKind::kKind2Sheet) {
-      CK(phys.raw_entries.size() == 3 && phys.raw_entries[0].first == 2);
+      CK(phys.raw_entries.size() == 5 && phys.raw_entries[0].first == 2);
       const uint32_t rec_at = phys.d8 + phys.raw_entries[0].second;
       const uint32_t p0 = phys.d8 + crd.U32(static_cast<int64_t>(rec_at) + 0x38);
       const uint32_t p1 = phys.d8 + crd.U32(static_cast<int64_t>(rec_at) + 0x3C);
       const uint32_t p4 = phys.d8 + crd.U32(static_cast<int64_t>(rec_at) + 0x48);
       CK(crd.U32(p0) == 0xCAFEBABEu && crd.U32(p1) == 0xDEAD1111u && crd.U32(p4) == 0xBEEF2222u);
     } else if (phys_kind == BasePhysKind::kKind1Chain) {
-      CK(phys.raw_entries.size() == 3 && phys.raw_entries[0].first == 1);
+      CK(phys.raw_entries.size() == 5 && phys.raw_entries[0].first == 1);
       const uint32_t rec_at = phys.d8 + phys.raw_entries[0].second;
       const uint32_t p0 = phys.d8 + crd.U32(static_cast<int64_t>(rec_at) + 0x48);
       const uint32_t p4 = phys.d8 + crd.U32(static_cast<int64_t>(rec_at) + 0x58);
       CK(crd.U32(p0) == 0x11110001u && crd.U32(p4) == 0x55550005u);
     } else {
-      CK(phys.raw_entries.size() == 2);
+      CK(phys.raw_entries.size() == 4);
     }
   }
 }
@@ -730,12 +736,14 @@ void TestFitTransformAndBounds() {
   };
   const acc::SpliceOutput out = acc::SpliceCostume(in);
   const auto phys = ParseCatPhys(out.cat);
-  CK(phys.type0.size() == 1);
-  if (phys.type0.size() == 1) {
-    // Hat girl_attach (slot 3): ty=0.16, tz=0.02. Scaled by 1.5 + fit (0.02, -0.03, 0.04) -> (0.02, 0.21, 0.07).
+  CK(phys.type0.size() == 2);
+  if (phys.type0.size() == 2) {
+    // Hat girl_attach (slot 8): ty=0.16, tz=0.02. Scaled by 1.5 + fit (0.02, -0.03, 0.04) -> (0.02, 0.21, 0.07).
     CK(Near(phys.type0[0].pivot[0], 0.02f));
     CK(Near(phys.type0[0].pivot[1], 0.21f));
     CK(Near(phys.type0[0].pivot[2], 0.07f));
+    CK(phys.type0[1].oid == (0x1000u | phys.type0[0].oid));
+    CK(Near(phys.type0[1].pivot[1], 0.21f));
   }
 
   const tp::Xpr xo = tp::Xpr::Parse(out.tpr);
@@ -874,7 +882,7 @@ void TestPatchCatWithSheetPostTailAndMppDelta() {
     CK((out_d14 - out_dc) == (base_d14 - base_dc));
 
     const auto phys = ParseCatPhys(out.cat);
-    CK(phys.raw_entries.size() == 2 && phys.raw_entries[0].first == 2 && phys.type0.size() == 1);
+    CK(phys.raw_entries.size() == 3 && phys.raw_entries[0].first == 2 && phys.type0.size() == 2);
     const uint32_t rec_at = phys.d8 + phys.raw_entries[0].second;
     const uint32_t p0 = phys.d8 + crd.U32(static_cast<int64_t>(rec_at) + 0x38);
     const uint32_t p1 = phys.d8 + crd.U32(static_cast<int64_t>(rec_at) + 0x3C);
@@ -889,7 +897,7 @@ void TestPatchCatWithSheetPostTailAndMppDelta() {
     VerifyMergedCatCommon(out.cat, 0x4D505600u, true, true);
     const be::Reader crd(out.cat);
     CK(crd.U32(12) == base_dc && crd.U32(20) == base_d14 && crd.U32(8) == base_d8);
-    CK(ParseCatPhys(out.cat).type0.size() == 1);
+    CK(ParseCatPhys(out.cat).type0.size() == 2);
   }
 
   // 3) Rigids-only (type0 empty): d4 grows, shifting pre-d8 MPV/MULTI_CLOTH + preserved +8 uniformly
@@ -925,8 +933,8 @@ void TestSharedVbufCopyOnWrite() {
 
     std::array<float, 16> m0{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.10f, 0.20f, 0.00f, 1};
     std::array<float, 16> m1{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -0.30f, 0.50f, 0.10f, 1};
-    d.girl_attaches.push_back({3u, 0u, knockoff ? 1u : 3u, m0});
-    d.girl_attaches.push_back({3u, 1u, knockoff ? 1u : 9u, m1});
+    d.girl_attaches.push_back({8u, 0u, knockoff ? 1u : 3u, m0});
+    d.girl_attaches.push_back({8u, 1u, knockoff ? 1u : 9u, m1});
     return d;
   };
 
@@ -966,12 +974,14 @@ void TestSharedVbufCopyOnWrite() {
          {fit, acc::FitTransform{}, acc::FitTransform{}}});
     CK(out.knockoff_blocks_emitted == 2);
     const auto phys = ParseCatPhys(out.cat);
-    CK(phys.type0.size() == 2);
-    if (phys.type0.size() == 2) {
+    CK(phys.type0.size() == 4);
+    if (phys.type0.size() == 4) {
       // Raw center=(0.03,0.04,0.05): pivot0=(0.13,0.24,0.05)*2+(0.05,-0.02,0.01)=(0.31,0.46,0.11)
       //                              pivot1=(-0.27,0.54,0.15)*2+(0.05,-0.02,0.01)=(-0.49,1.06,0.31)
       CK(Near(phys.type0[0].pivot[0], 0.31f) && Near(phys.type0[0].pivot[1], 0.46f) && Near(phys.type0[0].pivot[2], 0.11f));
-      CK(Near(phys.type0[1].pivot[0], -0.49f) && Near(phys.type0[1].pivot[1], 1.06f) && Near(phys.type0[1].pivot[2], 0.31f));
+      CK(phys.type0[1].oid == (0x1000u | phys.type0[0].oid));
+      CK(Near(phys.type0[2].pivot[0], -0.49f) && Near(phys.type0[2].pivot[1], 1.06f) && Near(phys.type0[2].pivot[2], 0.31f));
+      CK(phys.type0[3].oid == (0x1000u | phys.type0[2].oid));
     }
     const tp::Xpr xo = tp::Xpr::Parse(out.tpr);
     const auto user_idxs = xo.OfType(tp::MakeFourcc("USER"));
@@ -994,7 +1004,9 @@ const sc::GirlRecipe* FindGirl(const char* prefix) {
   return nullptr;
 }
 
-fs::path FindHeaviestSuit(const fs::path& dir, const char* prefix, const char* sub_match = nullptr) {
+// Her heaviest suit file: named for her ("vay_..."), or a shared costume, whose file name ends in her code ("..._vay.tpr")
+// and starts with the other girl's.
+fs::path FindHeaviestSuit(const fs::path& dir, const char* girl, const char* sub_match = nullptr) {
   fs::path best;
   uint64_t best_sz = 0;
   std::error_code ec;
@@ -1002,7 +1014,10 @@ fs::path FindHeaviestSuit(const fs::path& dir, const char* prefix, const char* s
     if (!ent.is_regular_file()) continue;
     const std::string nm = ent.path().filename().string();
     if (nm.size() < 8 || nm.rfind(".tpr") != nm.size() - 4) continue;
-    if (nm.compare(0, std::strlen(prefix), prefix) != 0) continue;
+    const std::string tag = "_" + std::string(girl) + ".tpr";
+    const bool shared = nm.size() > tag.size() && nm.compare(nm.size() - tag.size(), tag.size(), tag) == 0;
+    const bool wearer_named = std::count(nm.begin(), nm.end(), '_') == 4;  // <design: 3 parts>_<colour>_<wearer>
+    if (!shared && (wearer_named || nm.compare(0, std::strlen(girl), girl) != 0)) continue;
     if (sub_match && nm.find(sub_match) == std::string::npos) continue;
     const uint64_t sz = ent.file_size(ec);
     if (!ec && sz > best_sz) {
@@ -1014,7 +1029,8 @@ fs::path FindHeaviestSuit(const fs::path& dir, const char* prefix, const char* s
 }
 
 void TestGirlSlotAyaneLeifangAndRigidT2AndTinaSlack() {
-  // 1. Ayane (char 13) uses DOAX2 itm.afs slot 4; Leifang (char 12) uses slot 5.
+  // 1. Verify all 9 DOAX2 itm.afs type-11 girl slots (0x82BE4B58 / 0x8249017C):
+  //    Tina=0, Kasumi=1, Helena=2, Leifang=3, Ayane=4, Hitomi=5, Lisa=6, Christie=7, Kokoro=8.
   {
     auto hat = MakeSyntheticAccChunk(acc::Category::kHead, true,
                                      {{-0.05f, -0.05f, -0.05f}, {0.05f, 0.05f, 0.05f}, {0.0f, 0.0f, 0.0f}}, false);
@@ -1022,12 +1038,103 @@ void TestGirlSlotAyaneLeifangAndRigidT2AndTinaSlack() {
       ga.matrix = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0.10f * float(ga.girl_slot + 1), 0, 1};
     }
     const auto base = BuildSyntheticBaseSuit(false, BasePhysKind::kNone, false);
-    const auto out_aya = acc::SpliceCostume({13, base.tpr, base.cat, 0xE00000u, 0x200000u, {&hat, nullptr, nullptr}, {}});
-    const auto out_lei = acc::SpliceCostume({12, base.tpr, base.cat, 0x1200000u, 0x200000u, {&hat, nullptr, nullptr}, {}});
-    const auto phys_aya = ParseCatPhys(out_aya.cat);
-    const auto phys_lei = ParseCatPhys(out_lei.cat);
-    CK(phys_aya.type0.size() == 1 && Near(phys_aya.type0[0].pivot[1], 0.50f));  // slot 4 -> (4+1)*0.10
-    CK(phys_lei.type0.size() == 1 && Near(phys_lei.type0[0].pivot[1], 0.60f));  // slot 5 -> (5+1)*0.10
+    constexpr std::array<std::pair<uint8_t, uint8_t>, 9> kExpectedSlots{{
+        {1u, 0u},   // Tina
+        {5u, 1u},   // Kasumi
+        {7u, 2u},   // Helena
+        {12u, 3u},  // Leifang
+        {13u, 4u},  // Ayane
+        {21u, 5u},  // Hitomi
+        {15u, 6u},  // Lisa
+        {20u, 7u},  // Christie
+        {10u, 8u},  // Kokoro
+    }};
+    for (const auto& [char_id, slot] : kExpectedSlots) {
+      const auto out = acc::SpliceCostume({char_id, base.tpr, base.cat, 0x1200000u, 0x200000u, {&hat, nullptr, nullptr}, {}});
+      const auto phys = ParseCatPhys(out.cat);
+      CK(phys.type0.size() == 2 && Near(phys.type0[0].pivot[1], 0.10f * float(slot + 1)) &&
+         phys.type0[1].oid == (0x1000u | phys.type0[0].oid));
+    }
+  }
+
+  // 1b. Normal & tangent transforms: NORMAL uses inv_transpose(mat3(m)), TANGENT uses mat3(m),
+  //     preserving orthogonality (n' . t' == 0) under rotation + non-uniform scale.
+  {
+    acc::AccChunkData chunk;
+    chunk.category = acc::Category::kHead;
+    chunk.knockoff_eligible = false;
+    chunk.tex_data.assign(0x1000u, 0x77u);
+    chunk.textures.push_back({tp::MakeFourcc("TX2D"), MakeDoa4TexDesc(64, 64, 18, 0u, 0)});
+
+    // Single vertex with POS (0..11), NORMAL (12..23), TANGENT (24..35), stride 36.
+    // Input n = normalize(1, 1, 0), t = normalize(1, -1, 0) so n . t = 0.
+    const float inv_s2 = 0.70710678f;
+    be::Writer vw;
+    vw.F32(0.0f); vw.F32(0.0f); vw.F32(0.0f);         // POS
+    vw.F32(inv_s2); vw.F32(inv_s2); vw.F32(0.0f);     // NORMAL
+    vw.F32(inv_s2); vw.F32(-inv_s2); vw.F32(0.0f);    // TANGENT
+    const auto vbytes = vw.Take();
+    chunk.geo_data.insert(chunk.geo_data.end(), vbytes.begin(), vbytes.end());
+    while (chunk.geo_data.size() % 0x1000u != 0) chunk.geo_data.push_back(0);
+    chunk.vbufs.push_back({tp::MakeFourcc("VBUF"), MakeBufDesc(true, 0u, static_cast<uint32_t>(vbytes.size()))});
+
+    const uint32_t ib_off = static_cast<uint32_t>(chunk.geo_data.size());
+    be::Writer iw;
+    iw.U16(0u);
+    const auto ib = iw.Take();
+    chunk.geo_data.insert(chunk.geo_data.end(), ib.begin(), ib.end());
+    while (chunk.geo_data.size() % 0x1000u != 0) chunk.geo_data.push_back(0);
+    chunk.ibufs.push_back({tp::MakeFourcc("IBUF"), MakeBufDesc(false, ib_off, static_cast<uint32_t>(ib.size()))});
+
+    tp::ObjGeo og = MakeObjGeo(0, 0, 0, 1, 1, 0u, 0xFFFFFFFFu);
+    og.decls[0].elems = {
+        {0, 0, 0x2A23B9u, 0, 0, 0, 0},   // POS F3
+        {0, 12, 0x2A23B9u, 0, 3, 0, 0},  // NORMAL F3
+        {0, 24, 0x2A23B9u, 0, 6, 0, 0},  // TANGENT F3
+        {0xFF, 0, 0xFFFFFFFFu, 0, 0, 0, 0},
+    };
+    og.decls[0].head[4] = 4u;
+    be::PackIntoU32(og.decls[0].tails[0], 4u, 36u);
+    chunk.geos.push_back(std::move(og));
+    chunk.infos.push_back(MakeObjInfo(0));
+    chunk.hie_nodes.push_back(tp::Node::FromFloats(std::vector<double>{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, 0, -1, {}));
+    chunk.attach_bones.push_back(1u);
+
+    // 90-deg rotation around Z followed by non-uniform scale (sx=2, sy=0.5, sz=1):
+    // row0 = (0, 0.5, 0), row1 = (-2, 0, 0), row2 = (0, 0, 1).
+    // For p=(x,y,z), p*A = (-2y, 0.5x, z).
+    // For t=(1,-1,0)/s2: t*A = (2, 0.5, 0)/s2 -> norm = (4, 1, 0)/sqrt(17).
+    // For n=(1,1,0)/s2: n*inv_T(A) = (-0.5, 2, 0)/s2 -> norm = (-1, 4, 0)/sqrt(17).
+    // Note n' . t' = (-4 + 4)/17 = 0!
+    std::array<float, 16> rot_scale{
+        0.0f, 0.5f, 0.0f, 0.0f,
+        -2.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f,
+    };
+    for (uint8_t gs = 0; gs < 9; ++gs) {
+      chunk.girl_attaches.push_back({gs, 0u, 1u, rot_scale});
+    }
+
+    const auto base = BuildSyntheticBaseSuit(false, BasePhysKind::kNone, false);
+    const auto out = acc::SpliceCostume({5u, base.tpr, base.cat, 0x1200000u, 0x200000u, {&chunk, nullptr, nullptr}, {}});
+    const tp::Xpr xo = tp::Xpr::Parse(out.tpr);
+    const auto user_idxs = xo.OfType(tp::MakeFourcc("USER"));
+    const auto vb_idxs = xo.OfType(tp::MakeFourcc("VBUF"));
+    const auto geos = tp::ParseMdlGeo(xo.res[user_idxs[1]].blob);
+    const auto [vb_base, vb_sz] = tp::BufSpan(xo.res[vb_idxs[geos[2].decls[0].Vb()]].blob);
+    (void)vb_sz;
+    const be::Reader drd(xo.data);
+    const float nx = static_cast<float>(drd.F32(int64_t(vb_base) + 12));
+    const float ny = static_cast<float>(drd.F32(int64_t(vb_base) + 16));
+    const float nz = static_cast<float>(drd.F32(int64_t(vb_base) + 20));
+    const float tx = static_cast<float>(drd.F32(int64_t(vb_base) + 24));
+    const float ty = static_cast<float>(drd.F32(int64_t(vb_base) + 28));
+    const float tz = static_cast<float>(drd.F32(int64_t(vb_base) + 32));
+    const float inv_s17 = 1.0f / std::sqrt(17.0f);
+    CK(Near(nx, -1.0f * inv_s17) && Near(ny, 4.0f * inv_s17) && Near(nz, 0.0f));
+    CK(Near(tx, 4.0f * inv_s17) && Near(ty, 1.0f * inv_s17) && Near(tz, 0.0f));
+    CK(Near(nx * tx + ny * ty + nz * tz, 0.0f));
   }
 
   // 2. Rigid (ko=0) item emits CAT T2 entry even when channel already exists in base_cat
@@ -1078,9 +1185,10 @@ void TestGirlSlotAyaneLeifangAndRigidT2AndTinaSlack() {
                                            {{-0.1f, -0.05f, -0.1f}, {0.1f, 0.05f, 0.1f}, {0.0f, 0.0f, 0.0f}}, false);
     const auto out = acc::SpliceCostume({1, base.tpr, base.cat, 0x1600000u, 0x400000u, {&hat, nullptr, nullptr}, {}});
     const auto phys = ParseCatPhys(out.cat);
-    CK(phys.raw_entries.size() == 2u);
-    if (phys.raw_entries.size() == 2u) {
+    CK(phys.raw_entries.size() == 3u);
+    if (phys.raw_entries.size() == 3u) {
       CK(phys.raw_entries[0].first == 1u && phys.raw_entries[0].second == 0x80u);  // shift == 0!
+      CK(phys.type0.size() == 2u && phys.type0[1].oid == (0x1000u | phys.type0[0].oid));
       const be::Reader crd(out.cat);
       const uint32_t rec_at = phys.d8 + 0x80u;
       const uint32_t p6c = crd.U32(rec_at + 0x6Cu);
@@ -1089,6 +1197,8 @@ void TestGirlSlotAyaneLeifangAndRigidT2AndTinaSlack() {
     }
   }
 }
+
+bool ReflectionShaderOk(const tp::Bytes& m);
 
 void TestRealAssetsReviewFocus3() {
   const char* disc = std::getenv("DOA4_SUITCONV_DISC");
@@ -1161,14 +1271,20 @@ void TestRealAssetsReviewFocus3() {
       {"vco", "vco_ch_f"},  // Heaviest Kokoro suit where max 3-slot fits under 0xEB0000
       {"vco", nullptr},     // Kokoro absolute heaviest suit (vco_cs_j_1, 12.62 MB)
       {"vks", nullptr},     // Kasumi separate-head, empty +8
-      {"vay", nullptr},     // Ayane
-      {"vht", nullptr},     // Hitomi
+      {"vay", nullptr},     // Ayane (Kasumi's Chinese dress, 0xD7B000)
+      {"vht", nullptr},     // Hitomi (Lei Fang's Chinese dress, 0xD55000)
+      {"vay", "vks_sk_f"},  // the sailor uniforms: simulated skirt and collar
+      {"vco", "vht_sk_k"},
+      {"vls", "vhe_sk_i"},
+      {"vle", "vht_sk_k"},
+      {"vco", "vle_on_i"},  // Kokoro's and Lisa's Chinese dresses
+      {"vls", "vhe_on_r"},
       {"vhe", nullptr},     // Helena
       {"vls", nullptr},     // Lisa
       {"vcr", nullptr},     // Christie
       {"vle", nullptr},     // Leifang
       {"vle", "vle_sk_h"},  // Leifang PatchCatWithSheet (+8 after MPV/MULTI_CLOTH)
-      {"vay", "vay_sk_d_0"},// Ayane PatchCatWithSheet (+8 after MPV/MULTI_CLOTH)
+      {"vay", "vay_sk_d_0"},// Ayane sailor: +8 straight after +12, no sheet of her own
       {"vtn", nullptr},     // Tina carry-head with 20 kind=1 chains
   };
 
@@ -1241,10 +1357,18 @@ void TestRealAssetsReviewFocus3() {
     CK(geos.size() == infos.size() && infos.size() == hie.size());
 
     const auto phys = ParseCatPhys(out.cat);
-    CK(phys.type0.size() == 2);
-    if (phys.type0.size() == 2) {
-      CK(phys.type0[0].bone == 1 && phys.type0[1].bone == 1);
-      CK(phys.type0[0].oid < geos.size() && phys.type0[1].oid < geos.size());
+    // Hat and glasses always hang on the head; their reflection records only where the size budget has
+    // room for all three stand-ins (0x500000 covers the largest accessories with them).
+    std::vector<uint32_t> hang, refl;
+    for (const auto& t : phys.type0) {
+      CK(t.bone == 1 && (t.oid & 0x7FFu) < geos.size());
+      ((t.oid & 0x1000u) ? refl : hang).push_back(t.oid & 0x7FFu);
+    }
+    CK(hang.size() == 2 && refl.size() <= 2);
+    if (base_tpr.size() + 0x500000u <= sin.budget_tpr) CK(refl.size() == 2);
+    for (const uint32_t oid : refl) {
+      if (oid >= geos.size()) continue;
+      for (const auto& me : geos[oid].meshes) CK(ReflectionShaderOk(me));
     }
     // Verify rigid foot accessories are bound in CAT T2 on 0x9003 and 0x9009 so DOA4 renders them.
     {
@@ -1255,8 +1379,8 @@ void TestRealAssetsReviewFocus3() {
       const auto [groups, _] = tp::ParseT2(out.cat, t2_off);
       CK(!groups.empty());
       bool has_foot_l = false, has_foot_r = false;
-      const uint32_t foot_oid0 = static_cast<uint32_t>(geos.size() - 2u);
-      const uint32_t foot_oid1 = static_cast<uint32_t>(geos.size() - 1u);
+      const uint32_t foot_oid0 = hang.size() == 2 ? hang[1] + 1u : 0u;  // hat, eyes, feet
+      const uint32_t foot_oid1 = foot_oid0 + 1u;
       for (const auto& [ch, oid] : groups[0].items) {
         if (ch == 0x9003u && (oid == foot_oid0 || oid == foot_oid1)) has_foot_l = true;
         if (ch == 0x9009u && (oid == foot_oid0 || oid == foot_oid1)) has_foot_r = true;
@@ -1266,7 +1390,7 @@ void TestRealAssetsReviewFocus3() {
     // Verify Tina's +8 PrepHeadPhysics uses existing slack (shift == 0) and rigid hair emits T2 0x9001.
     if (std::strcmp(scase.girl, "vtn") == 0) {
       const auto base_phys = ParseCatPhys(base_cat);
-      CK(!base_phys.raw_entries.empty() && phys.raw_entries.size() == base_phys.raw_entries.size() + 2u);
+      CK(!base_phys.raw_entries.empty() && phys.raw_entries.size() == base_phys.raw_entries.size() + phys.type0.size());
       if (!base_phys.raw_entries.empty() && !phys.raw_entries.empty()) {
         CK(phys.raw_entries[0].second == base_phys.raw_entries[0].second);  // shift == 0!
       }
@@ -1287,7 +1411,7 @@ void TestRealAssetsReviewFocus3() {
       CK(c9001 >= 2 && c9003 >= 2 && c9009 >= 2);
     }
     VerifyMergedCatCommon(out.cat, 0x4D505600u, false, be::Reader(base_cat).U32(20) != 0);
-    if (scase.sub && (std::strcmp(scase.sub, "vle_sk_h") == 0 || std::strcmp(scase.sub, "vay_sk_d_0") == 0)) {
+    if (scase.sub && std::strcmp(scase.sub, "vle_sk_h") == 0) {
       const be::Reader brd_base(base_cat);
       const be::Reader brd_out(out.cat);
       const uint32_t b_d8 = brd_base.U32(8), b_dc = brd_base.U32(12), b_d14 = brd_base.U32(20);
@@ -1303,6 +1427,623 @@ void TestRealAssetsReviewFocus3() {
         static_cast<unsigned long long>(sin.budget_tpr), base_cat.size(), out.cat.size(),
         unsigned(out.knockoff_blocks_emitted), gf::Sha1Hex(out.tpr.data(), out.tpr.size()).c_str());
   }
+}
+
+void TestMaterialOverrideSentinel() {
+  // Real DOA4/DOAX2 mesh layout: 0x80-byte mesh header (stage_off=0xC0 at +0x1C, mat_off=0x80 at +0x20),
+  // 0x40-byte material block at +0x80 (c0, c1, c2=(1,1,1,0), spec=50.0, key=0 at +0x34), 1 stage at +0xC0.
+  auto make_mat_mesh = [](uint32_t tx, uint32_t init_key) {
+    be::Writer mw;
+    mw.U32(0u);
+    mw.U32(0u);
+    mw.U32(0u);
+    mw.U32(0u);
+    mw.U32(0u);
+    mw.U32(3u);      // +0x14 index_count
+    mw.U32(1u);      // +0x18 stage_count
+    mw.U32(0xC0u);   // +0x1C stage_off
+    mw.U32(0x80u);   // +0x20 mat_off
+    mw.Zeros(0x0Cu); // +0x24..+0x2F
+    mw.U32(0x20u);   // +0x30 shader (drawable by the game's reflection passes)
+    mw.Zeros(0x4Cu); // +0x34..+0x7F
+    // Material block at +0x80 (0x40 bytes):
+    mw.F32(1.0f); mw.F32(1.0f); mw.F32(1.0f); mw.F32(0.0f);  // c0
+    mw.F32(0.5f); mw.F32(0.5f); mw.F32(0.5f); mw.F32(0.0f);  // c1
+    mw.F32(1.0f); mw.F32(1.0f); mw.F32(1.0f); mw.F32(0.0f);  // c2 (collides with 0x00FFFFFF if key==0)
+    mw.F32(50.0f);                                           // +0x30 spec_power
+    mw.U32(init_key);                                        // +0x34 material override key
+    mw.U32(0u); mw.U32(0u);
+    // Stage 0 at +0xC0 (0x40 bytes):
+    mw.U32(0u); mw.U32(0u); mw.U32(tx); mw.Zeros(0x34u);
+    return mw.Take();
+  };
+
+  auto base = BuildSyntheticBaseSuit(true, BasePhysKind::kNone, false);
+  // Replace base obj 0 mesh with a material-block mesh (key=0) so we verify base is NOT modified.
+  {
+    tp::Xpr bx = tp::Xpr::Parse(base.tpr);
+    const size_t gi = bx.OfType(tp::MakeFourcc("USER"))[1];
+    auto geos = tp::ParseMdlGeo(bx.res[gi].blob);
+    geos[0].meshes[0] = make_mat_mesh(0u, 0u);
+    bx.res[gi].blob = tp::BuildMdlGeo(geos);
+    base.tpr = bx.Build(1);
+  }
+  auto acc = MakeSyntheticAccChunk(acc::Category::kHead, false, {{0.0f, 0.0f, 0.0f}, {0.01f, 0.0f, 0.0f}, {0.0f, 0.01f, 0.0f}},
+                                   false);
+  acc.geos[0].meshes[0] = make_mat_mesh(0u, 0u);
+
+  acc::SpliceInput in;
+  in.base_tpr = base.tpr;
+  in.base_cat = base.cat;
+  in.character = 0x5;  // Kasumi
+  in.budget_tpr = 0x1000000u;
+  in.budget_cat = 0x1000000u;
+  in.chunks = {&acc, nullptr, nullptr};
+  const auto out = acc::SpliceCostume(in);
+
+  const tp::Xpr ox = tp::Xpr::Parse(out.tpr);
+  const auto ogeos = tp::ParseMdlGeo(ox.res[ox.OfType(tp::MakeFourcc("USER"))[1]].blob);
+  CK(ogeos.size() == 3u);
+  // Base obj 0 mesh untouched (mat+0x34 remains 0).
+  {
+    const be::Reader mr(ogeos[0].meshes[0]);
+    const uint32_t moff = mr.U32(0x20);
+    CK(moff == 0x80u);
+    CK(mr.U32(static_cast<int64_t>(moff) + 0x34) == 0u);
+  }
+  // Spliced accessory obj 2 mesh stamped with 0xFFACC001u sentinel, c2 and spec preserved.
+  {
+    const be::Reader mr(ogeos[2].meshes[0]);
+    const uint32_t moff = mr.U32(0x20);
+    CK(moff == 0x80u);
+    CK(mr.U32(static_cast<int64_t>(moff) + 0x34) == 0xFFACC001u);
+    CK(Near(mr.F32(static_cast<int64_t>(moff) + 0x20), 1.0f));
+    CK(Near(mr.F32(static_cast<int64_t>(moff) + 0x30), 50.0f));
+  }
+
+  // Verify T2 marker(2) reflection mirroring (and that marker(4) shadows stay untouched).
+  {
+    // Inject marker(2) and marker(4) groups into base.cat's T2 and re-splice.
+    uint32_t base_t2_off = 0;
+    for (const auto& [ty, off] : tp::CatDir(base.cat)) {
+      if (ty == 2u) base_t2_off = off;
+    }
+    auto [bg, _end] = tp::ParseT2(base.cat, base_t2_off);
+    bg.push_back(tp::T2Group{tp::T2Group::Kind::kMarker, 4u, {{0x9000u, 0u}}});
+    bg.push_back(tp::T2Group{tp::T2Group::Kind::kMarker, 2u, {{0x9000u, 0u}}});
+    tp::Bytes nt2;
+    for (const auto& g : bg) {
+      const auto gb = tp::T2Bytes(g);
+      nt2.insert(nt2.end(), gb.begin(), gb.end());
+    }
+    nt2.push_back(0u);
+    const be::Reader brd(base.cat);
+    const uint32_t old_d4 = brd.U32(4);
+    be::Writer cw;
+    cw.Bytes(std::array<uint8_t, 4>{'C', 'A', 'T', 0});
+    cw.Zeros(20u);
+    cw.Bytes(std::span<const uint8_t>(base.cat).subspan(24u, old_d4 - 24u));
+    const uint32_t nt2_off = static_cast<uint32_t>(cw.size());
+    cw.Bytes(nt2);
+    while (cw.size() % 16u != 0u) cw.U8(0u);
+    const uint32_t nd4 = static_cast<uint32_t>(cw.size());
+    uint32_t scan = old_d4;
+    while (scan + 8u <= base.cat.size() && brd.U32(scan) != 0u) {
+      cw.U32(brd.U32(scan));
+      cw.U32((base.cat[scan + 2] == 2u) ? nt2_off : brd.U32(static_cast<int64_t>(scan) + 4));
+      scan += 8u;
+    }
+    cw.Zeros(8u);
+    while (cw.size() % 16u != 0u) cw.U8(0u);
+    auto mcat = cw.Take();
+    be::PackIntoU32(mcat, 4, nd4);
+
+    acc::SpliceInput in2 = in;
+    in2.base_cat = mcat;
+    const auto out2 = acc::SpliceCostume(in2);
+    uint32_t o2_t2 = 0;
+    for (const auto& [ty, off] : tp::CatDir(out2.cat)) {
+      if (ty == 2u) o2_t2 = off;
+    }
+    const auto [og2, _end2] = tp::ParseT2(out2.cat, o2_t2);
+    bool saw_m2_acc = false, saw_m4_acc = false;
+    for (const auto& g : og2) {
+      if (g.kind == tp::T2Group::Kind::kMarker && g.value == 2u) {
+        for (const auto& [ch, oid] : g.items) {
+          if (ch == 0x9001u && oid == 2u) saw_m2_acc = true;
+        }
+      }
+      if (g.kind == tp::T2Group::Kind::kMarker && g.value == 4u) {
+        for (const auto& [ch, oid] : g.items) {
+          if (oid == 2u) saw_m4_acc = true;
+        }
+      }
+    }
+    CK(saw_m2_acc);
+    CK(!saw_m4_acc);
+  }
+}
+
+acc::AccChunkData MakeRealLayoutChunk(acc::Category cat, bool knockoff, uint32_t first, uint32_t nobj);
+
+void TestZeroPowerShader34Guard() {
+  const auto base = BuildSyntheticBaseSuit(true, BasePhysKind::kNone, false);
+  auto make_sh34_mesh = [](float spec_rgb, float spec_power, uint32_t st0_kind, uint32_t st1_kind) {
+    be::Writer mw;
+    mw.U32(0); mw.U32(0); mw.U32(0); mw.U32(0); mw.U32(0); mw.U32(3);
+    mw.U32(3u);      // w6 = nst
+    mw.U32(0xD0u);   // w7
+    mw.U32(0x80u);   // w8 = mat_off
+    mw.U32(0xC0u);   // w9
+    mw.U32(0); mw.U32(0);
+    mw.U32(0x34u);   // w12 = shader 0x34
+    mw.U32(1);
+    mw.Zeros(0x48);  // pad to 0x80
+    mw.F32(1.0f); mw.F32(1.0f); mw.F32(1.0f); mw.F32(0.0f);
+    mw.F32(0.5f); mw.F32(0.5f); mw.F32(0.5f); mw.F32(0.0f);
+    mw.F32(spec_rgb); mw.F32(spec_rgb); mw.F32(spec_rgb); mw.F32(0.0f);
+    mw.F32(spec_power); mw.U32(0u); mw.U32(0u); mw.U32(0u);
+    mw.Zeros(0x10);  // pad to 0xD0
+    mw.U32(0); mw.U32(st0_kind); mw.U32(0); mw.Zeros(0x34);
+    mw.U32(1); mw.U32(st1_kind); mw.U32(0); mw.Zeros(0x34);
+    mw.U32(2); mw.U32(6u); mw.U32(0); mw.Zeros(0x34);
+    return mw.Take();
+  };
+
+  auto shoe = MakeRealLayoutChunk(acc::Category::kFeet, false, 0x34u, 1u);
+  shoe.geos[0].meshes = {
+      make_sh34_mesh(1.0f, 0.0f, 0u, 0u),   // bad power 0 -> must be sanitized
+      make_sh34_mesh(0.8f, 30.0f, 1u, 1u),  // valid power 30 -> must be preserved
+  };
+  const auto out = acc::SpliceCostume({5, base.tpr, base.cat, 0x1600000u, 0x400000u, {nullptr, nullptr, &shoe}, {}});
+  const auto x = tp::Xpr::Parse(out.tpr);
+  const auto geos = tp::ParseMdlGeo(x.res[x.OfType(tp::MakeFourcc("USER"))[1]].blob);
+  CK(geos.size() == 4u && geos[2].meshes.size() == 2u);  // 2 base + shoe + its reflection object
+  if (geos.size() == 4u && geos[2].meshes.size() == 2u) {
+    const auto& m0 = geos[2].meshes[0];
+    const be::Reader r0(m0);
+    CK(r0.F32(0x80 + 0x20) == 0.0f && r0.F32(0x80 + 0x24) == 0.0f && r0.F32(0x80 + 0x28) == 0.0f);
+    CK(r0.F32(0x80 + 0x30) == 50.0f);
+    CK(r0.U32(0x80 + 0x34) == 0xFFACC001u);
+    const auto st0 = tp::MeshTextures(m0);
+    CK(st0.size() == 3u && st0[0].kind == 1u && st0[1].kind == 1u && st0[2].kind == 6u);
+
+    const auto& m1 = geos[2].meshes[1];
+    const be::Reader r1(m1);
+    CK(Near(r1.F32(0x80 + 0x20), 0.8f) && Near(r1.F32(0x80 + 0x30), 30.0f));
+    CK(r1.U32(0x80 + 0x34) == 0xFFACC001u);
+  }
+}
+
+void TestEyesBlendedLensZWriteOffFlag() {
+  const auto base = BuildSyntheticBaseSuit(false, BasePhysKind::kNone, false);
+
+  auto make_mesh_info = [](uint32_t pass_mask, uint32_t prepass_flag) {
+    be::Writer w;
+    w.U32(0u);            // +0x00
+    w.U32(0u);            // +0x04
+    w.U32(pass_mask);     // +0x08 (8 = blended list, 0 = opaque)
+    w.U32(0u);            // +0x0C
+    w.U32(prepass_flag);  // +0x10 (1 = also draw in Z-write-off pre-pass)
+    w.Zeros(0x0C);
+    return w.Take();
+  };
+
+  auto eyes = MakeSyntheticAccChunk(acc::Category::kEyes, true,
+                                    {{-0.06f, -0.02f, -0.04f}, {0.06f, 0.02f, 0.04f}, {0.0f, 0.0f, 0.0f}}, false);
+  eyes.infos[0].words[8] = 0u;
+  eyes.infos[0].infos = {
+      make_mesh_info(0u, 0u),  // opaque frame -> must stay 0
+      make_mesh_info(8u, 0u),  // flagless blended lens -> must become 1
+  };
+
+  auto feet = MakeSyntheticAccChunk(acc::Category::kFeet, false,
+                                    {{-0.05f, -0.05f, -0.05f}, {0.05f, 0.05f, 0.05f}, {0.0f, 0.0f, 0.0f}}, false);
+  feet.infos[0].words[8] = 0u;
+  feet.infos[0].infos = {make_mesh_info(8u, 0u)};  // non-EYES blended mesh -> must stay 0
+
+  const auto out = acc::SpliceCostume({12, base.tpr, base.cat, 0x1600000u, 0x400000u, {nullptr, &eyes, &feet}, {}});
+  const auto x = tp::Xpr::Parse(out.tpr);
+  const auto infos = tp::ParseMdlInfo(x.res[x.OfType(tp::MakeFourcc("USER"))[2]].blob);
+  CK(infos.size() == 4u);
+  if (infos.size() == 4u) {
+    // Object 2 = EYES: word 8 set to 1, opaque mesh[0] stays 0, blended lens mesh[1] set to 1.
+    const auto& ei = infos[2];
+    CK(ei.words.size() > 8u && ei.words[8] == 1u);
+    CK(ei.infos.size() == 2u);
+    if (ei.infos.size() == 2u) {
+      CK(be::Reader(ei.infos[0]).U32(0x10) == 0u);
+      CK(be::Reader(ei.infos[1]).U32(0x10) == 1u);
+    }
+    // Object 3 = FEET: untouched (word 8 == 0, mesh[0] +0x10 == 0).
+    const auto& fi = infos[3];
+    CK(fi.words.size() > 8u && fi.words[8] == 0u);
+    CK(fi.infos.size() == 1u && be::Reader(fi.infos[0]).U32(0x10) == 0u);
+  }
+}
+
+// The game's glass/water passes have a vertex shader for mesh shaders 1, 0xC and 0x20 only
+// (sub_82474818, choosing by mesh +0x30); any other shader draws with none and blackens the
+// whole reflection picture around the fighter.
+bool ReflectionShaderOk(const tp::Bytes& m) {
+  const uint32_t sh = be::Reader(m).U32(0x30);
+  return sh == 0x1u || sh == 0xCu || sh == 0x20u;
+}
+
+struct T2Oids {
+  std::vector<std::pair<uint32_t, uint32_t>> main, glass, shadow;  // (channel, oid)
+};
+
+T2Oids ReadT2Oids(std::span<const uint8_t> cat) {
+  T2Oids out;
+  for (const auto& [ty, off] : tp::CatDir(cat)) {
+    if (ty != 2u) continue;
+    const auto [groups, _] = tp::ParseT2(cat, off);
+    for (const auto& g : groups) {
+      auto& dst = g.kind == tp::T2Group::Kind::kMain ? out.main : g.value == 2u ? out.glass : out.shadow;
+      for (const auto& [ch, oid] : g.items) dst.emplace_back(ch, oid);
+    }
+  }
+  return out;
+}
+
+// Adds marker(4) (ground shadow) and marker(2) (glass/water) T2 groups to a synthetic base .cat.
+std::vector<uint8_t> WithReflectionGroups(const std::vector<uint8_t>& cat) {
+  uint32_t t2_off = 0;
+  for (const auto& [ty, off] : tp::CatDir(cat)) {
+    if (ty == 2u) t2_off = off;
+  }
+  auto [groups, _] = tp::ParseT2(cat, t2_off);
+  groups.push_back(tp::T2Group{tp::T2Group::Kind::kMarker, 4u, {{0x9000u, 0u}}});
+  groups.push_back(tp::T2Group{tp::T2Group::Kind::kMarker, 2u, {{0x9000u, 0u}}});
+  const be::Reader rd(cat);
+  const uint32_t d4 = rd.U32(4);
+  be::Writer cw;
+  cw.Bytes(std::span<const uint8_t>(cat).subspan(0u, d4));
+  const uint32_t nt2 = static_cast<uint32_t>(cw.size());
+  for (const auto& g : groups) cw.Bytes(tp::T2Bytes(g));
+  cw.U8(0u);
+  while (cw.size() % 16u != 0u) cw.U8(0u);
+  const uint32_t nd4 = static_cast<uint32_t>(cw.size());
+  for (uint32_t p = d4; p + 8u <= cat.size() && rd.U32(p) != 0u; p += 8u) {
+    cw.U32(rd.U32(p));
+    cw.U32(cat[p + 2u] == 2u ? nt2 : rd.U32(static_cast<int64_t>(p) + 4));
+  }
+  cw.Zeros(8u);
+  while (cw.size() % 16u != 0u) cw.U8(0u);
+  auto out = cw.Take();
+  be::PackIntoU32(out, 4u, nd4);
+  return out;
+}
+
+// Real-layout mesh: 0x80 header, 0x40 material block, (0x34 only) 0x10 extra block, stages.
+tp::Bytes MakeRealMesh(uint32_t shader, uint32_t index, uint32_t decl, uint32_t istart, uint32_t icount) {
+  const bool sh34 = shader == 0x34u;
+  const uint32_t nst = sh34 ? 3u : 2u;
+  be::Writer mw;
+  for (uint32_t w : {index, 0u, decl, 0u, istart, icount, nst, sh34 ? 0xD0u : 0xC0u, 0x80u, sh34 ? 0xC0u : 0u, 0u, 0u,
+                     shader, 1u, 0u, 0xFFFFFFFFu}) {
+    mw.U32(w);
+  }
+  // +0x40: render states (alpha blend, blend factors, alpha test with ref 0xC0, z write, cull mode).
+  for (uint32_t w : {0u, 0u, 0u, 0u, 1u, 6u, 7u, 0u, 1u, 0xC0u, 1u, 0u, 2u, 0u, 0u, 0u}) mw.U32(w);
+  for (float f : {1.0f, 1.0f, 1.0f, 0.0f, 0.5f, 0.5f, 0.5f, 0.0f, 0.25f, 0.25f, 0.25f, 0.0f, 200.0f}) mw.F32(f);
+  mw.Zeros(12u);
+  if (sh34) {
+    mw.U32(0u);
+    mw.F32(1.0f);
+    mw.Zeros(8u);
+  }
+  auto stage = [&](uint32_t k, uint32_t usage, uint32_t tex) {
+    mw.U32(k);
+    mw.U32(usage);
+    mw.U32(tex);
+    mw.Zeros(0x18u);
+    mw.F32(-1.5f);  // +0x24 mip bias
+    mw.Zeros(0x18u);
+  };
+  if (sh34) {
+    stage(0u, 1u, 1u);  // colour
+    stage(1u, 1u, 0u);  // specular
+    stage(2u, 6u, 0u);  // normal map
+  } else {
+    stage(0u, 0u, 0u);
+    stage(1u, 1u, 0xFFFFFFFFu);
+  }
+  return mw.Take();
+}
+
+// `nobj` objects, each with a stride-60 mesh (shader `first`) and a stride-32 0x20 mesh, 2 textures.
+acc::AccChunkData MakeRealLayoutChunk(acc::Category cat, bool knockoff, uint32_t first, uint32_t nobj) {
+  acc::AccChunkData d;
+  d.category = cat;
+  d.knockoff_eligible = knockoff;
+  d.tex_data.assign(0x2000u, 0x77u);
+  d.textures.push_back({tp::MakeFourcc("TX2D"), MakeDoa4TexDesc(64, 64, 18, 0u, 0)});
+  d.textures.push_back({tp::MakeFourcc("TX2D"), MakeDoa4TexDesc(64, 64, 18, 0x1000u, 0)});
+  auto add_buf = [&](bool vb, const tp::Bytes& bytes) {
+    const uint32_t off = static_cast<uint32_t>(d.geo_data.size());
+    d.geo_data.insert(d.geo_data.end(), bytes.begin(), bytes.end());
+    while (d.geo_data.size() % 0x1000u != 0u) d.geo_data.push_back(0u);
+    (vb ? d.vbufs : d.ibufs)
+        .push_back({tp::MakeFourcc(vb ? "VBUF" : "IBUF"), MakeBufDesc(vb, off, static_cast<uint32_t>(bytes.size()))});
+  };
+  const std::vector<double> ident{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  for (uint32_t o = 0; o < nobj; ++o) {
+    tp::ObjGeo og;
+    be::Writer pw;
+    for (uint32_t w : {0x00020000u, o, 0u, 0u}) pw.U32(w);
+    og.pre = pw.Take();
+    for (uint32_t k = 0; k < 2u; ++k) {
+      const uint32_t stride = k == 0u ? 60u : 32u;
+      const uint32_t nverts = 4u + k + 2u * o;
+      be::Writer vw, iw;
+      for (uint32_t v = 0; v < nverts; ++v) {
+        vw.F32(0.01f * float(v) + 0.1f * float(o));
+        vw.F32(0.02f * float(v * v));
+        vw.F32(k == 0u ? 0.03f : -0.03f);
+        for (float f : {0.0f, 1.0f, 0.0f}) vw.F32(f);
+        vw.F32(0.125f * float(v));
+        vw.F32(0.5f);
+        if (k == 0u) {
+          vw.Zeros(16u);
+          for (float f : {1.0f, 0.0f, 0.0f}) vw.F32(f);
+        }
+        iw.U16(static_cast<uint16_t>(v));
+      }
+      add_buf(true, vw.Take());
+      add_buf(false, iw.Take());
+      tp::Decl dc;
+      dc.head = {0, 1, 2u * o + k, nverts, 0, nverts, k == 0u ? 3u : 1u, 0, 0, 0, 0, 0};
+      dc.elems = {{0, 0, 0x2A23B9u, 0, 0, 0, 0}, {0, 12, 0x2A23B9u, 0, 3, 0, 0}, {0, 24, 0x2C23A5u, 0, 5, 0, 0}};
+      if (k == 0u) {
+        dc.elems.push_back({0, 32, 0x2C23A5u, 0, 5, 1, 0});
+        dc.elems.push_back({0, 40, 0x2C23A5u, 0, 5, 2, 0});
+        dc.elems.push_back({0, 48, 0x2A23B9u, 0, 6, 0, 0});
+      }
+      dc.elems.push_back({0xFF, 0, 0xFFFFFFFFu, 0, 0, 0, 0});
+      be::Writer tw;
+      for (uint32_t w : {2u * o + k, stride, 0u, 0u}) tw.U32(w);
+      dc.tails = {tw.Take()};
+      og.decls.push_back(std::move(dc));
+      og.meshes.push_back(MakeRealMesh(k == 0u ? first : 0x20u, k, k, k, nverts - k));
+    }
+    d.geos.push_back(std::move(og));
+    tp::ObjInfo oi = MakeObjInfo(o);
+    oi.infos.push_back(oi.infos[0]);
+    d.infos.push_back(std::move(oi));
+    d.hie_nodes.push_back(tp::Node::FromFloats(ident, static_cast<int32_t>(o), -1, {}));
+    d.attach_bones.push_back(cat != acc::Category::kFeet ? 1u : o == 0u ? 3u : 9u);
+  }
+  return d;
+}
+
+struct SplicedModel {
+  tp::Xpr xpr;
+  std::vector<tp::ObjGeo> geos;
+  std::vector<tp::ObjInfo> infos;
+  std::vector<tp::Node> hie;
+};
+
+SplicedModel ParseSpliced(std::span<const uint8_t> tpr) {
+  SplicedModel m{tp::Xpr::Parse(tpr), {}, {}, {}};
+  const auto u = m.xpr.OfType(tp::MakeFourcc("USER"));
+  m.geos = tp::ParseMdlGeo(m.xpr.res[u[1]].blob);
+  m.infos = tp::ParseMdlInfo(m.xpr.res[u[2]].blob);
+  m.hie = tp::ParseHie(m.xpr.res[u[3]].blob);
+  return m;
+}
+
+// `refl` is the reflection object of `main`: same shape on screen, only drawable shaders.
+void CheckReflectionObject(const SplicedModel& m, uint32_t main, uint32_t refl) {
+  CK(main < m.geos.size() && refl < m.geos.size() && main != refl);
+  if (main >= m.geos.size() || refl >= m.geos.size()) return;
+  const tp::ObjGeo& a = m.geos[main];
+  const tp::ObjGeo& b = m.geos[refl];
+  CK(b.NodeIndex() == refl && m.infos[refl].words[1] == refl);
+  CK(m.infos[refl].bounds == m.infos[main].bounds);
+  CK(m.infos[refl].infos.size() == b.meshes.size());
+  CK(b.meshes.size() == a.meshes.size() && b.decls.size() == a.decls.size());
+  if (b.meshes.size() != a.meshes.size()) return;
+  CK(ReadObjVerts(m.xpr, a) == ReadObjVerts(m.xpr, b));
+
+  const auto vbs = m.xpr.OfType(tp::MakeFourcc("VBUF"));
+  const auto ibs = m.xpr.OfType(tp::MakeFourcc("IBUF"));
+  for (size_t i = 0; i < a.meshes.size(); ++i) {
+    const auto wa = tp::MeshWords(a.meshes[i]);
+    const auto wb = tp::MeshWords(b.meshes[i]);
+    CK(ReflectionShaderOk(b.meshes[i]));
+    CK(wb[0] == wa[0] && wb[4] == wa[4] && wb[5] == wa[5]);  // mesh index, index start and count
+    for (size_t w = 13; w < 32; ++w) CK(wb[w] == wa[w]);      // render states (blend, alpha test, cull)
+    CK(wa[8] == 0x80u && wb[8] == 0x80u);
+    for (size_t w = 0x20; w < 0x30; ++w) CK(wb[w] == wa[w]);  // material block
+    CK(wb[2] < b.decls.size() && wa[2] < a.decls.size());
+    if (wb[2] >= b.decls.size() || wa[2] >= a.decls.size()) return;
+    const tp::Decl& da = a.decls[wa[2]];
+    const tp::Decl& db = b.decls[wb[2]];
+    CK(db.head[5] == da.head[5] && db.head[3] == da.head[3]);
+    // A buffer record of its own: no shipped model binds one to two declarations.
+    CK(db.Vb() != da.Vb() && db.head[2] != da.head[2]);
+    const auto [va, va_sz] = tp::BufSpan(m.xpr.res[vbs[da.Vb()]].blob);
+    const auto [vb, vb_sz] = tp::BufSpan(m.xpr.res[vbs[db.Vb()]].blob);
+    if (da.Stride() == db.Stride()) {
+      CK(va == vb && va_sz == vb_sz);
+    } else {
+      // The reflection shaders read fixed-size vertices: 32 bytes for 0x20, whatever the declaration
+      // says. A 60-byte buffer there shows the accessory as a blob metres wide.
+      CK(vb_sz == db.head[5] * 32u && uint64_t(vb) + vb_sz <= m.xpr.data.size());
+      CK(va + va_sz <= vb || vb + vb_sz <= va);
+      if (uint64_t(vb) + vb_sz > m.xpr.data.size()) return;
+      bool same = true;  // position, normal and first texture coordinates lead both layouts
+      for (uint32_t v = 0; v < db.head[5]; ++v) {
+        same = same && std::memcmp(m.xpr.data.data() + va + size_t(v) * da.Stride(),
+                                   m.xpr.data.data() + vb + size_t(v) * 32u, 32u) == 0;
+      }
+      CK(same);
+    }
+    CK(db.Stride() == (be::Reader(b.meshes[i]).U32(0x30) == 0xCu ? 40u : 32u));
+    CK(tp::BufSpan(m.xpr.res[ibs[db.head[2]]].blob) == tp::BufSpan(m.xpr.res[ibs[da.head[2]]].blob));
+
+    const auto ta = tp::MeshTextures(a.meshes[i]);
+    const auto tb = tp::MeshTextures(b.meshes[i]);
+    if (ReflectionShaderOk(a.meshes[i])) {
+      CK(b.meshes[i] == a.meshes[i]);
+      continue;
+    }
+    // The layout every retail reflection mesh has: shader 0x20, colour in stage 0, empty stage 1,
+    // POS / NRM / TEX0 with one texture coordinate set (+0x18 picks the shader's constants).
+    CK(wb[12] == 0x20u && b.meshes[i].size() == 0x140u && wb[7] == 0xC0u && wb[9] == 0u);
+    CK(tb.size() == 2u && tb[0].stage == 0u && tb[0].kind == 0u && tb[0].texture == ta[0].texture);
+    CK(tb.size() == 2u && tb[1].stage == 1u && tb[1].kind == 1u && tb[1].texture == 0xFFFFFFFFu);
+    CK(db.head[6] == 1u && db.elems.size() == 4u);
+    if (db.elems.size() == 4u) {
+      CK(db.elems[0].e == 0u && db.elems[0].b == 0u);
+      CK(db.elems[1].e == 3u && db.elems[1].b == 12u);
+      CK(db.elems[2].e == 5u && db.elems[2].f == 0u && db.elems[2].b == 24u);
+      CK(db.elems[3].a == 0xFFu);
+    }
+  }
+}
+
+void TestReflectionObjectForUndrawableShaders() {
+  const auto base = BuildSyntheticBaseSuit(true, BasePhysKind::kNone, false);
+  const auto cat = WithReflectionGroups(base.cat);
+  auto splice = [&](const acc::AccChunkData* head, const acc::AccChunkData* eyes, const acc::AccChunkData* feet) {
+    return acc::SpliceCostume({10u, base.tpr, cat, 0x1600000u, 0x400000u, {head, eyes, feet}, {}});
+  };
+  using Items = std::vector<std::pair<uint32_t, uint32_t>>;
+
+  // 1. Rigid head flower with a 0x34 mesh (the pink rose): main list keeps the full object, glass and
+  //    water get the converted one, the ground shadow list gets neither.
+  for (uint32_t shader : {0x34u, 0x2u}) {
+    const auto rose = MakeRealLayoutChunk(acc::Category::kHead, false, shader, 1u);
+    const auto out = splice(&rose, nullptr, nullptr);
+    const auto m = ParseSpliced(out.tpr);
+    CK(m.geos.size() == 4u && m.infos.size() == 4u && m.hie.size() == 4u);
+    const auto t2 = ReadT2Oids(out.cat);
+    CK((t2.glass == Items{{0x9000u, 0u}, {0x9001u, 3u}}));
+    CK((t2.shadow == Items{{0x9000u, 0u}}));
+    CK(!t2.main.empty() && t2.main.back() == std::make_pair(0x9001u, 2u));
+    if (m.geos.size() == 4u) {
+      CK(be::Reader(m.geos[2].meshes[0]).U32(0x30) == shader);
+      CheckReflectionObject(m, 2u, 3u);
+    }
+  }
+
+  // 2. Every mesh already drawable: one object serves both, nothing is added.
+  for (uint32_t shader : {0x20u, 0xCu, 0x1u}) {
+    const auto fly = MakeRealLayoutChunk(acc::Category::kHead, false, shader, 1u);
+    const auto out = splice(&fly, nullptr, nullptr);
+    CK(ParseSpliced(out.tpr).geos.size() == 3u);
+    CK((ReadT2Oids(out.cat).glass == Items{{0x9000u, 0u}, {0x9001u, 2u}}));
+  }
+
+  // 3. All three slots at once: knock-off glasses use the pair of type-0 records, each foot keeps its
+  //    own bone and its own buffers. Main objects keep their numbers; reflection objects follow.
+  {
+    const auto rose = MakeRealLayoutChunk(acc::Category::kHead, false, 0x34u, 1u);
+    const auto eyes = MakeRealLayoutChunk(acc::Category::kEyes, true, 0x34u, 1u);
+    const auto feet = MakeRealLayoutChunk(acc::Category::kFeet, false, 0x34u, 2u);
+    const auto out = splice(&rose, &eyes, &feet);
+    const auto m = ParseSpliced(out.tpr);
+    CK(m.geos.size() == 10u && m.infos.size() == 10u && m.hie.size() == 10u);
+    const auto t2 = ReadT2Oids(out.cat);
+    CK((t2.glass == Items{{0x9000u, 0u}, {0x9001u, 6u}, {0x9003u, 8u}, {0x9009u, 9u}}));
+    const auto phys = ParseCatPhys(out.cat);
+    CK(phys.type0.size() == 2u);
+    if (phys.type0.size() == 2u) {
+      CK(phys.type0[0].oid == 3u && phys.type0[1].oid == (0x1000u | 7u));
+      CK(phys.type0[0].pivot == phys.type0[1].pivot && phys.type0[0].bone == phys.type0[1].bone);
+    }
+    if (m.geos.size() == 10u) {
+      for (uint32_t i = 0; i < 4u; ++i) CheckReflectionObject(m, 2u + i, 6u + i);
+      const auto vb = m.xpr.OfType(tp::MakeFourcc("VBUF")).size();
+      const auto ib = m.xpr.OfType(tp::MakeFourcc("IBUF")).size();
+      const be::Reader u0(m.xpr.res[m.xpr.OfType(tp::MakeFourcc("USER"))[0]].blob);
+      CK(u0.U32(16) == vb && u0.U32(24) == ib);
+    }
+  }
+
+  // 4. A stand-in that does not fit the character's size budget is left out: the accessories stay on the
+  //    fighter, a smaller one still reflects, and a pair of shoes is left out as a pair.
+  {
+    auto grow = [](acc::AccChunkData c) {  // 0x4000 vertices per object: 0x80000 bytes each as 32-byte ones
+      for (auto& g : c.geos) {
+        tp::Decl& dc = g.decls[0];
+        dc.head[5] = 0x4000u;
+        const uint32_t off = static_cast<uint32_t>(c.geo_data.size());
+        c.geo_data.resize(c.geo_data.size() + 0x4000u * 60u + 0x1000u, 0u);
+        c.vbufs[dc.Vb()].blob = MakeBufDesc(true, off, 0x4000u * 60u);
+      }
+      return c;
+    };
+    const auto rose = MakeRealLayoutChunk(acc::Category::kHead, false, 0x34u, 1u);
+    const auto eyes = grow(MakeRealLayoutChunk(acc::Category::kEyes, true, 0x34u, 1u));
+    const auto feet = grow(MakeRealLayoutChunk(acc::Category::kFeet, false, 0x34u, 2u));
+    const auto full = splice(&rose, &eyes, &feet);
+    CK(ParseCatPhys(full.cat).type0.size() == 2u && ReadT2Oids(full.cat).glass.size() == 4u);
+    // Room for the glasses' 0x80000 and one shoe's, not for both shoes'.
+    const uint64_t budget = full.tpr.size() - 0x40000u;
+    const auto out = acc::SpliceCostume({10u, base.tpr, cat, budget, 0x400000u, {&rose, &eyes, &feet}, {}});
+    CK(out.tpr.size() <= budget);
+    const auto t2 = ReadT2Oids(out.cat);
+    CK((t2.glass == Items{{0x9000u, 0u}, {0x9001u, 6u}}));
+    CK(t2.main.size() == ReadT2Oids(full.cat).main.size());
+    CK(ParseCatPhys(out.cat).type0.size() == 2u);
+    // No room for the glasses either: only their main record remains.
+    const uint64_t tight = full.tpr.size() - 0x140000u;
+    const auto out2 = acc::SpliceCostume({10u, base.tpr, cat, tight, 0x400000u, {&rose, &eyes, &feet}, {}});
+    CK(out2.tpr.size() <= tight && out2.knockoff_blocks_emitted == 1u);
+    const auto phys = ParseCatPhys(out2.cat);
+    CK(phys.type0.size() == 1u && phys.type0[0].oid == 3u);
+    CK((ReadT2Oids(out2.cat).glass == Items{{0x9000u, 0u}, {0x9001u, 6u}}));
+    CK(ParseSpliced(out2.tpr).geos.size() == 7u);
+  }
+}
+
+// Every converted accessory, for every girl slot: whatever glass and water draw must be drawable.
+void TestRealAccessoriesReflectionShaders() {
+  const char* dir = std::getenv("DOA4_ACC_CHUNKS_DIR");
+  if (!dir || !dir[0]) {
+    ++g_skipped;
+    std::printf("real_accessories_reflection: SKIPPED (DOA4_ACC_CHUNKS_DIR unset)\n");
+    return;
+  }
+  const auto base = BuildSyntheticBaseSuit(true, BasePhysKind::kNone, false);
+  const auto cat = WithReflectionGroups(base.cat);
+  uint32_t chunks = 0, converted = 0;
+  for (const auto& ent : fs::directory_iterator(fs::path(dir))) {
+    if (ent.path().extension() != ".bin") continue;
+    const auto chunk = acc::ParseAccChunk(ReadFileBytes(ent.path()));
+    ++chunks;
+    bool counted = false;
+    for (const uint32_t cid : {1u, 5u, 7u, 10u, 12u, 13u, 15u, 20u, 21u}) {
+      const uint8_t ch = static_cast<uint8_t>(cid);
+      std::array<const acc::AccChunkData*, 3> slots{};
+      slots[static_cast<size_t>(chunk.category)] = &chunk;
+      const auto out = acc::SpliceCostume({ch, base.tpr, cat, 0x1600000u, 0x400000u, slots, {}});
+      const auto m = ParseSpliced(out.tpr);
+      std::vector<uint32_t> refl, mains;
+      const auto t2 = ReadT2Oids(out.cat);
+      for (size_t i = 1; i < t2.glass.size(); ++i) refl.push_back(t2.glass[i].second);
+      for (size_t i = t2.main.size() - refl.size(); i < t2.main.size(); ++i) mains.push_back(t2.main[i].second);
+      const auto phys = ParseCatPhys(out.cat);
+      for (const auto& t : phys.type0) ((t.oid & 0x1000u) ? refl : mains).push_back(t.oid & 0x7FFu);
+      CK(!refl.empty() && refl.size() == mains.size());
+      for (size_t i = 0; i < refl.size() && i < mains.size(); ++i) {
+        CK(refl[i] < m.geos.size());
+        if (refl[i] >= m.geos.size()) continue;
+        for (const auto& me : m.geos[refl[i]].meshes) CK(ReflectionShaderOk(me));
+        if (refl[i] != mains[i]) {
+          CheckReflectionObject(m, mains[i], refl[i]);
+          if (!counted) ++converted;
+          counted = true;
+        }
+      }
+    }
+  }
+  std::printf("real_accessories_reflection: %u accessories, %u with a converted reflection object\n", chunks, converted);
+  CK(chunks == 94u);
 }
 
 }  // namespace
@@ -1326,6 +2067,11 @@ int main() {
   run_named("TestPatchCatWithSheetPostTailAndMppDelta", TestPatchCatWithSheetPostTailAndMppDelta);
   run_named("TestSharedVbufCopyOnWrite", TestSharedVbufCopyOnWrite);
   run_named("TestGirlSlotAyaneLeifangAndRigidT2AndTinaSlack", TestGirlSlotAyaneLeifangAndRigidT2AndTinaSlack);
+  run_named("TestMaterialOverrideSentinel", TestMaterialOverrideSentinel);
+  run_named("TestZeroPowerShader34Guard", TestZeroPowerShader34Guard);
+  run_named("TestEyesBlendedLensZWriteOffFlag", TestEyesBlendedLensZWriteOffFlag);
+  run_named("TestReflectionObjectForUndrawableShaders", TestReflectionObjectForUndrawableShaders);
+  run_named("TestRealAccessoriesReflectionShaders", TestRealAccessoriesReflectionShaders);
   run_named("TestRealAssetsReviewFocus3", TestRealAssetsReviewFocus3);
 
   std::printf("skipped sections: %d\n", g_skipped);

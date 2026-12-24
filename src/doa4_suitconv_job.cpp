@@ -35,6 +35,7 @@
 #include <thread>
 
 #include "doa4_gamefiles.h"
+#include "doa4_suit_pack.h"
 #include "doa4_suits_manifest.h"
 #include "doa4_suits_picks.h"
 #include "doa4_suitconv_num.h"
@@ -51,6 +52,10 @@ constexpr wchar_t kMarkerTmpName[] = L".doa4-suitconv.tmp";  // the marker's own
 constexpr char kMarkerText[] = "doa4 suit importer\n";
 constexpr uint64_t kManifestLimit = uint64_t(1) << 20;
 constexpr uint64_t kReserve = uint64_t(64) << 20;  // headroom on top of the outputs
+// The free space asked for is a quarter of the files' sizes: the pack of a full import is 557 of 3,400 MiB (16 %), and while
+// Windows compresses it the compressed copy (231 MiB, 7 %) is on the disk beside it. Too low an answer costs a failed write,
+// which ends the import cleanly.
+constexpr uint64_t kPackShare = 4;
 constexpr double kCheckWeight = 0.15, kConvertWeight = 0.80;
 constexpr auto kPoke = std::chrono::milliseconds(10);  // CancelSynchronousIo is repeated this often
 
@@ -99,9 +104,34 @@ fs::path Old(const fs::path& ud) { return ud / L"doax2_suits.old"; }
 
 bool HasMarker(const fs::path& dir) { return Exists(dir / kMarkerName); }
 
+bool IsReparseOrLink(const fs::path& p) {
+#if defined(_WIN32)
+  const DWORD attr = GetFileAttributesW(p.c_str());
+  return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+  std::error_code ec;
+  const fs::file_status st = fs::symlink_status(p, ec);
+  return !ec && fs::is_symlink(st);
+#endif
+}
+
+bool RemoveLinkOnly(const fs::path& p) {
+#if defined(_WIN32)
+  const DWORD attr = GetFileAttributesW(p.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES) return true;
+  if ((attr & FILE_ATTRIBUTE_DIRECTORY) != 0) return RemoveDirectoryW(p.c_str()) != 0;
+  return DeleteFileW(p.c_str()) != 0;
+#else
+  std::error_code ec;
+  fs::remove(p, ec);
+  return !ec && !IsReparseOrLink(p);
+#endif
+}
+
 // A folder that lost its marker is still ours when nothing is in it, or when its only entry is the marker's own temporary file:
 // the marker is written first and deleted last, so these are the only marker-less states this job's writer and deleter leave.
 bool IsOwnerless(const fs::path& dir) {
+  if (IsReparseOrLink(dir)) return false;
   std::error_code ec;
   if (!fs::is_directory(dir, ec)) return false;
   int n = 0;
@@ -148,12 +178,20 @@ void RestoreMarker(const fs::path& dir) {
 // stops there, the marker kept and *why saying what failed, so the next import or CompletePendingSwap still recognises the
 // folder as ours and finishes the job; the marker, then the folder, go last (and if the folder itself cannot go, the marker is
 // put back). A folder without the marker is not ours and is never touched (false, with *why), except an owner-less one
-// (empty, or only the marker's temporary file), which is ours and goes.
+// (empty, or only the marker's temporary file), which is ours and goes. A junction or symlink is unlinked directly without
+// ever listing or deleting through it into its target folder.
 bool RemoveOurs(const fs::path& dir, std::string* why = nullptr) {
   const auto fail = [&](const std::string& what) {
     if (why) *why = what;
     return false;
   };
+  if (IsReparseOrLink(dir)) {
+    if (!HasMarker(dir)) {
+      return fail(Utf8(dir) + " has no .doa4-suitconv marker, so it is not ours to delete");
+    }
+    if (!RemoveLinkOnly(dir) || IsReparseOrLink(dir)) return fail("cannot delete link " + Utf8(dir));
+    return true;
+  }
   std::error_code ec;
   if (!fs::exists(dir, ec)) return true;
   if (!HasMarker(dir)) {
@@ -166,6 +204,12 @@ bool RemoveOurs(const fs::path& dir, std::string* why = nullptr) {
   for (const fs::path& e : entries) {
     if (e.filename() == kMarkerName) continue;
     std::error_code e2;
+    if (IsReparseOrLink(e)) {
+      if (!RemoveLinkOnly(e) || IsReparseOrLink(e)) {
+        return fail("cannot delete link " + Utf8(e) + "; the marker stays");
+      }
+      continue;
+    }
     fs::remove_all(e, e2);
     if (e2 || Exists(e)) return fail("cannot delete " + Utf8(e) + " (open in another program?); the marker stays");
   }
@@ -182,6 +226,13 @@ bool RemoveOurs(const fs::path& dir, std::string* why = nullptr) {
 // The .new this job created in this run: through RemoveOurs once its marker is down. Before the marker (the folder was just
 // created, or the marker's own write failed) there is nothing in it but at most the marker's temporary file.
 bool RemoveCreated(const fs::path& dir, std::string* why = nullptr) {
+  if (IsReparseOrLink(dir)) {
+    if (!RemoveLinkOnly(dir) || IsReparseOrLink(dir)) {
+      if (why) *why = "cannot delete link " + Utf8(dir);
+      return false;
+    }
+    return true;
+  }
   if (HasMarker(dir)) return RemoveOurs(dir, why);
   std::error_code ec;
   fs::remove_all(dir, ec);
@@ -347,6 +398,22 @@ bool HashFile(const fs::path& p, uint64_t* size, std::string* sha1, const Cancel
 }
 #endif
 
+// The size and SHA-1 of a file that lives in the folder's pack.
+bool HashPacked(const afs::Source& source, uint64_t* size, std::string* sha1, const CancelToken* cancel) {
+  gamefiles::Sha1 hash;
+  std::vector<char> buf(size_t(1) << 20);
+  for (uint64_t at = 0; at < source.size();) {
+    if (cancel && cancel->cancelled()) return false;
+    const size_t n = size_t(std::min<uint64_t>(buf.size(), source.size() - at));
+    if (!source.Read(at, buf.data(), n)) return false;
+    hash.Update(buf.data(), n);
+    at += n;
+  }
+  *size = source.size();
+  *sha1 = hash.HexDigest();
+  return true;
+}
+
 std::string VerifyImpl(const fs::path& folder, const CancelToken* cancel, std::string_view expected_converter = {},
                        size_t* files_hashed = nullptr) {
   std::string text;
@@ -358,16 +425,20 @@ std::string VerifyImpl(const fs::path& folder, const CancelToken* cancel, std::s
     return "manifest.txt: converter '" + parsed.manifest->converter + "', expected '" +
            std::string(expected_converter) + "'";
   if (parsed.manifest->suits.empty()) return "manifest.txt lists no suits";
+  std::string pack_problem;
+  const std::shared_ptr<const dsuits::SuitPack> pack = dsuits::SuitPack::Open(folder, &pack_problem);
+  if (!pack_problem.empty()) return pack_problem;
   for (const dsuits::Suit& s : parsed.manifest->suits) {
     if (!dsuits::IsPick(s)) return s.Label() + ": not one of the picks";
     for (const dsuits::SuitFile* f : {&s.tpr, &s.cat}) {
       if (cancel && cancel->cancelled()) return "cancelled";
       const fs::path p = folder / fs::path(f->name);
+      const std::shared_ptr<const afs::Source> packed = pack ? pack->Find(f->name) : nullptr;
       uint64_t size = 0;
       std::string sha;
-      if (!Exists(p)) return f->name + ": missing";
+      if (!packed && !Exists(p)) return f->name + ": missing";
       if (files_hashed) ++(*files_hashed);
-      if (!HashFile(p, &size, &sha, cancel)) {
+      if (!(packed ? HashPacked(*packed, &size, &sha, cancel) : HashFile(p, &size, &sha, cancel))) {
         if (cancel && cancel->cancelled()) return "cancelled";
         return f->name + ": cannot be read";
       }
@@ -552,8 +623,8 @@ uint64_t DefaultFreeBytes(const fs::path& path) {
 #endif
 }
 
-// The bytes a leftover .new gives back when the recovery deletes it: the file sizes in it, when it is ours (marked, or
-// owner-less); 0 for a folder that is not ours or does not exist.
+// The bytes a leftover .new gives back when the recovery deletes it: what its files take on the disk (a compressed part takes
+// less than its size), when it is ours (marked, or owner-less); 0 for a folder that is not ours or does not exist.
 uint64_t ReclaimableBytes(const fs::path& nw) {
   if (!Exists(nw) || !(HasMarker(nw) || IsOwnerless(nw))) return 0;
   uint64_t total = 0;
@@ -561,7 +632,12 @@ uint64_t ReclaimableBytes(const fs::path& nw) {
   for (fs::recursive_directory_iterator it(nw, ec), end; !ec && it != end; it.increment(ec)) {
     std::error_code e2;
     if (it->is_regular_file(e2)) {
-      const uintmax_t n = it->file_size(e2);
+      uintmax_t n = it->file_size(e2);
+#if defined(_WIN32)
+      DWORD high = 0;
+      const DWORD low = GetCompressedFileSizeW(it->path().c_str(), &high);
+      if (low != INVALID_FILE_SIZE || GetLastError() == NO_ERROR) n = std::min<uintmax_t>(n, (uintmax_t(high) << 32) | low);
+#endif
       if (!e2) total += n;
     }
   }
@@ -771,6 +847,7 @@ struct ImportJob::Impl {
   int fail_kind = 0;  // under mu: 0 none, 1 an input could not be read or changed, 2 a write failed
   std::string fail_detail;
   std::atomic<const char*> fail_preset{nullptr};  // a failure recorded without allocating (kind 2), when Fail itself could not
+  dsuits::SuitPackWriter pack;  // the converted files' shared storage in .new; closed before .new is deleted or renamed
   FolderClaim claim;  // this job's hold on its user data folder, released when the job's thread is done
 
   // A thread that reads registers itself (a duplicate of its own handle) so Cancel can reach its blocked read.
@@ -939,6 +1016,22 @@ struct ImportJob::Impl {
     return true;
   }
 
+  // One converted file into the pack: a write of the import like WriteChecked's, with the same number, faults and callback.
+  bool AddChecked(const std::string& name, const std::vector<uint8_t>& data, std::string* why) {
+    const int idx = ++write_count;
+    if (hooks.write_fault_at == idx) {
+      *why = "cannot write " + name + " (injected write fault #" + std::to_string(idx) + ")";
+      return false;
+    }
+    const bool crash = hooks.crash_at_write == idx;
+    if (crash) pack.InterruptNextAddForTest();
+    const bool ok = pack.Add(name, data.data(), data.size(), why);
+    if (crash) throw SimulatedCrash{};  // the disk stays as a crash would leave it
+    if (!ok) return false;
+    if (hooks.on_write) hooks.on_write(idx);
+    return true;
+  }
+
   void Fail(int kind, const std::string& detail) {
     abort_all = true;  // first: even if recording the detail fails, the job stops
     std::lock_guard<std::mutex> lk(mu);
@@ -1041,10 +1134,8 @@ struct ImportJob::Impl {
           (tpr_differs ? slot.tpr_sha : slot.cat_sha) + ")");
     }
 
-    const fs::path nw = New(req.user_data);
     std::string why;
-    if (!WriteChecked(nw / fs::path(pick.tpr.name), out->tpr.data(), out->tpr.size(), &why) ||
-        !WriteChecked(nw / fs::path(pick.cat.name), out->cat.data(), out->cat.size(), &why)) {
+    if (!AddChecked(pick.tpr.name, out->tpr, &why) || !AddChecked(pick.cat.name, out->cat, &why)) {
       return Fail(2, why);
     }
     slot.converted = true;
@@ -1066,6 +1157,7 @@ struct ImportJob::Impl {
   // the marker, so the next import finishes it.
   void Discard(const fs::path& nw) {
     std::string why;
+    pack.Abandon();  // an open pack could not be deleted
     if (!RemoveCreated(nw, &why)) Safely([&] { Log("cleanup of " + Utf8(nw) + " is unfinished: " + why); });
     else new_created = false;
   }
@@ -1291,6 +1383,11 @@ struct ImportJob::Impl {
       return fin(Outcome::kFailed, why);
     }
 
+    if (!pack.Create(nw, &why)) {
+      Discard(nw);
+      return fin(Outcome::kFailed, why);
+    }
+
     // 4. Conversion and the per-suit writes.
     SetPhase(Phase::kConverting);
     std::vector<Slot> slots(picks.size());
@@ -1353,7 +1450,10 @@ struct ImportJob::Impl {
       return fin(Outcome::kFailed, "cannot start a worker thread: " + start_failure);
     }
 
-    if (crashed.load()) return fin(Outcome::kFailed, "simulated crash");  // nothing is cleaned up, as after a crash
+    if (crashed.load()) {  // nothing is cleaned up, as after a crash (whose open files the system closes)
+      pack.Abandon();
+      return fin(Outcome::kFailed, "simulated crash");
+    }
     int kind = 0;
     std::string detail;
     {
@@ -1386,10 +1486,29 @@ struct ImportJob::Impl {
       return fin(Outcome::kNothingImported, "no suit could be converted");
     }
 
-    // 5. The manifest (last), re-parsed before it is renamed in, and the verification of .new.
+    // 5. The pack is finished, then its index, then the manifest (last), re-parsed before it is renamed in, and the
+    // verification of .new.
     SetPhase(Phase::kWriting);
     Raise(kCheckWeight + kConvertWeight);
     if (cancel.cancelled()) return abandon(Outcome::kCancelled, "cancelled");
+    if (!pack.Close(&why)) return abandon(Outcome::kFailed, why);
+    {
+      // Before the verification, which then reads what the game will read. A drive that cannot compress costs only space. It
+      // takes seconds in all; Cancel is looked at before each part (nothing interrupts one, CancelSynchronousIo included).
+      std::string no;
+      const uint64_t parts = pack.part_count(), done = pack.Compress([&] { return cancel.cancelled(); }, &no);
+      if (!cancel.cancelled()) {
+        Log("swimsuits stored in " + std::to_string(pack.pack_size()) + " bytes, " + std::to_string(done) + " of " +
+            std::to_string(parts) + " parts compressed on disk" + (no.empty() ? "" : " (" + no + ")"));
+      }
+    }
+    if (cancel.cancelled()) return abandon(Outcome::kCancelled, "cancelled");
+    try {
+      const std::vector<uint8_t> index = pack.Index();
+      if (!WriteChecked(nw / dsuits::kPackIndexName, index.data(), index.size(), &why)) return abandon(Outcome::kFailed, why);
+    } catch (const SimulatedCrash&) {
+      return fin(Outcome::kFailed, "simulated crash");
+    }
     dsuits::Manifest m;
     m.converter = std::string(kConverterWord);
     for (size_t i = 0; i < slots.size(); ++i) {
@@ -1624,8 +1743,9 @@ ImportResult ImportJob::result() const {
 }
 
 uint64_t BytesNeeded(std::span<const SuitRecipe> suits) {
-  uint64_t total = kReserve;
-  for (const SuitRecipe& s : suits) total += s.out_tpr_size + s.out_cat_size;
+  uint64_t files = 0;
+  for (const SuitRecipe& s : suits) files += s.out_tpr_size + s.out_cat_size;
+  uint64_t total = kReserve + files / kPackShare;
   total += dsuits::FormatManifest(ReferenceManifest(suits)).size();
   return total;
 }

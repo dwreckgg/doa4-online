@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "doa4_afs_overlay.h"
+#include "doa4_suit_pack.h"
 #include "doa4_costumes.h"
 #include "doa4_guest.h"
 #include "doa4_suits_manifest.h"
@@ -43,11 +44,12 @@ inline constexpr uint64_t kManifestLimit = 1 << 20;
 bool ReadSmallFile(const std::filesystem::path& path, uint64_t limit, std::string* out);
 // HashSource: the SHA-1 of every byte of `source`, as 40 lower-case hex digits; "" when a read fails.
 std::string HashSource(const afs::Source& source);
-// OpenChecked: folder / f.name opened with afs::FileSource::Open (on Windows: shared for reading only), then its size
+// OpenChecked: f.name from `pack` when one is given and holds it (doa4_suit_pack.h), else
+// folder / f.name opened with afs::FileSource::Open (on Windows: shared for reading only), then its size
 // and SHA-1 compared with f's. Null and *why set on the first failure: "<name> is missing or in use",
 // "<name> is N bytes, the manifest says M", "<name> does not match its checksum".
 std::shared_ptr<const afs::Source> OpenChecked(const std::filesystem::path& folder, const SuitFile& f,
-                                               std::string* why);
+                                               std::string* why, const SuitPack* pack = nullptr);
 
 // What an entry of a game archive is, for a suit that wants to replace it.
 enum class Slot {
@@ -81,7 +83,7 @@ struct ImportStatus {
 
 // An extra suit (its body pair passes extra::IsExtraPair) has no slot in the game's archives: for it no archive is opened and
 // no file table row is read, only its files' sizes and SHA-1s are checked. `suit_split_override` is forwarded to
-// costumes::CheckSuit so vanilla lobbies accept overridden-girl suits (Kasumi, Lei Fang, Ayane) up to kSuitSplitOverrides
+// costumes::CheckSuit so vanilla lobbies accept overridden-girl suits (Kasumi, Kokoro, Lei Fang, Ayane, Christie, Hitomi) up to kSuitSplitOverrides
 // without writing guest memory.
 ImportStatus LoadImport(const std::filesystem::path& folder, const std::filesystem::path& game_root,
                         const GuestBytes& guest, bool suit_split_override = false);

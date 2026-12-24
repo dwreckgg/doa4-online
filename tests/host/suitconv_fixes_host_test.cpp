@@ -60,7 +60,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace doa4::suitconv;
@@ -105,7 +107,8 @@ bool SameFix(const SuitFix& a, const SuitFix& b) {
          a.retail_sheet_lei == b.retail_sheet_lei && a.retail_sheet_ayane == b.retail_sheet_ayane &&
          a.retarget_chest_colliders == b.retarget_chest_colliders && a.port_sheets == b.port_sheets &&
          a.cull_sleeve_skin == b.cull_sleeve_skin && a.tuck_pelvis_back == b.tuck_pelvis_back &&
-         a.fit_pelvis_back == b.fit_pelvis_back && a.prune_unused_textures == b.prune_unused_textures;
+         a.fit_pelvis_back == b.fit_pelvis_back && a.prune_unused_textures == b.prune_unused_textures &&
+         a.fit_hip_balls == b.fit_hip_balls && a.pack_large_rgba == b.pack_large_rgba;
 }
 
 constexpr T1Layout A = T1Layout::kA, B = T1Layout::kB;
@@ -130,10 +133,8 @@ const SuitFix kWant[] = {
     {"vht", "vht_cs_f", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vht", "vht_sp_h", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vht", "vht_on_e", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
-    {"vht", "vks_wi_b", 0, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vco", "vco_cs_i", 0, A, true, true, nN, "36", false, hN, true, false, true, false, false, false, false, false, false, false, false, false},
     {"vco", "vco_sk_c", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, true, true, false, false, false, false},
-    {"vco", "vhe_on_c", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vco", "vco_ch_f", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vhe", "vhe_cm_a", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vhe", "vhe_on_d", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
@@ -153,25 +154,20 @@ const SuitFix kWant[] = {
     {"vtn", "vtn_cs_e", 0, A, false, false, nN, "0,1,38", false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vtn", "vtn_ch_i", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vtn", "vtn_sh_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
-    {"vtn", "vls_on_b", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vks", "vks_sp_d", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vks", "vks_ch_d", 1, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
-    {"vks", "vle_hn_a", 0, A, false, false, nK, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vht", "vht_sh_g", 2, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vht", "vht_on_e", 3, A, true, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vco", "vco_sh_f", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
-    {"vco", "vhe_on_l", 0, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vco", "vco_ch_f", 1, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vco", "vco_ch_f", 2, A, true, true, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vhe", "vhe_on_l", 2, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vhe", "vhe_cm_a", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vhe", "vhe_cs_d", 0, A, false, false, nN, "36", false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
-    {"vls", "vay_wi_c", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vls", "vls_tk_a", 2, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vls", "vls_tk_a", 1, B, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vcr", "vcr_sp_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vcr", "vcr_hn_c", 0, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
-    {"vcr", "vtn_on_m", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vle", "vle_tk_c", 1, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false, false, false},
     {"vle", "vle_sh_b", 1, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false, false, false},
     {"vle", "vle_sh_b", 2, B, false, false, nN, nullptr, false, hN, false, true, true, false, false, false, false, false, false, false, false, false},
@@ -179,19 +175,19 @@ const SuitFix kWant[] = {
     {"vtn", "vtn_sp_e", 2, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
     {"vtn", "vtn_tk_b", 1, A, false, false, nN, nullptr, false, hN, false, false, true, false, false, false, false, false, false, false, false, false},
 };
-static_assert(std::size(kWant) == 58);
+static_assert(std::size(kWant) == 51);  // the oracle's 58 without the seven retired 2026-12-23
 
 void TestFixTableShape() {
   Group("fix_table_shape");
   const auto fixes = SuitFixes();
   const auto suits = Suits();
-  CKF(fixes.size() == 346, "%zu rows", fixes.size());
-  CKF(suits.size() == 346, "%zu suits", suits.size());
+  CKF(fixes.size() == 367, "%zu rows", fixes.size());
+  CKF(suits.size() == 367, "%zu suits", suits.size());
   int b = 0, wrist = 0, holder = 0, neck = 0, chains = 0, head = 0, hair = 0, on_neck = 0, rest = 0;
   int slim = 0, soft_hem = 0, skirt_k1 = 0, bust_cover = 0, sarong_s2f = 0;
   int sarong_helena = 0, retail_sheet_lei = 0, retail_sheet_ayane = 0;
   int retarget_chest_colliders = 0, port_sheets = 0, cull_sleeve_skin = 0, tuck_pelvis_back = 0, fit_pelvis_back = 0,
-      prune_unused_textures = 0;
+      prune_unused_textures = 0, fit_hip_balls = 0, pack_large_rgba = 0;
   for (size_t i = 0; i < fixes.size() && i < suits.size(); ++i) {
     CKF(SameStr(fixes[i].girl, suits[i].girl) && SameStr(fixes[i].design, suits[i].design) &&
             fixes[i].colour == suits[i].colour,
@@ -223,19 +219,49 @@ void TestFixTableShape() {
     tuck_pelvis_back += fixes[i].tuck_pelvis_back;
     fit_pelvis_back += fixes[i].fit_pelvis_back;
     prune_unused_textures += fixes[i].prune_unused_textures;
+    fit_hip_balls += fixes[i].fit_hip_balls;
+    pack_large_rgba += fixes[i].pack_large_rgba;
   }
   std::printf("fix_table_shape: %zu rows; layout B %d, wrist %d, holder %d, neck %d, chains %d, head_fit %d, hair %d, "
               "chain_head_on_neck %d, chain_rest_pull %d, slim %d, soft_hem %d, skirt_k1 %d, bust_cover %d, sarong_s2f %d, "
               "sarong_helena %d, retail_sheet_lei %d, retail_sheet_ayane %d, retarget_chest_colliders %d, port_sheets %d, "
-              "cull_sleeve_skin %d, tuck_pelvis_back %d, fit_pelvis_back %d, prune_unused_textures %d\n",
+              "cull_sleeve_skin %d, tuck_pelvis_back %d, fit_pelvis_back %d, prune_unused_textures %d, "
+              "fit_hip_balls %d, pack_large_rgba %d\n",
               fixes.size(), b, wrist, holder, neck, chains, head, hair, on_neck, rest, slim, soft_hem, skirt_k1,
               bust_cover, sarong_s2f, sarong_helena, retail_sheet_lei, retail_sheet_ayane, retarget_chest_colliders,
-              port_sheets, cull_sleeve_skin, tuck_pelvis_back, fit_pelvis_back, prune_unused_textures);
-  CK(b == 102 && wrist == 83 && holder == 46 && neck == 83 && chains == 49 && head == 2 && hair == 33 && on_neck == 1 &&
-     rest == 1 && slim == 346 && soft_hem == 5 && skirt_k1 == 5 && bust_cover == 5 && sarong_s2f == 4 &&
+              port_sheets, cull_sleeve_skin, tuck_pelvis_back, fit_pelvis_back, prune_unused_textures, fit_hip_balls,
+              pack_large_rgba);
+  CK(b == 117 && wrist == 92 && holder == 51 && neck == 89 && chains == 57 && head == 2 && hair == 35 && on_neck == 1 &&
+     rest == 1 && slim == 367 && soft_hem == 5 && skirt_k1 == 5 && bust_cover == 5 && sarong_s2f == 4 &&
      sarong_helena == 4 && retail_sheet_lei == 3 && retail_sheet_ayane == 3 && retarget_chest_colliders == 8 &&
-     port_sheets == 25 && cull_sleeve_skin == 13 && tuck_pelvis_back == 5 && fit_pelvis_back == 3 &&
-     prune_unused_textures == 2);
+     port_sheets == 33 && cull_sleeve_skin == 21 && tuck_pelvis_back == 10 && fit_pelvis_back == 3 &&
+     prune_unused_textures == 4 && fit_hip_balls == 15 && pack_large_rgba == 1);
+  // A shared costume has its wearer's fit (the disc layout, wrists, neck, hair), as her own suits have it, and its own
+  // design's cloth and skin fixes, as the girl it is named for has them.
+  size_t shared = 0;
+  for (const SuitFix& f : fixes) {
+    if (std::string(f.design).substr(0, 3) == f.girl) continue;
+    ++shared;
+    const SuitFix *hers = nullptr, *owners = nullptr;
+    for (const SuitFix& o : fixes) {
+      if (std::string(o.design).substr(0, 3) != o.girl) continue;
+      if (!hers && SameStr(o.girl, f.girl)) hers = &o;
+      if (SameStr(o.design, f.design) && o.colour == f.colour) owners = &o;
+    }
+    CKF(hers && owners, "%s %s c%d", f.girl, f.design, f.colour);
+    if (!hers || !owners) continue;
+    CKF(f.t1 == hers->t1 && f.wrist_w == hers->wrist_w && f.holder_palette_ref == hers->holder_palette_ref &&
+            f.neck == hers->neck && f.hair_shapes == hers->hair_shapes && f.slim == hers->slim,
+        "%s %s c%d: not her own suits' fit", f.girl, f.design, f.colour);
+    CKF(SameStr(f.port_chains, owners->port_chains) && f.port_sheets == owners->port_sheets &&
+            f.cull_sleeve_skin == owners->cull_sleeve_skin && f.tuck_pelvis_back == owners->tuck_pelvis_back &&
+            f.fit_pelvis_back == owners->fit_pelvis_back,
+        "%s %s c%d: not the design's own fixes", f.girl, f.design, f.colour);
+    // The shared Chinese dresses have their hip shapes fitted, but for Lisa's: Helena's hips are hers.
+    const bool dress = SameStr(f.design, "vks_on_p") || SameStr(f.design, "vle_on_i");
+    CKF(f.fit_hip_balls == dress && !owners->fit_hip_balls, "%s %s c%d: fit_hip_balls", f.girl, f.design, f.colour);
+  }
+  CKF(shared == 28, "%zu shared costumes", shared);
 }
 
 void TestFixForLookup() {
@@ -258,28 +284,33 @@ void TestFixForLookup() {
      !off.hair_shapes && !off.slim && !off.soft_hem && !off.skirt_k1 && !off.bust_cover && !off.sarong_s2f &&
      !off.sarong_helena && !off.retail_sheet_lei && !off.retail_sheet_ayane && !off.retarget_chest_colliders &&
      !off.port_sheets && !off.cull_sleeve_skin && !off.tuck_pelvis_back && !off.fit_pelvis_back &&
-     !off.prune_unused_textures);
-  // Rows where grouping by girl and by design prefix disagree: vls_on_b is Tina's (layout A, no chains, unlike the vls
-  // girl's three); vks_wi_b is Hitomi's (wrist, no neck, unlike the vks girl's four); vhe_on_c is Kokoro's (holder and
-  // wrist, unlike Helena's four).
-  auto by = [&](const char* d) -> const SuitFix& {
-    for (const SuitRecipe& s : suits)
-      if (SameStr(s.design, d)) return FixFor(s);
-    return off;
-  };
-  const SuitFix& lsb = by("vls_on_b");
-  CK(SameStr(lsb.design, "vls_on_b") && lsb.t1 == T1Layout::kA && lsb.port_chains == nullptr);
-  const SuitFix& kwb = by("vks_wi_b");
-  CK(SameStr(kwb.design, "vks_wi_b") && kwb.wrist_w && kwb.neck == NeckHead::kNone);
-  const SuitFix& hoc = by("vhe_on_c");
-  CK(SameStr(hoc.design, "vhe_on_c") && hoc.wrist_w && hoc.holder_palette_ref);
-  const SuitFix& hod = by("vhe_on_d");
-  CK(SameStr(hod.design, "vhe_on_d") && !hod.wrist_w && !hod.holder_palette_ref);
+     !off.prune_unused_textures && !off.fit_hip_balls && !off.pack_large_rgba);
+  // The seven suits that stood on a second girl are gone (2026-12-23): on her they get the all-off row, not the owner's.
+  const struct {
+    const char *girl, *design;
+    int colour;
+  } gone[] = {{"vht", "vks_wi_b", 0}, {"vco", "vhe_on_c", 0}, {"vco", "vhe_on_l", 0}, {"vtn", "vls_on_b", 1},
+              {"vks", "vle_hn_a", 0}, {"vls", "vay_wi_c", 1}, {"vcr", "vtn_on_m", 1}};
+  for (const auto& g : gone) {
+    SuitRecipe s = suits[0];
+    s.girl = g.girl;
+    s.design = g.design;
+    s.colour = g.colour;
+    CKF(SameFix(FixFor(s), off), "%s %s c%d still has a row", g.girl, g.design, g.colour);
+    s.girl = std::string(g.design).substr(0, 3) == "vks"   ? "vks"
+             : std::string(g.design).substr(0, 3) == "vhe" ? "vhe"
+             : std::string(g.design).substr(0, 3) == "vls" ? "vls"
+             : std::string(g.design).substr(0, 3) == "vle" ? "vle"
+             : std::string(g.design).substr(0, 3) == "vay" ? "vay"
+                                                           : "vtn";
+    const SuitFix& owner = FixFor(s);
+    CKF(SameStr(owner.girl, s.girl) && SameStr(owner.design, g.design) && owner.colour == g.colour, "%s c%d lost its owner's row",
+        g.design, g.colour);
+  }
 }
 
-// fix_for_design_colour (X040 Task 10c, Review Focus 8): the same design on two girls gets each girl's own fixes. The
-// expected rows are flags.tsv's: vhe_on_l c0 is Kokoro's (W and E1), c2 Helena's (T1 at layout A alone), c1 is no suit;
-// vco_ch_f c0, c1 and c2 are all Kokoro's, equal but for the colour.
+// fix_for_design_colour (X040 Task 10c, Review Focus 8): the fixes are looked up by girl, design and colour. vhe_on_l c0 to c2
+// are Helena's (T1 at layout A alone); vco_ch_f c0, c1 and c2 are all Kokoro's, equal but for the colour.
 void TestFixForDesignColour() {
   Group("fix_for_design_colour");
   const auto find = [](const char* girl, const char* design, int colour) -> const SuitFix& {
@@ -293,17 +324,11 @@ void TestFixForDesignColour() {
     return f.t1 == T1Layout::kA && !f.wrist_w && !f.holder_palette_ref && f.neck == NeckHead::kNone && f.port_chains == nullptr &&
            !f.chain_head_on_neck && f.head_fit == HeadFit::kNone && !f.chain_rest_pull && !f.hair_shapes;
   };
-  const SuitFix& c0 = find("vco", "vhe_on_l", 0);
-  CKF(SameStr(c0.girl, "vco") && SameStr(c0.design, "vhe_on_l") && c0.colour == 0 && c0.wrist_w && c0.holder_palette_ref &&
-          c0.t1 == T1Layout::kA,
-      "vhe_on_l c0 is Kokoro's (W + E1): row '%s' '%s' %d wrist_w %d holder %d", c0.girl, c0.design, c0.colour, c0.wrist_w,
-      c0.holder_palette_ref);
-  const SuitFix& c2 = find("vhe", "vhe_on_l", 2);
-  CKF(SameStr(c2.girl, "vhe") && SameStr(c2.design, "vhe_on_l") && c2.colour == 2 && t1_a_only(c2),
-      "vhe_on_l c2 is Helena's (T1 A only): row '%s' '%s' %d wrist_w %d", c2.girl, c2.design, c2.colour, c2.wrist_w);
-  const SuitFix& c1 = find("vco", "vhe_on_l", 1);
-  CKF(SameStr(c1.girl, "") && SameStr(c1.design, "") && c1.colour == 0 && t1_a_only(c1),
-      "vhe_on_l c1 is in no table: row '%s' '%s' %d wrist_w %d", c1.girl, c1.design, c1.colour, c1.wrist_w);
+  for (int colour = 0; colour < 3; ++colour) {
+    const SuitFix& f = find("vhe", "vhe_on_l", colour);
+    CKF(SameStr(f.girl, "vhe") && SameStr(f.design, "vhe_on_l") && f.colour == colour && t1_a_only(f),
+        "vhe_on_l c%d is Helena's (T1 at layout A alone): row '%s' '%s' %d", colour, f.girl, f.design, f.colour);
+  }
   for (int colour = 0; colour < 3; ++colour) {
     const SuitFix& f = find("vco", "vco_ch_f", colour);
     CKF(SameStr(f.girl, "vco") && SameStr(f.design, "vco_ch_f") && f.colour == colour, "vco_ch_f c%d: row '%s' '%s' %d",
@@ -1401,22 +1426,22 @@ void TestPicksHelenaBows() {
   } want[] = {
       {"vks_ch_d", 509, 510}, {"vks_cs_a", 509, 510}, {"vks_on_o", 509, 510}, {"vks_hn_i", 509, 510},
       {"vay_cs_b", 543, 544}, {"vay_on_k", 543, 544}, {"vay_sk_d", 543, 544}, {"vht_cs_f", 559, 560},
-      {"vht_sp_h", 559, 560}, {"vht_on_e", 559, 560}, {"vks_wi_b", 559, 560}, {"vco_cs_i", 569, 570},
-      {"vco_sk_c", 569, 570}, {"vhe_on_c", 569, 570}, {"vco_ch_f", 569, 570}, {"vhe_cm_a", 585, 586},
+      {"vht_sp_h", 559, 560}, {"vht_on_e", 559, 560}, {"vco_cs_i", 569, 570},
+      {"vco_sk_c", 569, 570}, {"vco_ch_f", 569, 570}, {"vhe_cm_a", 585, 586},
       {"vhe_on_d", 591, 592}, {"vhe_sk_a", 591, 592}, {"vhe_dl_l", 589, 590}, {"vls_cs_h", 545, 546},
       {"vls_on_j", 545, 546}, {"vls_sp_a", 545, 546}, {"vcr_cs_g", 557, 558}, {"vcr_on_n", 557, 558},
       {"vcr_ch_e", 557, 558}, {"vcr_cm_c", 557, 558}, {"vle_cs_c", 517, 518}, {"vle_on_i", 517, 518},
       {"vle_sk_h", 517, 518}, {"vle_dl_a", 517, 518}, {"vtn_cs_e", X, X},     {"vtn_ch_i", X, X},
-      {"vtn_sh_c", X, X},     {"vls_on_b", X, X},
-      {"vks_sp_d", 509, 510}, {"vks_ch_d", 509, 510}, {"vle_hn_a", 509, 510}, {"vht_sh_g", 559, 560},
-      {"vht_on_e", 559, 560}, {"vco_sh_f", 569, 570}, {"vhe_on_l", 569, 570}, {"vco_ch_f", 569, 570},
+      {"vtn_sh_c", X, X},
+      {"vks_sp_d", 509, 510}, {"vks_ch_d", 509, 510}, {"vht_sh_g", 559, 560},
+      {"vht_on_e", 559, 560}, {"vco_sh_f", 569, 570}, {"vco_ch_f", 569, 570},
       {"vco_ch_f", 569, 570}, {"vhe_on_l", 591, 592}, {"vhe_cm_a", 585, 586}, {"vhe_cs_d", 591, 592},
-      {"vay_wi_c", 545, 546}, {"vls_tk_a", 545, 546}, {"vls_tk_a", 545, 546}, {"vcr_sp_c", 557, 558},
-      {"vcr_hn_c", 557, 558}, {"vtn_on_m", 557, 558}, {"vle_tk_c", 517, 518}, {"vle_sh_b", 517, 518},
+      {"vls_tk_a", 545, 546}, {"vls_tk_a", 545, 546}, {"vcr_sp_c", 557, 558},
+      {"vcr_hn_c", 557, 558}, {"vle_tk_c", 517, 518}, {"vle_sh_b", 517, 518},
       {"vle_sh_b", 517, 518}, {"vtn_on_y", X, X}, {"vtn_sp_e", X, X}, {"vtn_tk_b", X, X},
   };
   const auto& rows = doa4::suits::picks::kRows;
-  CKF(std::size(rows) == 346 && std::size(want) == 58, "%zu picks rows (346), %zu legacy table rows (58)",
+  CKF(std::size(rows) == 367 && std::size(want) == 51, "%zu picks rows (367), %zu legacy table rows (51)",
       std::size(rows), std::size(want));
   int n591_legacy = 0, n591_all = 0, equal = 0;
   for (size_t i = 0; i < std::size(rows); ++i) {
@@ -1439,7 +1464,7 @@ void TestPicksHelenaBows() {
   }
   CKF(n591_legacy == 4, "%d legacy picks rows carry 591/592 (4: vhe_on_d, vhe_sk_a, vhe_on_l c2, vhe_cs_d)", n591_legacy);
   CKF(n591_all == 33, "%d Wave 1+2 picks rows carry 591/592 (want 33)", n591_all);
-  std::printf("picks_helena_bows: %d/58 legacy rows' head parts equal the oracle manifest; %d/346 rows carry 591/592\n",
+  std::printf("picks_helena_bows: %d/51 legacy rows' head parts equal the oracle manifest; %d/367 rows carry 591/592\n",
               equal, n591_all);
 }
 
@@ -5488,6 +5513,22 @@ void TestChestColliderRetarget() {
   CK(near_v3(rd_v3(blob_on, c_rel + 3 * 0x70 + 0x50), exp_retarget({0.020, -0.010, 0.022})));
   CK(near_v3(rd_v3(blob_on, c_rel + 4 * 0x70 + 0x30), {0.0, -0.050, 0.0}));  // bone 2 untouched
 
+  // kX046, WaistOrigin: a bone-23 (waist) point goes through DOAX2's waist joint and maps.At(40) into the chest frame,
+  // so the collider sits at the converted waist; no bust peak is needed. Bones 0 and 2 stay as above.
+  const cloth::WaistOrigin waist{{0.0, 0.100, -0.010}, own4};
+  maps.maps.Set(40, Seg(waist.waist_x2, {0.0, 0.085, -0.020}, 1, 0.95));
+  auto exp_waist = [&](const core::Vec3& x) -> core::Vec3 {
+    return {x[0] - own4[0], 0.085 + 0.95 * x[1] - own4[1], -0.020 + x[2] - own4[2]};
+  };
+  const auto blob_waist =
+      cloth::BuildCloth(suit, spec, geos, bind4, maps, nullptr, std::nullopt, &j0_x2, false, &waist);
+  const core::Vec3 w2 = rd_v3(blob_waist, c_rel + 2 * 0x70 + 0x50), w3 = rd_v3(blob_waist, c_rel + 3 * 0x70 + 0x30);
+  CKF(near_v3(w2, exp_waist({0.050, 0.005, 0.002})), "waist p1 %.5f %.5f %.5f", w2[0], w2[1], w2[2]);
+  CKF(near_v3(w3, exp_waist({0.040, 0.010, 0.020})), "waist p0 %.5f %.5f %.5f", w3[0], w3[1], w3[2]);
+  CK(BeU32(blob_waist, c_rel + 2 * 0x70 + 0x60) == 0u && BeU32(blob_waist, c_rel + 3 * 0x70 + 0x04) == 0u);
+  CK(near_v3(rd_v3(blob_waist, c_rel + 2 * 0x70 + 0x30), exp_retarget({0.010, 0.070, 0.010})));
+  CK(near_v3(rd_v3(blob_waist, c_rel + 4 * 0x70 + 0x30), {0.0, -0.050, 0.0}));
+
   // With extend_back_collider: place the cloth node on the center back (z_local = -0.088 after map -> target_zb =
   // -0.086); col[1] (bone-0 central ellipsoid: c.z=0.015, h.z=0.080, front=+0.095, back=-0.065) extends -Z only to
   // -0.086 while +Z front stays +0.095, and bone-2 col[4] stays untouched.
@@ -6063,37 +6104,53 @@ void TestExpandSailorBackSpares() {
   auto put_f32 = [](std::vector<uint8_t>& b, size_t o, float v) {
     be::PackIntoU32(b, static_cast<int64_t>(o), std::bit_cast<uint32_t>(v));
   };
-  // Build a minimal valid SPARE_CHUNK with 1 block: head t=8 bnd=1 (bone 0), upper-back t=4 (bone 0, z=-0.035), arm t=2 (bone 8).
-  std::vector<uint8_t> r_head(0x90, 0), r_back(0x70, 0), r_arm(0x60, 0);
+  // Build a minimal valid SPARE_CHUNK with 1 block: head t=8 bnd=1 (bone 0), upper-back t=4 (bone 0, z=-0.035), a shoulder
+  // t=4 on each side of it (bone 0 too, x=-0.085 before it and +0.085 after it, behind the joint as well: Kokoro's and Lei
+  // Fang's hair has them), arm t=2 (bone 8).
+  std::vector<uint8_t> r_head(0x90, 0), r_back(0x70, 0), r_arm(0x60, 0), r_left(0x70, 0), r_right(0x70, 0);
   be::PackIntoU32(r_head, 0x00, 8);
   be::PackIntoU32(r_head, 0x04, 0);
   be::PackIntoU32(r_head, 0x08, 0x90);
   be::PackIntoU32(r_head, 0x0C, 0x90);
   be::PackIntoU32(r_head, 0x10, 1);
   be::PackIntoU32(r_head, 0x14, 1);
-  be::PackIntoU32(r_head, 0x18, 0x100);
+  be::PackIntoU32(r_head, 0x18, 0x1E0);
   put_f32(r_head, 0x34, 0.17f);
   put_f32(r_head, 0x38, 0.02f);
   put_f32(r_head, 0x60, 0.17f);
 
   be::PackIntoU32(r_back, 0x00, 4);
   be::PackIntoU32(r_back, 0x04, 0);
-  be::PackIntoU32(r_back, 0x08, 0x100);
+  be::PackIntoU32(r_back, 0x08, 0x170);
   be::PackIntoU32(r_back, 0x0C, 0x70);
   be::PackIntoU32(r_back, 0x10, 1);
-  be::PackIntoU32(r_back, 0x1C, 1);
+  be::PackIntoU32(r_back, 0x1C, 2);
   put_f32(r_back, 0x34, 0.21f);
   put_f32(r_back, 0x38, -0.035f);
   put_f32(r_back, 0x40, 0.145f);
   put_f32(r_back, 0x44, 0.095f);
   put_f32(r_back, 0x48, 0.090f);
 
+  for (auto* side : {&r_left, &r_right}) {
+    be::PackIntoU32(*side, 0x00, 4);
+    be::PackIntoU32(*side, 0x08, side == &r_left ? 0x100 : 0x1E0);
+    be::PackIntoU32(*side, 0x0C, 0x70);
+    be::PackIntoU32(*side, 0x10, 1);
+    be::PackIntoU32(*side, 0x1C, side == &r_left ? 1 : 3);
+    put_f32(*side, 0x30, side == &r_left ? -0.085f : 0.085f);
+    put_f32(*side, 0x34, 0.18f);
+    put_f32(*side, 0x38, -0.02f);
+    put_f32(*side, 0x40, 0.05f);
+    put_f32(*side, 0x44, 0.06f);
+    put_f32(*side, 0x48, 0.07f);
+  }
+
   be::PackIntoU32(r_arm, 0x00, 2);
   be::PackIntoU32(r_arm, 0x04, 8);
   be::PackIntoU32(r_arm, 0x08, 0);
   be::PackIntoU32(r_arm, 0x0C, 0x60);
   be::PackIntoU32(r_arm, 0x10, 1);
-  be::PackIntoU32(r_arm, 0x1C, 2);
+  be::PackIntoU32(r_arm, 0x1C, 4);
 
   std::vector<uint8_t> sp(0x30, 0);
   std::memcpy(sp.data(), "SPARE_CHUNK", 11);
@@ -6102,28 +6159,33 @@ void TestExpandSailorBackSpares() {
   be::PackIntoU32(sp, 0x24, 0x30);
   std::vector<uint8_t> bh(0x90, 0);
   be::PackIntoU32(bh, 0x10, 0x90);
-  be::PackIntoU32(bh, 0x24, static_cast<uint32_t>(r_head.size() + r_back.size() + r_arm.size()));
+  be::PackIntoU32(bh, 0x24, static_cast<uint32_t>(r_head.size() + r_left.size() + r_back.size() + r_right.size() + r_arm.size()));
   be::PackIntoU32(bh, 0x28, 0x90);
   sp.insert(sp.end(), bh.begin(), bh.end());
   sp.insert(sp.end(), r_head.begin(), r_head.end());
+  sp.insert(sp.end(), r_left.begin(), r_left.end());
   sp.insert(sp.end(), r_back.begin(), r_back.end());
+  sp.insert(sp.end(), r_right.begin(), r_right.end());
   sp.insert(sp.end(), r_arm.begin(), r_arm.end());
 
   const std::vector<uint8_t> out = hair::ExpandSailorBackSpares(sp);
   CKF(out.size() == sp.size() + 0x70, "expanded spare size=%zu want %zu", out.size(), sp.size() + 0x70);
   const be::Reader rd(out);
   const uint32_t bo = rd.U32(0x24);
-  CK(rd.U32(bo + 0x24) == 0x90 + 0x70 + 0x60 + 0x70);
+  CK(rd.U32(bo + 0x24) == 0x90 + 3 * 0x70 + 0x60 + 0x70);
   const uint32_t r0 = bo + 0x90;
   CKF(std::fabs(rd.F32(r0 + 0x60) - 0.25) < 1e-5, "culling sphere R=%.3f", rd.F32(r0 + 0x60));
-  CK(rd.U32(r0 + 0x18) == 0x100u);  // glink still points to first arm record!
-  const uint32_t r1 = r0 + 0x90;
+  CK(rd.U32(r0 + 0x18) == 0x1E0u);  // glink still points to first arm record!
+  const uint32_t r1 = r0 + 0x100;
   CKF(std::fabs(rd.F32(r1 + 0x40) - 0.168) < 1e-5 && std::fabs(rd.F32(r1 + 0x44) - 0.148) < 1e-5,
       "upper back radii wrong: %.3f %.3f", rd.F32(r1 + 0x40), rd.F32(r1 + 0x44));
-  const uint32_t r2 = r0 + 0x100;
-  CK(rd.U32(r2 + 0x08) == 0x160u);  // arm record now links to appended lower-back ellipsoid
-  const uint32_t r3 = r0 + 0x160;
-  CK(rd.U32(r3 + 0x00) == 4u && rd.U32(r3 + 0x04) == 0u && rd.U32(r3 + 0x08) == 0u && rd.U32(r3 + 0x1C) == 3u);
+  // The shoulders keep every byte: only the shape on the spine grows.
+  CK(std::equal(r_left.begin(), r_left.end(), out.begin() + r0 + 0x90));
+  CK(std::equal(r_right.begin(), r_right.end(), out.begin() + r0 + 0x170));
+  const uint32_t r2 = r0 + 0x1E0;
+  CK(rd.U32(r2 + 0x08) == 0x240u);  // arm record now links to appended lower-back ellipsoid
+  const uint32_t r3 = r0 + 0x240;
+  CK(rd.U32(r3 + 0x00) == 4u && rd.U32(r3 + 0x04) == 0u && rd.U32(r3 + 0x08) == 0u && rd.U32(r3 + 0x1C) == 5u);
   CKF(std::fabs(rd.F32(r3 + 0x34) - 0.030) < 1e-5 && std::fabs(rd.F32(r3 + 0x48) - 0.100) < 1e-5,
       "lower back ellipsoid wrong: y=%.3f hz=%.3f", rd.F32(r3 + 0x34), rd.F32(r3 + 0x48));
 }
@@ -6265,6 +6327,361 @@ void TestBandMotionLockBorder() {
   const auto [seam_locked, front_locked] = run_case(true);
   CKF(seam_locked == 0.0, "locked seam morph must be zero, got %.6f", seam_locked);
   CKF(std::fabs(front_locked - (-0.010)) < 1e-9, "locked front morph altered: %.6f", front_locked);
+}
+
+// ---- kX046: the chest cloth's seam with the shoulder and arm parts (Tina's vtn_sh_c, Helena's vhe_sh_a) ----
+// In DOAX2 every top-edge vertex of a tee's hanging lower half sits on a vertex of the part above it: the chest piece at
+// the front and the back, the SLEEVE under the arms. The converter moves the sleeve and the chest piece by different
+// amounts, so a weld that only knows the chest piece leaves the underarm edge short of the sleeve (2.3 mm on vtn_sh_c, the
+// split a player sees as a line of skin under the arm). ClothSeamGap measures that seam in the converted files: for every
+// cloth vertex that shares its place with another part in DOAX2, how far the converted vertex is from the nearest vertex
+// of any other converted part (the reflection copies, which repeat the cloth itself, are left out).
+struct SeamGap {
+  int pairs = 0;      // cloth vertices with a DOAX2 partner on another part
+  int off_chest = 0;  // of those, the ones whose converted neighbour is on another object than the cloth
+  double worst = 0.0, worst_off_chest = 0.0;  // metres
+};
+struct SeamVert {
+  int64_t obj = 0, dk = 0, j = 0;
+  core::Vec3 p{};
+};
+std::vector<SeamVert> SeamVerts(const core::Model& m, const std::set<int64_t>& objs) {
+  std::vector<SeamVert> out;
+  const auto vbs = m.x.OfType(tpr::MakeFourcc("VBUF"));
+  const auto ibs = m.x.OfType(tpr::MakeFourcc("IBUF"));
+  const be::Reader rd(m.x.data);
+  for (int64_t o : objs) {
+    if (o < 0 || static_cast<size_t>(o) >= m.geo.size() || !m.joint.Contains(o)) continue;
+    const core::Vec3 own = m.joint.At(o);
+    const auto& decls = m.geo[static_cast<size_t>(o)].decls;
+    for (size_t k = 0; k < decls.size(); ++k) {
+      const tpr::Decl& d = decls[k];
+      if (d.head[5] <= 1 || d.elems.empty()) continue;
+      const int64_t vb = tpr::BufSpan(m.x.res[vbs[d.Vb()]].blob).first;
+      const int64_t ib = tpr::BufSpan(m.x.res[ibs[d.head[2]]].blob).first;
+      std::set<int64_t> used;  // the drawn vertices
+      for (uint32_t i = 0; i < d.head[3]; ++i) {
+        const uint16_t v = rd.U16(ib + 2 * static_cast<int64_t>(i));
+        if (v != 0xFFFF) used.insert(v);
+      }
+      for (int64_t j : used) {
+        if (j >= static_cast<int64_t>(d.head[5])) continue;
+        const int64_t at = vb + j * d.Stride() + d.elems[0].b;  // element 0 is the position (FLOAT3)
+        out.push_back({o, static_cast<int64_t>(k), j,
+                       {rd.F32(at) + own[0], rd.F32(at + 4) + own[1], rd.F32(at + 8) + own[2]}});
+      }
+    }
+  }
+  return out;
+}
+// The (object, decl) pairs the model's cloths write, in GRID_WRITE order.
+std::vector<std::pair<int64_t, int64_t>> ClothDecls(const core::Model& m, const std::optional<std::set<int64_t>>& keep) {
+  std::vector<std::pair<int64_t, int64_t>> out;
+  const be::Reader rd(*m.cat);
+  for (const cloth::Found& f : cloth::FindCloth(m, keep))
+    for (const cloth::ClothEntry& ce : f.cloths) {
+      const int64_t gw = ce.off + rd.U32(ce.off + 0x30);
+      int64_t p = gw + rd.U32(gw + 0x14);
+      for (uint32_t seen = 0; seen < rd.U32(gw + 0x24); p += 4) {
+        const uint32_t w = rd.U32(p);
+        if (w & 0x80000000u) continue;
+        ++seen;
+        const std::pair<int64_t, int64_t> key{ce.obj, (w >> 24) & 0x7F};
+        if (std::find(out.begin(), out.end(), key) == out.end()) out.push_back(key);
+      }
+    }
+  return out;
+}
+SeamGap ClothSeamGap(const SuitInputs& in, const SuitOutput& got) {
+  const core::Model suit = core::LoadModel("suit", *in.suit_tpr, in.suit_cat);
+  const core::Model body = core::LoadModel("body", *in.body_tpr, in.body_cat);
+  const core::Model conv = core::LoadModel("converted", got.tpr, std::make_shared<const std::vector<uint8_t>>(got.cat));
+  const auto keep = core::SelectCopy(suit, body);
+  std::set<int64_t> src_objs, main_objs;
+  for (const auto& [id, pos] : suit.joint.items())
+    if (!keep || keep->count(id)) src_objs.insert(id);
+  for (const auto& [code, id] : core::ChannelMapOf(conv).out.items()) main_objs.insert(id);  // no copies
+  const auto cd2 = ClothDecls(suit, keep), cd4 = ClothDecls(conv, std::nullopt);
+  SeamGap r;
+  if (cd2.empty() || cd2.size() != cd4.size()) return r;
+  const std::vector<SeamVert> v2 = SeamVerts(suit, src_objs), v4 = SeamVerts(conv, main_objs);
+  const auto is_cloth = [](const std::vector<std::pair<int64_t, int64_t>>& cd, const SeamVert& v) {
+    return std::find(cd.begin(), cd.end(), std::pair{v.obj, v.dk}) != cd.end();
+  };
+  const auto nearest = [&](const std::vector<SeamVert>& vs, const std::vector<std::pair<int64_t, int64_t>>& cd,
+                           const core::Vec3& q) {
+    std::pair<double, int64_t> best{1e9, -1};
+    for (const SeamVert& v : vs) {
+      if (is_cloth(cd, v)) continue;
+      const double dx = v.p[0] - q[0], dy = v.p[1] - q[1], dz = v.p[2] - q[2];
+      const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+      if (d < best.first) best = {d, v.obj};
+    }
+    return best;
+  };
+  std::map<std::tuple<int64_t, int64_t, int64_t>, core::Vec3> at4;
+  for (const SeamVert& v : v4) at4[{v.obj, v.dk, v.j}] = v.p;
+  for (size_t i = 0; i < cd2.size(); ++i)
+    for (const SeamVert& v : v2) {
+      if (std::pair{v.obj, v.dk} != cd2[i] || nearest(v2, cd2, v.p).first > 2e-4) continue;
+      const auto it = at4.find({cd4[i].first, cd4[i].second, v.j});  // a decl keeps its vertex order
+      if (it == at4.end()) continue;
+      const auto [d, obj] = nearest(v4, cd4, it->second);
+      ++r.pairs;
+      r.worst = (std::max)(r.worst, d);
+      if (obj != cd4[i].first) {
+        ++r.off_chest;
+        r.worst_off_chest = (std::max)(r.worst_off_chest, d);
+      }
+    }
+  return r;
+}
+void TestTeeSleeveSeamReal() {
+  const std::string disc = GetEnvStr("DOA4_SUITCONV_DISC"), game = GetEnvStr("DOA4_SUITCONV_GAME_DIR");
+  if (disc.empty() || game.empty()) {
+    std::printf("tee_sleeve_seam: SKIPPED (DOA4_SUITCONV_DISC / DOA4_SUITCONV_GAME_DIR unset)\n");
+    return;
+  }
+  Group("tee_sleeve_seam");
+  std::string err;
+  const auto set = InputSet::Open(disc, game, CheckedDiscEntries(), CheckedGameEntries(), &err);
+  CKF(set != nullptr, "InputSet::Open failed: %s", err.c_str());
+  if (!set) return;
+  int seen = 0;
+  for (const SuitRecipe& s : Suits()) {
+    const std::string_view design = s.design;
+    if (design != "vtn_sh_c" && design != "vhe_sh_a") continue;
+    ++seen;
+    const GirlRecipe* girl = FindGirl(s.girl);
+    CK(girl != nullptr);
+    if (!girl) continue;
+    const SuitInputs in = ReadSuitInputs(*set, s, *girl);
+    for (const Level level : {Level::kX045, Level::kX046}) {
+      ConvertFailure f;
+      const auto r = ConvertSuit(s, *girl, in, level, nullptr, nullptr, &f);
+      CKF(r.has_value(), "%s c%d converted (%s: %s)", s.design, s.colour, f.stage.c_str(), f.what.c_str());
+      if (!r) continue;
+      const SeamGap g = ClothSeamGap(in, *r);
+      std::printf("tee_sleeve_seam %s c%d %s: %d seam vertices (%d on a sleeve), worst gap %.3f mm (sleeve %.3f mm)\n",
+                  s.design, s.colour, level == Level::kX045 ? "kX045" : "kX046", g.pairs, g.off_chest, g.worst * 1000.0,
+                  g.worst_off_chest * 1000.0);
+      CKF(g.pairs >= 100 && g.off_chest >= 6, "%s c%d: %d seam vertices, %d on a sleeve", s.design, s.colour, g.pairs,
+          g.off_chest);
+      // Below kX046 the split stands (the levels' outputs are pinned), which also shows the measure can see it.
+      if (level == Level::kX045)
+        CKF(g.worst > 0.001, "%s c%d kX045: worst gap %.3f mm", s.design, s.colour, g.worst * 1000.0);
+      else
+        CKF(g.worst < 5e-5, "%s c%d kX046: the cloth leaves the seam by %.3f mm", s.design, s.colour, g.worst * 1000.0);
+    }
+  }
+  CKF(seen == 6, "%d of the 6 tees", seen);
+}
+
+// ---- kX046: the game's bone joints (core::SnapBoneNodes, core::SnapBoneJoints, core::SnapDoaxBody) ----
+tpr::Node JointNode(int64_t id, int64_t parent, const std::vector<int64_t>& children, const core::Vec3& t, double yaw = 0.0) {
+  const double c = std::cos(yaw), s = std::sin(yaw);
+  const tpr::Node f = tpr::Node::FromFloats(
+      std::vector<double>{c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, t[0], t[1], t[2], 1}, id, parent, children);
+  return tpr::ParseHie(tpr::BuildHie({f}))[0];  // raw float32 bytes, as in a file
+}
+void TestSnapBoneNodes() {
+  Group("snap_bone_nodes");
+  // 0 root bone, 1 chest (0.185, 0.0052), 2 neck stored at 0.4864643 / -0.0210417 in model space, 3 a node on the neck that
+  // is no bone, 4 a bone under a turned parent, 5 that parent (no bone, itself under the chest), 6 a bone already on the grid.
+  std::vector<tpr::Node> n;
+  n.push_back(JointNode(10, -1, {1}, {0.0, 0.0, 0.0}));
+  n.push_back(JointNode(11, 0, {2, 5, 6}, {0.0, 0.185, 0.0052}));
+  n.push_back(JointNode(12, 1, {3}, {0.0, 0.3014643, -0.0262417}));
+  n.push_back(JointNode(13, 2, {}, {0.01, 0.0200333, 0.0300444}));
+  n.push_back(JointNode(14, 5, {}, {0.100017, 0.0, 0.05}));
+  n.push_back(JointNode(15, 1, {4}, {0.2, 0.1, 0.0}, 0.5));
+  n.push_back(JointNode(16, 1, {}, {-0.1242, 0.2209, -0.0244}));
+  const auto w0 = tpr::WorldMats(n);
+  const auto got = core::SnapBoneNodes(n, {10, 11, 12, 14, 16});
+  const auto w = tpr::WorldMats(got);
+  const auto node_at = [&](size_t i, double x, double y, double z) {
+    return std::fabs(w[i][12] - x) < 1e-7 && std::fabs(w[i][13] - y) < 1e-7 && std::fabs(w[i][14] - z) < 1e-7;
+  };
+  CK(got.size() == n.size());
+  CKF(node_at(2, 0.0, 0.4865, -0.0210), "neck at %.7f %.7f", w[2][13], w[2][14]);
+  // the node on the neck moves with it: its own offset keeps its bytes
+  CK(got[3].mat_bytes == n[3].mat_bytes);
+  CKF(std::fabs((w[3][13] - w0[3][13]) - 35.7e-6) < 1e-7 && std::fabs((w[3][14] - w0[3][14]) - 41.7e-6) < 1e-7,
+      "the neck's child moved by %.2f / %.2f um", (w[3][13] - w0[3][13]) * 1e6, (w[3][14] - w0[3][14]) * 1e6);
+  // under a turned parent the shift is taken into the parent's frame, and the turn itself stays
+  for (int k = 0; k < 3; ++k) {
+    const double g = w[4][12 + k] * 10000.0;
+    CKF(std::fabs(g - std::floor(g + 0.5)) < 2e-3, "turned child, axis %d: %.7f is off the grid", k, w[4][12 + k]);
+    CKF(std::fabs(w[4][12 + k] - w0[4][12 + k]) < 5.01e-5, "turned child, axis %d moved %.1f um", k,
+        (w[4][12 + k] - w0[4][12 + k]) * 1e6);
+  }
+  CK(got[5].mat_bytes == n[5].mat_bytes);
+  // on the grid already: not one byte changes, and a second run changes nothing at all
+  CK(got[0].mat_bytes == n[0].mat_bytes && got[1].mat_bytes == n[1].mat_bytes && got[6].mat_bytes == n[6].mat_bytes);
+  CK(tpr::BuildHie(core::SnapBoneNodes(got, {10, 11, 12, 14, 16})) == tpr::BuildHie(got));
+  CK(tpr::BuildHie(core::SnapBoneNodes(n, {})) == tpr::BuildHie(n));
+}
+
+// How far apart two body objects' shared vertices are: for every vertex of one main object that has a vertex of another
+// within 0.1 mm, the distance to it, as the median per object pair (a seam's shift is one constant vector). The worst pair.
+struct JointSeams {
+  int pairs = 0;         // object pairs with at least 8 shared vertices
+  double worst = 0.0;    // m
+  double neck = -1.0;    // m, the neck (0x9101) against the chest (0x9000); -1: no such pair
+};
+JointSeams MeasureJointSeams(const core::Model& m, bool doax2_body = false) {
+  std::map<int64_t, std::vector<core::Vec3>> by;
+  std::set<int64_t> objs;
+  std::optional<int64_t> nk, c0;
+  if (doax2_body) {  // its own code table: every node of the body
+    for (const auto& [id, j] : m.joint.items()) objs.insert(id);
+  } else {
+    const auto ch = core::ChannelMapOf(m).out;
+    for (const auto& [code, id] : ch.items()) objs.insert(id);
+    nk = ch.At(0x9101);
+    c0 = ch.At(0x9000);
+  }
+  for (const SeamVert& v : SeamVerts(m, objs)) by[v.obj].push_back(v.p);
+  JointSeams r;
+  for (const auto& [a, pa] : by)
+    for (const auto& [b, pb] : by) {
+      if (a >= b) continue;
+      core::Vec3 lo = pb[0], hi = pb[0];
+      for (const auto& q : pb)
+        for (int k = 0; k < 3; ++k) lo[k] = (std::min)(lo[k], q[k]), hi[k] = (std::max)(hi[k], q[k]);
+      std::vector<double> d;
+      for (const auto& p : pa) {
+        bool in = true;
+        for (int k = 0; k < 3; ++k) in = in && p[k] > lo[k] - 1e-4 && p[k] < hi[k] + 1e-4;
+        if (!in) continue;
+        double best = 1.0;
+        for (const auto& q : pb) {
+          const double x = p[0] - q[0], y = p[1] - q[1], z = p[2] - q[2];
+          best = (std::min)(best, x * x + y * y + z * z);
+        }
+        if (best < 1e-8) d.push_back(std::sqrt(best));
+      }
+      if (d.size() < 8) continue;
+      std::sort(d.begin(), d.end());
+      const double med = d[d.size() / 2];
+      ++r.pairs;
+      r.worst = (std::max)(r.worst, med);
+      if ((a == nk && b == c0) || (a == c0 && b == nk)) r.neck = med;
+    }
+  return r;
+}
+// The converted neck against the retail one in the neck bone's own frame, where DOA4's head file meets it: the converted
+// neck object's vertices within 0.1 mm of a retail neck vertex, and the worst of their distances (m).
+struct NeckFit {
+  int shared = 0;
+  double worst = 0.0;
+};
+NeckFit MeasureNeckFit(const core::Model& ref, const core::Model& made) {
+  const auto local = [](const core::Model& m) {
+    const int64_t id = core::ChannelMapOf(m).out.At(0x9101);
+    const core::Vec3 own = m.joint.At(id);
+    std::vector<core::Vec3> r;
+    for (const SeamVert& v : SeamVerts(m, {id})) r.push_back({v.p[0] - own[0], v.p[1] - own[1], v.p[2] - own[2]});
+    return r;
+  };
+  const auto a = local(ref), b = local(made);
+  NeckFit f;
+  for (const auto& p : b) {
+    double best = 1.0;
+    for (const auto& q : a) {
+      const double x = p[0] - q[0], y = p[1] - q[1], z = p[2] - q[2];
+      best = (std::min)(best, x * x + y * y + z * z);
+    }
+    if (best >= 1e-8) continue;
+    ++f.shared;
+    f.worst = (std::max)(f.worst, std::sqrt(best));
+  }
+  return f;
+}
+// The game's own bodies are the oracle: their artists' seams close only under the joints the game uses. Then the converted
+// suits, measured under those joints: below kX046 they show the cracks (the levels' outputs are pinned), from kX046 none.
+void TestBoneJointSeamsReal() {
+  const std::string disc = GetEnvStr("DOA4_SUITCONV_DISC"), game = GetEnvStr("DOA4_SUITCONV_GAME_DIR");
+  if (disc.empty() || game.empty()) {
+    std::printf("bone_joint_seams: SKIPPED (DOA4_SUITCONV_DISC / DOA4_SUITCONV_GAME_DIR unset)\n");
+    return;
+  }
+  Group("bone_joint_seams");
+  std::string err;
+  const auto set = InputSet::Open(disc, game, CheckedDiscEntries(), CheckedGameEntries(), &err);
+  CKF(set != nullptr, "InputSet::Open failed: %s", err.c_str());
+  if (!set) return;
+  // girl -> the worst seam of her retail DOA4 body and of her DOAX2 body under the files' joints (um, at least), and one of
+  // her suits to convert
+  struct Row {
+    double doa4, doax2;
+    const char* design;
+  };
+  const std::map<std::string, Row> want = {
+      {"vtn", {50.0, 0.0, "vtn_ch_i"}}, {"vks", {39.0, 49.0, "vks_ch_d"}}, {"vhe", {0.0, 0.0, "vhe_on_d"}},
+      {"vco", {54.0, 45.0, "vco_dl_h"}}, {"vle", {2.0, 45.0, "vle_on_i"}}, {"vay", {39.0, 49.0, "vay_on_k"}},
+      {"vls", {38.0, 0.0, "vls_on_j"}}, {"vcr", {2.0, 49.0, "vcr_on_n"}},  {"vht", {37.0, 45.0, "vht_on_e"}}};
+  int seen = 0;
+  for (const GirlRecipe& g : Girls()) {
+    const auto it = want.find(g.girl);
+    CKF(it != want.end(), "a girl without a row: %s", g.girl);
+    if (it == want.end()) continue;
+    const SuitRecipe* suit = nullptr;
+    for (const SuitRecipe& s : Suits())
+      if (!suit && std::string_view(s.girl) == g.girl && std::string_view(s.design) == it->second.design) suit = &s;
+    CKF(suit != nullptr, "%s: no suit %s", g.girl, it->second.design);
+    if (!suit) continue;
+    ++seen;
+    const SuitInputs in = ReadSuitInputs(*set, *suit, g);
+    const auto snapped = core::SnapBoneJoints(*in.ref_tpr, in.ref_cat);
+    CK(snapped && snapped->size() == in.ref_tpr->size());
+    if (!snapped) continue;
+    const JointSeams f = MeasureJointSeams(core::LoadModel("ref", *in.ref_tpr, in.ref_cat));
+    const JointSeams s = MeasureJointSeams(core::LoadModel("ref", *snapped, in.ref_cat));
+    std::printf("bone_joint_seams %s retail: %d seams, worst %.2f um under the file's joints, %.2f um under the game's\n",
+                g.girl, s.pairs, f.worst * 1e6, s.worst * 1e6);
+    CKF(s.pairs >= 12, "%s: %d seams measured", g.girl, s.pairs);
+    CKF(f.worst * 1e6 >= it->second.doa4 && f.worst < 6e-5, "%s: file joints %.2f um", g.girl, f.worst * 1e6);
+    CKF(s.worst < 5e-7, "%s: a retail seam stays open by %.2f um", g.girl, s.worst * 1e6);
+    CKF((*snapped == *in.ref_tpr) == (it->second.doa4 == 0.0), "%s: changed only where a joint is off the grid", g.girl);
+    const auto body = core::SnapDoaxBody(*in.body_tpr);
+    CK(body && body->size() == in.body_tpr->size());
+    if (!body) continue;
+    const JointSeams bf = MeasureJointSeams(core::LoadModel("body", *in.body_tpr, in.body_cat), true);
+    const JointSeams bs = MeasureJointSeams(core::LoadModel("body", *body, in.body_cat), true);
+    std::printf("bone_joint_seams %s DOAX2 body: %d seams, worst %.2f um under the file's joints, %.2f um snapped\n", g.girl,
+                bs.pairs, bf.worst * 1e6, bs.worst * 1e6);
+    CKF(bs.pairs >= 12, "%s: %d DOAX2 seams measured", g.girl, bs.pairs);
+    CKF(bf.worst * 1e6 >= it->second.doax2 && bf.worst < 6e-5, "%s: DOAX2 file joints %.2f um", g.girl, bf.worst * 1e6);
+    CKF(bs.worst < 5e-7, "%s: a DOAX2 seam stays open by %.2f um", g.girl, bs.worst * 1e6);
+    CKF((*body == *in.body_tpr) == (it->second.doax2 == 0.0), "%s: the DOAX2 body changed only where a joint is off the grid",
+        g.girl);
+    for (const Level level : {Level::kX045, Level::kX046}) {
+      ConvertFailure fail;
+      const auto r = ConvertSuit(*suit, g, in, level, nullptr, nullptr, &fail);
+      CKF(r.has_value(), "%s converted (%s: %s)", suit->design, fail.stage.c_str(), fail.what.c_str());
+      if (!r) continue;
+      const auto cat = std::make_shared<const std::vector<uint8_t>>(r->cat);
+      const JointSeams c = MeasureJointSeams(core::LoadModel("converted", *core::SnapBoneJoints(r->tpr, cat), cat));
+      std::printf("bone_joint_seams %s c%d %s: %d seams, worst %.2f um, neck %.2f um\n", suit->design, suit->colour,
+                  level == Level::kX045 ? "kX045" : "kX046", c.pairs, c.worst * 1e6, c.neck * 1e6);
+      CKF(c.pairs >= 10 && c.neck >= 0.0, "%s: %d seams, neck %.2f um", suit->design, c.pairs, c.neck * 1e6);
+      if (level == Level::kX046) {
+        const NeckFit n = MeasureNeckFit(core::LoadModel("ref", *in.ref_tpr, in.ref_cat), core::LoadModel("converted", r->tpr, cat));
+        std::printf("bone_joint_seams %s c%d kX046: %d neck vertices shared with retail, worst %.2f um\n", suit->design,
+                    suit->colour, n.shared, n.worst * 1e6);
+        // the two girls whose DOAX2 neck is the retail mesh: the head file closes on it only if they coincide
+        const bool same_mesh = it->first == "vco" || it->first == "vht";
+        CKF(same_mesh ? n.shared >= 100 : n.shared < 10, "%s: %d shared neck vertices", suit->design, n.shared);
+        CKF(n.worst < 1e-6, "%s: the neck is %.2f um off the head's edge", suit->design, n.worst * 1e6);
+      }
+      if (level == Level::kX045)
+        CKF(c.worst * 1e6 >= it->second.doa4, "%s kX045: worst %.2f um", suit->design, c.worst * 1e6);
+      else
+        CKF(c.worst < 1e-6, "%s kX046: a seam is open by %.2f um in the game", suit->design, c.worst * 1e6);
+    }
+  }
+  CKF(seen == 9, "%d of the 9 girls", seen);
 }
 
 void TestPruneUnusedTextures() {
@@ -6426,6 +6843,12 @@ void TestTuckPelvisBack() {
   sh.where.Set(1, cloth::WhereEntry{0, 1, suit_p.get()});
   sp.sheets.push_back(std::move(sh));
 
+  // The skin the hip shapes are fitted to: the body's part, not the one the cloth is drawn with; nothing for no object.
+  const std::vector<core::Vec3> seen = cloth::PelvisSkin(objects, 0, suit, {sp});
+  CKF(seen.size() == 3 && seen[0] == skin->verts[0].pos && seen[2] == skin->verts[2].pos, "%zu skin points", seen.size());
+  CK(cloth::PelvisSkin(objects, 0, suit, {}).size() == 7);  // no cloth: both parts
+  CK(cloth::PelvisSkin(objects, -1, suit, {sp}).empty() && cloth::PelvisSkin(objects, 1, suit, {sp}).empty());
+
   cloth::TuckPelvisBack(objects, 0, suit, {sp});
   CKF(std::fabs(skin->verts[0].pos[2] - (-0.093)) < 1e-6, "skin back-hip not tucked: %.6f", skin->verts[0].pos[2]);
   CKF(skin->verts[1].pos[2] == -0.10, "border vert moved: %.6f", skin->verts[1].pos[2]);
@@ -6493,6 +6916,87 @@ void TestFitPelvisBackColliders() {
   CKF(std::fabs(front_z(1) - 0.105) < 1e-4 && std::fabs(front_z(2) - 0.080) < 1e-4, "front faces must stay fixed");
   // Bounding ellipsoid extends to min_rep_zb - 0.025 = -0.163.
   CKF(std::fabs(back_z(0) - (-0.163)) < 1e-4, "bounding back_z=%.5f want -0.163", back_z(0));
+}
+
+// SuitFix::fit_hip_balls: each hip ball moves by the fewest whole millimetres that put the skin the pelvis's large shape
+// leaves out 3 mm inside it. The numbers are worked out by hand below.
+void TestFitHipBalls() {
+  Group("fit_hip_balls");
+  auto put_f32 = [](std::vector<uint8_t>& b, size_t o, float v) {
+    uint32_t u = 0;
+    std::memcpy(&u, &v, 4);
+    be::PackIntoU32(b, o, u);
+  };
+  const size_t C = 0x30, gd = C + 0x40, fg = gd + 0x60, chain = fg + 0x40;  // as TestFitPelvisBackColliders
+  std::vector<uint8_t> chunk(chain + 5 * 0x50, 0);
+  be::PackIntoU32(chunk, 0x18, 1);
+  be::PackIntoU32(chunk, 0x1C, 0x20);
+  be::PackIntoU32(chunk, 0x20, static_cast<uint32_t>(C));
+  be::PackIntoU32(chunk, C + 0x24, static_cast<uint32_t>(gd - C));
+  be::PackIntoU32(chunk, C + 0x2C, static_cast<uint32_t>(fg - C));
+  be::PackIntoU32(chunk, C + 0x38, static_cast<uint32_t>(chain - C));
+  be::PackIntoU32(chunk, gd + 0x20, 0x30);
+  be::PackIntoU32(chunk, gd + 0x24, 1);
+  be::PackIntoU32(chunk, fg + 0x18, 0x20);
+  be::PackIntoU32(chunk, fg + 0x1C, 1);
+  be::PackIntoU32(chunk, fg + 0x20 + 0x14, 0x30);
+  auto set_ell = [&](size_t idx, uint32_t bone, uint32_t bnd, float cx, float cy, float cz, float h) {
+    const size_t a = chain + idx * 0x50;
+    be::PackIntoU32(chunk, a + 0x00, 4);
+    be::PackIntoU32(chunk, a + 0x04, bone);
+    be::PackIntoU32(chunk, a + 0x08, idx == 4 ? 0u : static_cast<uint32_t>((idx + 1) * 0x50));
+    be::PackIntoU32(chunk, a + 0x14, bnd);
+    put_f32(chunk, a + 0x30, cx);
+    put_f32(chunk, a + 0x34, cy);
+    put_f32(chunk, a + 0x38, cz);
+    for (size_t i = 0; i < 3; ++i) put_f32(chunk, a + 0x40 + 4 * i, h);
+  };
+  set_ell(0, 2, 1, 0.06f, 0.0f, 0.0f, 0.30f);    // a bound at a hip ball's place: no shape
+  set_ell(1, 2, 0, 0.0f, 0.05f, 0.0f, 0.12f);    // the pelvis
+  set_ell(2, 2, 0, 0.06f, 0.0f, -0.02f, 0.10f);  // the hip balls
+  set_ell(3, 2, 0, -0.06f, 0.0f, -0.02f, 0.10f);
+  set_ell(4, 6, 0, 0.06f, 0.0f, -0.02f, 0.10f);  // a thigh's shape
+
+  core::PyDict<int64_t, core::Vec3> bones;
+  const core::Vec3 b2{0.01, 0.9, 0.1};
+  bones.Set(2, b2);
+  auto at = [&](double x, double y, double z) { return core::Vec3{b2[0] + x, b2[1] + y, b2[2] + z}; };
+  auto fit = [&](const std::vector<core::Vec3>* skin) {
+    return cloth::FitClothChunk(chunk, bones, {0.0, 0.0, 0.0}, {}, {}, false, false, 0.0, false, skin);
+  };
+  CK(fit(nullptr) == chunk);
+  // Right: 104.5 mm behind the ball's middle, 97 allowed: 8 mm back, none down. Left: 100 below and 40 behind (107.7 mm):
+  // 10 down and 4 back is the shortest way in (90^2 + 36^2 = 9396 <= 97^2 = 9409; every shorter step pair stays outside).
+  const std::vector<core::Vec3> skin{at(0.06, 0.0, -0.1245), at(-0.06, -0.10, -0.06),
+                                     at(0.0, -0.12, -0.16),    // the middle: the cloth spans it
+                                     at(0.03, 0.054, -0.108),  // inside the pelvis by more than 3 mm, outside the ball
+                                     at(0.06, -0.14, -0.10),   // below the hips
+                                     at(0.06, 0.0, 0.20)};     // in front
+  const std::vector<uint8_t> out = fit(&skin);
+  std::vector<uint8_t> want = chunk;
+  put_f32(want, chain + 2 * 0x50 + 0x38, -0.028f);
+  put_f32(want, chain + 3 * 0x50 + 0x34, -0.010f);
+  put_f32(want, chain + 3 * 0x50 + 0x38, -0.024f);
+  CK(out.size() == want.size());
+  const be::Reader got(out), exp(want);
+  for (size_t o = 0; o + 4 <= out.size() && out.size() == want.size(); o += 4) {
+    const bool pos = o == chain + 2 * 0x50 + 0x38 || o == chain + 3 * 0x50 + 0x34 || o == chain + 3 * 0x50 + 0x38;
+    if (pos) {
+      CKF(std::fabs(got.F32(o) - exp.F32(o)) < 1e-6, "0x%zx: %.4f, want %.4f", o, got.F32(o), exp.F32(o));
+    } else {
+      CKF(got.U32(o) == exp.U32(o), "0x%zx changed", o);
+    }
+  }
+  // Skin already inside: nothing moves. Skin no ball can reach: refused, not left as it is.
+  const std::vector<core::Vec3> in{at(0.06, 0.0, -0.116), at(-0.06, 0.0, -0.116)}, beyond{at(0.06, 0.0, -0.20)};
+  CK(fit(&in) == chunk);
+  bool threw = false;
+  try {
+    fit(&beyond);
+  } catch (const std::exception& e) {
+    threw = std::string(e.what()).find("fit_hip_balls") != std::string::npos;
+  }
+  CK(threw);
 }
 
 void TestMultiCopyTdpackSubpack() {
@@ -6624,7 +7128,8 @@ void TestWave3SheetShapesAndMiniSkirtCoeff() {
   std::vector<std::optional<core::Object>> objects(1);
   objects[0] = core::Object{{&part}, {}};
 
-  auto run_sheet = [&](double c0, double c2, double c4, double c9, std::vector<sheet::Shape> shapes) {
+  auto run_sheet = [&](double c0, double c2, double c4, double c9, std::vector<sheet::Shape> shapes,
+                       const chains::SheetTuning& tuning = {}) {
     chains::SheetEntry se;
     se.oid = 0;
     se.frame = 0;
@@ -6643,7 +7148,7 @@ void TestWave3SheetShapesAndMiniSkirtCoeff() {
     se.s.map_words = {0, 32, 64, 96, 128, 160};
     se.s.shapes = std::move(shapes);
     chains::SheetPlan sp{se};
-    const auto sec = chains::BuildSection(nullptr, &sp, objects, geos, bind4, chan2id, body, maps, false);
+    const auto sec = chains::BuildSection(nullptr, &sp, objects, geos, bind4, chan2id, body, maps, false, tuning);
     return sheet::DecodeSheetAt(sec, 0, 0);
   };
 
@@ -6677,6 +7182,29 @@ void TestWave3SheetShapesAndMiniSkirtCoeff() {
   const auto sheer = run_sheet(0.005, 0.50, 0.015, 0.008, {});
   CKF(std::fabs(sheer.coeff[4] - 0.015) < 1e-5 && std::fabs(sheer.coeff[9] - 0.008) < 1e-5,
       "sheer chiffon coeffs preserved: c4=%.4f c9=%.4f", sheer.coeff[4], sheer.coeff[9]);
+
+  // 4. kX046 (SheetTuning::authored): the ring keeps DOAX2's own cinch (0.03 of a 0.14 chord here; the maps are the
+  //    identity) and its coefficients. Without it the ring opens to 98 % of the chord.
+  const std::vector<sheet::Shape> thighs = {{130, 7, {0.0, 0.015, 0.094, 0.120, 0.01, 0.35}},
+                                            {6, 2, {1.0, 0.0, -0.003, 0.098, -0.22, -0.02}}};
+  const auto authored = run_sheet(0.02, 0.45, 0.015, 0.008, thighs, {.authored = true});
+  CKF(flowy.lateral.size() == 2 && authored.lateral.size() == 2, "two rows");
+  if (flowy.lateral.size() == 2 && authored.lateral.size() == 2)
+    CKF(std::fabs(authored.lateral[0] - 0.03) < 1e-6 && std::fabs(authored.lateral[1] - 0.03) < 1e-6 &&
+            flowy.lateral[0] > 0.13 && flowy.lateral[1] > 0.13,
+        "lateral authored %.4f %.4f (want 0.03), opened %.4f %.4f (want > 0.13)", authored.lateral[0],
+        authored.lateral[1], flowy.lateral[0], flowy.lateral[1]);
+  CKF(std::fabs(authored.coeff[2] - 0.45) < 1e-5 && std::fabs(authored.coeff[4] - 0.015) < 1e-5 &&
+          std::fabs(authored.coeff[9] - 0.008) < 1e-5,
+      "authored coeffs: c2=%.4f c4=%.4f c9=%.4f", authored.coeff[2], authored.coeff[4], authored.coeff[9]);
+  // The 8 mm on the thigh colliders is its own switch: on with authored alone, off for vco_cs_j.
+  const auto bare = run_sheet(0.02, 0.45, 0.015, 0.008, thighs, {.authored = true, .thigh_margin = false});
+  CKF(authored.shapes.size() == 2 && bare.shapes.size() == 2, "two shapes");
+  if (authored.shapes.size() == 2 && bare.shapes.size() == 2)
+    CKF(std::fabs(authored.shapes[0].params[2] - 0.102) < 1e-4 && std::fabs(authored.shapes[1].params[3] - 0.106) < 1e-4 &&
+            std::fabs(bare.shapes[0].params[2] - 0.094) < 1e-4 && std::fabs(bare.shapes[1].params[3] - 0.098) < 1e-4,
+        "thigh radii with the margin %.4f %.4f, without %.4f %.4f", authored.shapes[0].params[2],
+        authored.shapes[1].params[3], bare.shapes[0].params[2], bare.shapes[1].params[3]);
 }
 
 void TestTorsoFitNeckClamp() {
@@ -6722,6 +7250,275 @@ void TestTorsoFitNeckClamp() {
   CKF(std::fabs(arm[2] - (0.010 + tf.zs4)) < 1e-9, "arm seam z clamped to shoulder shift: %.6f", arm[2]);
 }
 
+// ---- kX046: hang maps, sheet tuning, waist origin (in TestChestColliderRetarget), node-target chains, specular means ----
+
+// core::HangMaps: below the hip joints cloth follows the legs' own scales. Numbers chosen so that the torso fit's
+// extrapolation (scale 1.2) and the legs' (1.1 above the knee, 0.975 below it) put every point somewhere else.
+void TestHangMaps() {
+  Group("hang_maps");
+  core::Model body, ref;
+  core::PyDict<int64_t, int64_t> chan2id;
+  int64_t next = 100;
+  // body id, DOA4 channel, DOAX2 joint, DOA4 joint. The knees' heights differ left to right: the fit takes their mean.
+  auto joint = [&](int64_t bid, int64_t code, core::Vec3 x2, core::Vec3 d4) {
+    body.joint.Set(bid, x2);
+    chan2id.Set(code, next);
+    ref.joint.Set(next++, d4);
+  };
+  joint(14, 0x9006, {-0.08, 0.90, 0.0}, {-0.084, 0.93, 0.01});
+  joint(33, 0x900C, {0.08, 0.90, 0.0}, {0.084, 0.93, 0.01});
+  joint(17, 0x9007, {-0.08, 0.52, 0.0}, {-0.084, 0.50, 0.01});
+  joint(36, 0x900D, {0.08, 0.48, 0.0}, {0.084, 0.48, 0.01});
+  joint(9, 0x9003, {-0.08, 0.10, 0.0}, {-0.084, 0.10, 0.01});
+  joint(28, 0x9009, {0.08, 0.10, 0.0}, {0.084, 0.10, 0.01});
+
+  core::Maps base;
+  base.torso = std::make_unique<core::TorsoFit>(
+      core::TorsoFit{0.90, 0.93, 1.40, 1.53, 0.0, 0.01, 0.0, 0.03, 1.05, 1.15, 1.2});
+  core::RetargetMap torso;
+  torso.kind = core::RetargetMap::kTorso;
+  torso.torso = base.torso.get();
+  base.maps.Set(2, torso);
+  base.maps.Set(14, Seg({-0.08, 0.90, 0.0}, {-0.084, 0.93, 0.01}, 1, 1.1));
+
+  const core::Maps hang = core::HangMaps(base, body, ref, chan2id);
+  auto near3 = [](const core::Vec3& a, const core::Vec3& b) {
+    return std::fabs(a[0] - b[0]) < 1e-12 && std::fabs(a[1] - b[1]) < 1e-12 && std::fabs(a[2] - b[2]) < 1e-12;
+  };
+  // At and above the hip line, and for a map that is not the torso's: the base maps to the bit.
+  for (const core::Vec3& p : {core::Vec3{0.12, 0.90, 0.05}, core::Vec3{-0.10, 1.05, -0.08}, core::Vec3{0.05, 1.45, 0.0}})
+    CK(hang.At(2)(p) == base.At(2)(p));
+  CK(hang.At(14)(core::Vec3{-0.09, 0.70, 0.02}) == base.At(14)(core::Vec3{-0.09, 0.70, 0.02}));
+  // Below: the thigh scale to the knee, the shin scale from it; x keeps the hip ratio between the hip joints and moves with
+  // them outside; z keeps the hip shift (the torso fit's z would tilt to -0.002 at 0.30).
+  struct Row {
+    core::Vec3 in, out;
+  };
+  for (const Row& r : {Row{{0.05, 0.70, 0.03}, {0.0525, 0.71, 0.04}}, Row{{0.10, 0.70, 0.03}, {0.104, 0.71, 0.04}},
+                       Row{{-0.10, 0.70, 0.03}, {-0.104, 0.71, 0.04}}, Row{{0.20, 0.50, 0.0}, {0.204, 0.49, 0.01}},
+                       Row{{0.20, 0.30, 0.0}, {0.204, 0.295, 0.01}}}) {
+    const core::Vec3 got = hang.At(2)(r.in);
+    CKF(near3(got, r.out), "(%g %g %g) -> (%.6f %.6f %.6f), want (%.6f %.6f %.6f)", r.in[0], r.in[1], r.in[2], got[0],
+        got[1], got[2], r.out[0], r.out[1], r.out[2]);
+  }
+  // No step at the hip line.
+  const core::Vec3 above = hang.At(2)(core::Vec3{0.15, 0.90, 0.0}), below = hang.At(2)(core::Vec3{0.15, 0.90 - 1e-9, 0.0});
+  CK(std::fabs(above[0] - below[0]) < 1e-8 && std::fabs(above[1] - below[1]) < 1e-8 && std::fabs(above[2] - below[2]) < 1e-8);
+  // The base maps the other parts use are untouched: still the torso line below the hips.
+  CKF(std::fabs(base.At(2)(core::Vec3{0.0, 0.70, 0.0})[1] - 0.69) < 1e-12, "base y %.6f", base.At(2)(core::Vec3{0.0, 0.70, 0.0})[1]);
+}
+
+// EffectiveRowsAt: every suit keeps its table rows below kX046; from kX046 exactly the ClothFixFor designs change.
+void TestEffectiveRows() {
+  Group("effective_rows");
+  auto same = [](const SuitRecipe& s, const EffectiveRows& e) {
+    const SuitFix& f = FixFor(s);
+    const auto eq = [](const char* a, const char* b) { return a == b || (a && b && std::string_view(a) == b); };
+    return e.recipe.gen_cloth == s.gen_cloth && e.recipe.port_cloth == s.port_cloth && eq(e.fix.port_chains, f.port_chains) &&
+           e.fix.port_sheets == f.port_sheets && e.fix.soft_hem == f.soft_hem && e.fix.skirt_k1 == f.skirt_k1 &&
+           e.fix.bust_cover == f.bust_cover && e.fix.retail_sheet_ayane == f.retail_sheet_ayane && !e.hang_sheet &&
+           e.thigh_margin;
+  };
+  std::set<std::string> changed;
+  int below = 0;
+  for (const SuitRecipe& s : Suits()) {
+    below += !same(s, EffectiveRowsAt(s, Level::kX045));
+    if (!same(s, EffectiveRowsAt(s, Level::kX046))) changed.insert(std::string(s.design) + " c" + std::to_string(s.colour));
+  }
+  CKF(below == 0, "%d suits differ from their rows at kX045", below);
+  std::string list;
+  for (const std::string& c : changed) list += c + ", ";
+  // vay_sk_d c0 and c1 have the skirt; its other colours carry no cloth and keep their rows.
+  std::set<std::string> want;
+  for (const SuitRecipe& s : Suits()) {
+    const std::string_view d = s.design;
+    if (d == "vks_on_o" || d == "vco_cs_j" || (d == "vay_sk_d" && (s.gen_cloth || FixFor(s).retail_sheet_ayane)))
+      want.insert(std::string(d) + " c" + std::to_string(s.colour));
+  }
+  CKF(changed == want && want.size() >= 3, "changed at kX046: %s", list.c_str());
+
+  auto rows = [](std::string_view design) -> std::optional<EffectiveRows> {
+    for (const SuitRecipe& s : Suits())
+      if (design == s.design && (design != "vay_sk_d" || s.gen_cloth || FixFor(s).retail_sheet_ayane))
+        return EffectiveRowsAt(s, Level::kX046);
+    return std::nullopt;
+  };
+  const auto o = rows("vks_on_o"), d = rows("vay_sk_d"), j = rows("vco_cs_j");
+  CK(o && d && j);
+  if (!o || !d || !j) return;
+  for (const auto& e : {*o, *d})
+    CK(e.fix.port_sheets && e.hang_sheet && e.thigh_margin && !e.recipe.gen_cloth && !e.fix.soft_hem && !e.fix.skirt_k1 &&
+       !e.fix.retail_sheet_ayane);
+  CK(o->fix.port_chains == nullptr);
+  CK(d->fix.port_chains && std::string_view(d->fix.port_chains).empty());  // "": every chain (both hip chains)
+  CK(j->fix.port_chains && std::string_view(j->fix.port_chains).empty() && !j->thigh_margin && !j->hang_sheet);
+}
+
+// A one-joint chain whose target word names a whole object (vco_cs_j's sleeve ribbons): Prep writes the vertex lists the
+// game's vertex chains need. Fixture: the chain fixture's second record, on the right shoulder bone (8, body id 18).
+void TestNodeTargetChain() {
+  Group("node_target_chain");
+  auto make = [](uint32_t target, uint8_t joints) {
+    auto f = MakeChainFixture();
+    core::Bytes cat = *f->suit.cat;
+    const size_t base = 0x70, rec = base + 0x90;
+    cat[base + 8] = 5;  // the first chain's directory kind: only the second record stays a kind-1 chain
+    cat[rec] = joints;
+    cat[rec + 1] = 8;
+    be::PackIntoU32(cat, base + 0x230, target);
+    be::PackIntoU32(cat, rec + 0x50, 0);  // no C list, no D list
+    be::PackIntoU32(cat, rec + 0x54, 0);
+    f->suit.cat = std::make_shared<const core::Bytes>(std::move(cat));
+    // Object 5: decl 0 with four vertices at stride 0x20 (vertices 1 and 3 share a place), decl 1 empty.
+    tpr::Decl d = StrideDecl(0x20);
+    d.head[5] = 4;
+    d.elems = {{0, 4, 0x2A23B9u, 0, 0, 0, 0}, {0xFF, 0, 0xFFFFFFFFu, 0, 0, 0, 0}};
+    f->suit.geo[5].decls = {d};
+    f->suit.x.data.assign(4 * 0x20, 0);
+    const float v[4][3] = {{0.0f, 0.0f, 0.0f}, {0.0f, -0.0625f, 0.0f}, {0.03125f, -0.125f, 0.0f}, {0.0f, -0.0625f, 0.0f}};
+    for (size_t i = 0; i < 4; ++i)
+      for (size_t q = 0; q < 3; ++q) be::PackIntoU32(f->suit.x.data, i * 0x20 + 4 + 4 * q, std::bit_cast<uint32_t>(v[i][q]));
+    core::Bytes vb(8, 0);
+    be::PackIntoU32(vb, 4, 4 * 0x20);
+    f->suit.vbs = {vb};
+    f->body.joint.Set(18, {-0.15625, 0.9375, 0.0});
+    f->chan2id.Set(0x9008, 0);
+    return f;
+  };
+  auto f = make(0x00050000u, 1);
+  std::optional<chains::Plan> plan;
+  std::string what;
+  try {
+    plan = chains::Prep(f->suit, f->objects, "", f->maps, f->chan2id, f->body, false);
+  } catch (const std::exception& e) {
+    what = e.what();
+  }
+  CKF(what.empty() && plan && plan->size() == 1, "Prep: %zu chains (want 1) %s", plan ? plan->size() : 0, what.c_str());
+  if (plan && plan->size() == 1) {
+    const chains::Chain& ch = (*plan)[0].c;
+    CK(ch.node_target && ch.obj == 5 && ch.blocks.size() == 1);
+    CK((ch.words == std::vector<std::vector<uint32_t>>{{0x00u}, {0x20u, 0x60u}, {0x40u}}));
+    // Pivot = the record's (0, -0.0625, -0.0625) + the shoulder joint; the node is at (0.0625, 0.875, -0.125); +y by the
+    // record's segment length 0.05.
+    const float len = std::bit_cast<float>(0x3d4ccccdu);
+    const float want[3][3] = {{0.21875f, len, -0.0625f}, {0.21875f, len - 0.0625f, -0.0625f}, {0.25f, len - 0.125f, -0.0625f}};
+    if (ch.blocks.size() == 1) {
+      CKF(ch.blocks[0].size() == 3, "%zu list vertices (want 3: the seam pair shares one)", ch.blocks[0].size());
+      for (size_t i = 0; i < ch.blocks[0].size() && i < 3; ++i) {
+        const std::vector<uint8_t> b(ch.blocks[0][i].begin(), ch.blocks[0][i].end());
+        for (size_t q = 0; q < 3; ++q) {
+          const float got = std::bit_cast<float>(BeU32(b, 4 * q));
+          CKF(std::fabs(got - want[i][q]) < 1e-6f, "vertex %zu axis %zu: %.6f, want %.6f", i, q, got, want[i][q]);
+        }
+      }
+    }
+  }
+  // Only a one-joint chain is taken that way, and only a target that can be an object: the rest is still refused.
+  for (const auto& [target, joints] : {std::pair<uint32_t, uint8_t>{0x00050000u, 2}, {0x10050000u, 1}, {0x00050005u, 1}}) {
+    auto g = make(target, joints);
+    what.clear();
+    try {
+      (void)chains::Prep(g->suit, g->objects, "", g->maps, g->chan2id, g->body, false);
+    } catch (const std::exception& e) {
+      what = e.what();
+    }
+    CKF(Has(what, "chain target word"), "target %08x with %u joints is refused: '%s'", target, unsigned(joints), what.c_str());
+  }
+}
+
+// SpecularMapMeans / ScaleSpecularByMapMeans: the dropped specular map's mean over the surface that uses it, by area, read
+// through TEXCOORD3.
+void TestSpecularMapMeans() {
+  Group("specular_map_means");
+  constexpr uint32_t kVb = 0x400, kIb = 0x600;
+  core::Model suit;
+  // Texture 0: 4 x 4 8_8_8_8 (A R G B bytes), white but for texel (0, 0) = (255, 0, 51) and texel (2, 0) = (51, 102, 0).
+  // Texture 1: a format the decoder does not read (Xenos 5_6_5, 4).
+  auto tex = [](uint32_t fmt) {
+    core::Bytes d(24, 0);
+    be::PackIntoU32(d, 0, 0x80000000u);          // tiled
+    be::PackIntoU32(d, 4, fmt | (2u << 6));      // base 0, 8-in-32
+    be::PackIntoU32(d, 8, 3u | (3u << 13));      // 4 x 4
+    be::PackIntoU32(d, 12, (2u << 1) | (1u << 4));  // R, G, B from bytes 1, 2, 3
+    return tpr::Res{tpr::MakeFourcc("TX2D"), d};
+  };
+  suit.x.res = {tex(6), tex(4)};
+  suit.x.data.assign(0x700, 0);
+  std::fill(suit.x.data.begin(), suit.x.data.begin() + 0x200, uint8_t(255));
+  auto texel = [&](size_t at, uint8_t r, uint8_t g, uint8_t b) {
+    suit.x.data[at + 1] = r, suit.x.data[at + 2] = g, suit.x.data[at + 3] = b;
+  };
+  texel(0, 255, 0, 51);
+  texel(8, 51, 102, 0);
+  // Two triangles of areas 1 : 3 (vertices 0-2 over texel (0, 0), 3-5 over texel (2, 0)). Their TEXCOORD0 is over white.
+  const float pos[6][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 0}, {3, 0, 0}, {0, 1, 0}};
+  tpr::Decl d = StrideDecl(0x1C);
+  d.head[5] = 6;
+  d.elems = {{0, 0, 0x2A23B9u, 0, 0, 0, 0}, {0, 0x0C, 0x2C23A5u, 0, 5, 3, 0}, {0, 0x14, 0x2C23A5u, 0, 5, 0, 0},
+             {0xFF, 0, 0xFFFFFFFFu, 0, 0, 0, 0}};
+  for (size_t i = 0; i < 6; ++i) {
+    const size_t o = kVb + i * 0x1C;
+    const float uv3[2] = {i < 3 ? 0.125f : 0.625f, 0.125f}, uv0[2] = {0.875f, 0.875f};
+    for (size_t q = 0; q < 3; ++q) be::PackIntoU32(suit.x.data, o + 4 * q, std::bit_cast<uint32_t>(pos[i][q]));
+    for (size_t q = 0; q < 2; ++q) be::PackIntoU32(suit.x.data, o + 12 + 4 * q, std::bit_cast<uint32_t>(uv3[q]));
+    for (size_t q = 0; q < 2; ++q) be::PackIntoU32(suit.x.data, o + 20 + 4 * q, std::bit_cast<uint32_t>(uv0[q]));
+  }
+  const uint16_t idx[7] = {0, 1, 2, 0xFFFF, 3, 4, 5};
+  for (size_t i = 0; i < 7; ++i) {
+    suit.x.data[kIb + 2 * i] = uint8_t(idx[i] >> 8);
+    suit.x.data[kIb + 2 * i + 1] = uint8_t(idx[i]);
+  }
+  auto buf = [](uint32_t at) {
+    core::Bytes b(8, 0);
+    be::PackIntoU32(b, 0, at);
+    return b;
+  };
+  suit.vbs = {buf(kVb)};
+  suit.ibs = {buf(kIb)};
+  auto mesh = [](uint32_t shader, uint32_t map) {
+    core::Bytes m(0x80 + 4 * 0x40, 0);
+    be::PackIntoU32(m, 0x14, 7);       // index count
+    be::PackIntoU32(m, 0x18, 4);       // stages
+    be::PackIntoU32(m, 0x30, shader);
+    be::PackIntoU32(m, 0x80 + 3 * 0x40 + 0, 3);
+    be::PackIntoU32(m, 0x80 + 3 * 0x40 + 4, 7);
+    be::PackIntoU32(m, 0x80 + 3 * 0x40 + 8, map);
+    return m;
+  };
+  suit.geo.resize(1);
+  suit.geo[0].decls = {d};
+  suit.geo[0].meshes = {mesh(0x3B, 0), mesh(0x3B, 1), mesh(0x3B, 0xFFFFFFFFu)};
+  const auto means = SpecularMapMeans(suit);
+  CKF(means.size() == 1 && means.count(0) == 1, "%zu means (want one, texture 0's)", means.size());
+  if (means.count(0)) {
+    const auto& m = means.at(0);
+    CKF(std::fabs(m[0] - 0.4) < 1e-12 && std::fabs(m[1] - 0.3) < 1e-12 && std::fabs(m[2] - 0.05) < 1e-12,
+        "mean %.6f %.6f %.6f, want 0.4 0.3 0.05", m[0], m[1], m[2]);
+  }
+  suit.geo[0].meshes = {mesh(0x34, 0)};
+  CK(SpecularMapMeans(suit).empty());  // another shader's stage 3 is no specular map
+
+  auto mat_mesh = [] {
+    core::Bytes m(0x80, 0);
+    be::PackIntoU32(m, 0x20, 0x40);
+    for (size_t i = 0; i < 13; ++i) be::PackIntoU32(m, 0x40 + 4 * i, std::bit_cast<uint32_t>(0.5f));
+    return m;
+  };
+  core::Part p;
+  p.meshes = {mat_mesh(), mat_mesh(), mat_mesh()};
+  p.spec_maps = {-1, 0, 1};  // no map; texture 0; a map without a mean
+  core::Part body;           // a DOA4 body part records no maps
+  body.meshes = {mat_mesh()};
+  core::Part* const parts[] = {&p, &body, nullptr};
+  ScaleSpecularByMapMeans(parts, {{0, {0.5, 0.25, 0.125}}});
+  CK(p.meshes[0] == mat_mesh() && p.meshes[2] == mat_mesh() && body.meshes[0] == mat_mesh());
+  core::Bytes want = mat_mesh();
+  be::PackIntoU32(want, 0x60, std::bit_cast<uint32_t>(0.25f));
+  be::PackIntoU32(want, 0x64, std::bit_cast<uint32_t>(0.125f));
+  be::PackIntoU32(want, 0x68, std::bit_cast<uint32_t>(0.0625f));
+  CK(p.meshes[1] == want);  // the specular colour only: diffuse, ambient, its alpha and the power stay
+}
+
 }  // namespace
 
 // Runs this file's groups; adds their counts to *checks and *failures.
@@ -6765,9 +7562,14 @@ void RunFixesGroups(int* checks, int* failures) {
   TestHasCollarSheetAndShortSleeveCull();
   TestTuckPelvisBack();
   TestFitPelvisBackColliders();
+  TestFitHipBalls();
   TestMultiCopyTdpackSubpack();
   TestWave3SheetShapesAndMiniSkirtCoeff();
   TestTorsoFitNeckClamp();
+  TestHangMaps();
+  TestEffectiveRows();
+  TestNodeTargetChain();
+  TestSpecularMapMeans();
   TestH2Box();
   TestH2Translation();
   TestH2Apply();
@@ -6791,6 +7593,9 @@ void RunFixesGroups(int* checks, int* failures) {
   TestB2OpenEdgeBlend();
   TestB3UnflipPins();
   for (const auto& [name, fn] : {std::pair{"s2f_frame8_push_out", &TestS2fFrame8PushOut},
+                                 std::pair{"tee_sleeve_seam", &TestTeeSleeveSeamReal},
+                                 std::pair{"snap_bone_nodes", &TestSnapBoneNodes},
+                                 std::pair{"bone_joint_seams", &TestBoneJointSeamsReal},
                                  std::pair{"s2f_bend_props", &TestS2fBendProps},
                                  std::pair{"s2f_relax_free", &TestS2fRelaxFree},
                                  std::pair{"sarong_helena_guards", &TestSarongHelenaGuards},
