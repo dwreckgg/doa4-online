@@ -55,6 +55,7 @@
 REXCVAR_DECLARE(int32_t, online_create_max_ping);
 
 extern "C" {
+REX_EXTERN(__imp__sub_824AAE80);
 REX_EXTERN(__imp__sub_824AC270);
 REX_EXTERN(__imp__sub_824AC578);
 REX_EXTERN(__imp__sub_8238BB00);
@@ -67,6 +68,8 @@ constexpr uint32_t kMenuTransitionAddr = 0x830CA810u;
 constexpr uint32_t kSystemUiOpenAddr = 0x830C1CACu;
 constexpr uint32_t kMgrPtrAddr = 0x82E6EC10u;
 constexpr uint32_t kMgrPadOff = 0x111Cu;
+constexpr uint32_t kMgrSearchResultsOff = 0x1FCu;  // the search results (rpo_max_ping.h kSearchResultBytes each) ...
+constexpr uint32_t kMgrSearchCountOff = 0xF44u;    // ... and their number, at most 25
 
 constexpr uint32_t kPageActiveFlagOff = 0x10u;
 constexpr uint32_t kPageFocusedPtrOff = 0x18u;
@@ -539,6 +542,23 @@ std::optional<uint16_t> TakePendingMaxPingSave() {
 }
 
 }  // namespace doa4::rpo::max_ping_hooks
+
+// Quick Match's search is done: sub_824AAE80 shows the first result on the room page, whose confirm joins it. It stands
+// in the method table of Quick Match's notice page 0x82E6FD40 only (slot 13; the custom search's page 0x82E745BC has
+// sub_824AACA0 there), and sub_82447020 has dropped the hosts without a ping and sorted the rest by then.
+REX_HOOK_RAW(sub_824AAE80) {
+  const uint32_t mgr = doa4::rpo::live::Online() ? LoadU32(base, kMgrPtrAddr) : 0u;
+  if (mgr != 0u && doa4::sdk::IsGuestMapped(mgr, kMgrSearchCountOff + 4u, true)) {
+    const size_t bytes = std::min(LoadU32(base, mgr + kMgrSearchCountOff), 25u) * doa4::rpo::kSearchResultBytes;
+    const std::vector<uint8_t> kept =
+        doa4::rpo::QuickMatchResults({base + mgr + kMgrSearchResultsOff, bytes}, doa4::rpo::live::InvitedTo);
+    if (kept.size() < bytes) {
+      CopyGuest(base, mgr + kMgrSearchResultsOff, kept.data(), kept.size());
+      StoreU32(base, mgr + kMgrSearchCountOff, static_cast<uint32_t>(kept.size() / doa4::rpo::kSearchResultBytes));
+    }
+  }
+  __imp__sub_824AAE80(ctx, base);
+}
 
 // Create Lobby enter (called only from sub_824ADA18 on UiRoomSettingsPage 0x82E6FDE4).
 REX_HOOK_RAW(sub_824AC270) {

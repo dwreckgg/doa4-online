@@ -4291,15 +4291,35 @@ static void FullLobbyJoinRefusal() {
   };
   std::mutex mu;
   Case cs = cases[0];
+  bool invite = false;  // the search's answer comes with an invitation to kSid
   FakeServer fake({});
   fake.set_handler([&](const Received& r) -> std::vector<Reply> {
     std::lock_guard<std::mutex> l(mu);
     if (r.type == wire::kTypeRoomSearch) {
       wire::RoomEntry full = Entry(kSid, kHostNumber, RecordForMaxPing(kHostNumber, cs.cap));
       full.filled = full.total;
-      return {{wire::kTypeRoomList,
-               wire::Encode(wire::RoomList{
-                   r.seq, {full, Entry(kSidFree, kHostNumber, RecordForMaxPing(kHostNumber, 0))}})}};
+      std::vector<Reply> out;
+      if (invite) {
+        wire::FriendInvitePush push;
+        push.invite.sid = live::SidBytes(kSid);
+        push.invite.inviter_number = kHostNumber;
+        push.invite.inviter_name = "HOST";
+        push.invite.expires_s = 300;
+        out.push_back({wire::kTypeFriendInvitePush, wire::Encode(push)});
+      }
+      out.push_back({wire::kTypeRoomList,
+                     wire::Encode(wire::RoomList{
+                         r.seq, {full, Entry(kSidFree, kHostNumber, RecordForMaxPing(kHostNumber, 0))}})});
+      return out;
+    }
+    if (r.type == wire::kTypeRoomLookup) {  // the invited player's lookup, a moment before the last slot went
+      wire::RoomLookupResult res;
+      res.req = r.seq;
+      res.status = wire::kRoomLookupStatusOk;
+      res.flags = uint8_t(wire::kLookupFlagHasRoom | wire::kLookupFlagHasInvite);
+      res.priv_slots = res.effective_cap = 6;
+      res.room = Entry(kSid, kHostNumber, RecordForMaxPing(kHostNumber, 0));
+      return {{wire::kTypeRoomLookupResult, wire::Encode(res)}};
     }
     if (r.type == wire::kTypeRoomJoin) {
       const auto j = wire::DecodeRoomJoin(r.body);
@@ -4370,6 +4390,21 @@ static void FullLobbyJoinRefusal() {
   CHECK(live::FinishJoin(next) == 0 && !live::TakeJoinRefusal());
   live::Report(wire::kTypeRoomLeave, kSidFree);
 
+  // So it is with a join that cannot even start, a new search and a lobby of the player's own.
+  CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
+  CHECK(live::BeginJoin(0) == 0 && !live::TakeJoinRefusal());
+  CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
+  const uint32_t search = live::BeginSearch();
+  CHECK(search != 0 && !live::TakeJoinRefusal());
+  CHECK(WaitUntil([&] { return live::Ready(search); }, 500));
+  live::FinishSearch(search);
+  CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
+  const auto own = live::BeginGameCreate(HostCreate(), std::nullopt, SomeSettings(), 0x7301, 1);
+  CHECK(own.ticket != 0 && !live::TakeJoinRefusal());
+  CHECK(WaitUntil([&] { return live::Ready(own.ticket); }, 500));
+  CHECK(live::FinishGameCreate(own.ticket) == 0);
+  live::Report(wire::kTypeRoomDelete, own.sid);
+
   // The later refusal's reason replaces an unread one: a ping refusal, then a full lobby.
   CHECK(live::FinishJoin(refused_join(cases[9], true)) == live::kRefusedResult);
   CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
@@ -4383,7 +4418,77 @@ static void FullLobbyJoinRefusal() {
   CHECK(live::FinishJoin(old) == live::kRefusedResult && !live::TakeJoinRefusal());
   live::Report(wire::kTypeRoomLeave, kSidFree);
 
+  // An invitation opens the private slots too: who holds one is refused by a full lobby only, and reads that, whether he
+  // picks the lobby in the search or takes the invitation in the Friends menu (which uses it up on this side).
+  const JoinRefusal lobby_full{.lobby_full = true};
+  {
+    std::lock_guard<std::mutex> l(mu);
+    invite = true;
+  }
+  for (size_t i = 0; i < 4; ++i) {
+    CHECK(live::FinishJoin(refused_join(cases[i], true)) == live::kRefusedResult);
+    CHECK(live::TakeJoinRefusal() == lobby_full);
+  }
+  {
+    std::lock_guard<std::mutex> l(mu);
+    invite = false;
+    cs = cases[0];
+  }
+  bool closed = false;
+  live::SetLiveNotifyReady(true);
+  live::FriendsBeginJoin(kSid, doa4::rpo::XuidOf(kHostNumber), false, [&] { closed = true; });
+  CHECK(WaitUntil([&] {
+    Frame(now += 10);
+    return closed;
+  }, 500));
+  CHECK(live::TakeInviteAcceptedNotify() && !live::InvitedTo(kSid));
+  const uint32_t taken = live::BeginJoin(kSid);
+  CHECK(taken != 0 && WaitUntil([&] { return live::Ready(taken); }, 500));
+  CHECK(live::FinishJoin(taken) == live::kRefusedResult && live::TakeJoinRefusal() == lobby_full);
+  // The next search lists the lobby for a player without an invitation again.
+  CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
+  CHECK(live::TakeJoinRefusal() == no_slot);
+
+  // The online session ends (the server closes the connection): the reason goes with it. A frame before that keeps it.
+  CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
+  Frame(now += 15);
+  CHECK(live::TakeJoinRefusal() == no_slot);
+  CHECK(live::FinishJoin(refused_join(cases[0], true)) == live::kRefusedResult);
+  fake.CloseConn();
+  CHECK(WaitUntil([&] { return live::ProcessClient()->link() != doa4::rpo::Client::Link::kUp; }, 500));
+  Frame(now += 15);
+  CHECK(!live::TakeJoinRefusal());
+
   host_udp.Stop();
+  live::ResetForTest();
+}
+
+// The invitation the server pushed is known by its lobby until it runs out or is dismissed.
+static void InvitedToKnowsTheHeldInvitation() {
+  FakeServer fake({});
+  fake.set_handler([&](const doa4::rpo::fake::Received& r) -> std::vector<doa4::rpo::fake::Reply> {
+    if (r.type != wire::kTypeRoomSearch) return FakeServer::DefaultReply(r);
+    wire::FriendInvitePush push;
+    push.invite.sid = live::SidBytes(kRoomSid);
+    push.invite.inviter_number = kHostNumber;
+    push.invite.inviter_name = "HOST";
+    push.invite.expires_s = 300;
+    return {{wire::kTypeFriendInvitePush, wire::Encode(push)},
+            {wire::kTypeRoomList, wire::Encode(wire::RoomList{r.seq, {}})}};
+  });
+  CHECK(fake.Start());
+  GateFresh();
+  CHECK(StartOnline(fake));
+  At(1000);
+  CHECK(!live::InvitedTo(kRoomSid));
+  const uint32_t t = live::BeginSearch();
+  CHECK(t != 0 && WaitUntil([&] { return live::Ready(t); }, 500));
+  live::FinishSearch(t);
+  CHECK(live::InvitedTo(kRoomSid) && !live::InvitedTo(kRoomSid + 1));
+  At(1000 + 299000);
+  CHECK(live::InvitedTo(kRoomSid));
+  At(1000 + 301000);
+  CHECK(!live::InvitedTo(kRoomSid));
   live::ResetForTest();
 }
 
@@ -5053,6 +5158,7 @@ int main() {
   FriendsProbeWithTwoPollers();
   CreateMaxPingAndJoinPaths();
   FullLobbyJoinRefusal();
+  InvitedToKnowsTheHeldInvitation();
   FriendsPreflightProbeAndInviteBypass();
   ReviewFixJoinAndPreflightCases();
 

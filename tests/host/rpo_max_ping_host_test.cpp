@@ -1,5 +1,6 @@
 // Host test for DOA ONLINE Max Ping policy, record codec & pre-join probe planner (src/retail/rpo_max_ping.{h,cpp}).
 #include "../../src/retail/rpo_max_ping.h"
+#include <algorithm>
 
 #include <cstdint>
 #include <cstdio>
@@ -483,6 +484,7 @@ void TestUtf16BeEncoderAndRefusalDialog() {
   // The notice's text by the refusal's reason.
   CHECK(DecodeUtf16BeAscii(FormatJoinRefusalUtf16Be({.no_public_slot = true})) ==
         "No public slots are available in this lobby.");
+  CHECK(DecodeUtf16BeAscii(FormatJoinRefusalUtf16Be({.lobby_full = true})) == "This lobby is full.");
   CHECK(FormatJoinRefusalUtf16Be({185, 150}) == detail);
   CHECK(FormatJoinRefusalUtf16Be({0xFFFF, 150}) == plain);
   CHECK(DecodeUtf16BeAscii(FormatJoinRefusalUtf16Be({.no_public_slot = true}, 9)) == "No public");
@@ -500,6 +502,57 @@ void TestUtf16BeEncoderAndRefusalDialog() {
   CHECK(!ShouldSwapJoinRefusalDialog(true, kLrApplyMessageToWidgets, 1u, 20u, 0x82E745BCu));
 }
 
+// One result as the game keeps it (0x88 bytes): the sid, the four slot counts the row shows, the measured ping's pointer.
+std::vector<uint8_t> GameResult(uint8_t sid_low, uint8_t open_pub, uint8_t open_priv, uint8_t filled_pub) {
+  std::vector<uint8_t> e(0x88, 0xEE);
+  const uint8_t sid[8] = {0x80, 0, 0, 0, 0, 0, 0, sid_low};
+  std::copy(std::begin(sid), std::end(sid), e.begin());
+  const uint8_t slots[4] = {open_pub, open_priv, filled_pub, 0};
+  for (size_t i = 0; i < 4; ++i) {
+    for (size_t b = 0; b < 4; ++b) e[0x44 + 4 * i + b] = b == 3 ? slots[i] : uint8_t(0);
+  }
+  e[0x87] = sid_low;  // the last byte moves with its entry
+  return e;
+}
+
+void TestQuickMatchResults() {
+  // ids of the entries Quick Match keeps; each must come through whole.
+  const auto kept = [](const std::vector<std::vector<uint8_t>>& in, uint64_t invited_to) {
+    std::vector<uint8_t> all;
+    for (const auto& e : in) all.insert(all.end(), e.begin(), e.end());
+    const std::vector<uint8_t> out =
+        doa4::rpo::QuickMatchResults(all, [&](uint64_t sid) { return sid == invited_to; });
+    std::vector<int> ids;
+    CHECK(out.size() % 0x88 == 0);
+    for (size_t at = 0; at + 0x88 <= out.size(); at += 0x88) {
+      ids.push_back(out[at + 7]);
+      const bool whole = std::any_of(in.begin(), in.end(), [&](const std::vector<uint8_t>& e) {
+        return std::equal(e.begin(), e.end(), out.begin() + ptrdiff_t(at));
+      });
+      CHECK(whole);
+    }
+    return ids;
+  };
+  using Ids = std::vector<int>;
+  constexpr uint64_t kNone = 0, kTo1 = 0x8000000000000001ull;
+  const auto full = GameResult(1, 0, 0, 6), priv = GameResult(1, 0, 3, 3), free2 = GameResult(2, 1, 0, 5),
+             full3 = GameResult(3, 0, 0, 2), free4 = GameResult(4, 5, 1, 1);
+  // A full lobby with the better ping is left out, the free ones keep the game's order.
+  CHECK(kept({full, free2, full3, free4}, kNone) == (Ids{2, 4}));
+  CHECK(kept({free4, full, free2}, kNone) == (Ids{4, 2}));
+  CHECK(kept({free2, free4}, kNone) == (Ids{2, 4}));
+  // Only full ones: they stay, so the player still finds the lobby.
+  CHECK(kept({full, full3}, kNone) == (Ids{1, 3}));
+  CHECK(kept({full}, kNone) == (Ids{1}));
+  CHECK(kept({}, kNone).empty());
+  // Private slots free: for a player invited to that lobby only, and not when they are taken too.
+  CHECK(kept({priv, free2}, kNone) == (Ids{2}));
+  CHECK(kept({priv, free2}, kTo1) == (Ids{1, 2}));
+  CHECK(kept({priv, full3}, kTo1) == (Ids{1}));
+  CHECK(kept({priv, full3}, kNone) == (Ids{1, 3}));
+  CHECK(kept({full, free2}, kTo1) == (Ids{2}));
+}
+
 }  // namespace
 
 int main() {
@@ -515,6 +568,7 @@ int main() {
   TestFormatPingRefusalMessage();
   TestCreateLobbyMaxPingMenuState();
   TestUtf16BeEncoderAndRefusalDialog();
+  TestQuickMatchResults();
   if (g_failures == 0) {
     std::printf("PASSED: %d checks, 0 failures\n", g_checks);
     return 0;

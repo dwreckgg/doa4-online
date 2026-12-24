@@ -29,6 +29,11 @@ SlotCounts ComputeSlots(uint8_t pub_slots, uint8_t priv_slots, uint8_t filled_pu
   return s;
 }
 
+// No public slot is open, a private one is: the public ones are taken, or the lobby was made without any.
+const char* PrivateOnlyText(const rpo::wire::FriendEntry& f) {
+  return f.pub_slots > 0 ? "No public slots free" : "Private slots only";
+}
+
 int CaseInsensitiveCmp(std::string_view a, std::string_view b) {
   const size_t n = std::min(a.size(), b.size());
   for (size_t i = 0; i < n; ++i) {
@@ -71,7 +76,7 @@ std::string FormatActivity(const rpo::wire::FriendEntry& f) {
     if (sc.open_pub > 0) {
       out += std::to_string(sc.open_pub) + " open)";
     } else if (sc.open_priv > 0) {
-      out += "Private slots only)";
+      out += std::string(PrivateOnlyText(f)) + ")";
     } else {
       out += "Full)";
     }
@@ -233,7 +238,7 @@ View Describe(const In& in) {
         row.join_disabled_reason = "Invite-only";
       } else if (sc.open_pub == 0) {
         row.join_enabled = false;
-        row.join_disabled_reason = "Private slots only";
+        row.join_disabled_reason = PrivateOnlyText(f);
       } else {
         row.join_enabled = true;
       }

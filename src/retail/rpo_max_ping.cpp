@@ -318,6 +318,7 @@ std::vector<uint8_t> FormatPingRefusalUtf16Be(uint16_t measured_rtt_ms, uint16_t
 std::vector<uint8_t> FormatJoinRefusalUtf16Be(const JoinRefusal& refusal, size_t max_chars) {
   if (refusal.no_public_slot)
     return EncodeUtf16BeNullTerminated("No public slots are available in this lobby.", max_chars);
+  if (refusal.lobby_full) return EncodeUtf16BeNullTerminated("This lobby is full.", max_chars);
   return FormatPingRefusalUtf16Be(refusal.measured_rtt_ms, refusal.max_ping_ms, max_chars);
 }
 
@@ -326,6 +327,22 @@ bool ShouldSwapJoinRefusalDialog(bool online, uint32_t lr, uint32_t r3, uint32_t
   if (lr != kLrApplyMessageToWidgets) return false;
   if (r3 != 1u || r4 != 20u) return false;
   return current_page == kJoinNoticePageAddr || current_page == kJoinSearchLostNoticePageAddr;
+}
+
+std::vector<uint8_t> QuickMatchResults(std::span<const uint8_t> results, const std::function<bool(uint64_t)>& invited) {
+  // XSESSION_INFO first (the sid leads it), then the open public slots at +0x44 and the open private ones at +0x48.
+  const auto number = [](std::span<const uint8_t> be) {
+    uint64_t v = 0;
+    for (const uint8_t b : be) v = v << 8 | b;
+    return v;
+  };
+  std::vector<uint8_t> kept;
+  for (size_t at = 0; at + kSearchResultBytes <= results.size(); at += kSearchResultBytes) {
+    const std::span<const uint8_t> e = results.subspan(at, kSearchResultBytes);
+    if (number(e.subspan(0x44, 4)) != 0 || (number(e.subspan(0x48, 4)) != 0 && invited(number(e.first(8)))))
+      kept.insert(kept.end(), e.begin(), e.end());
+  }
+  return kept.empty() ? std::vector<uint8_t>(results.begin(), results.end()) : kept;
 }
 
 }  // namespace doa4::rpo

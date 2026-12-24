@@ -469,7 +469,7 @@ float FriendsTab::WidestRow(const friends_view::View& view) {
       text(kNoFriendsYet),
       row({button("Friends (100/100)"), button("Requests (50)"), button("Add"), button("Options")}),
       row({button("Invite all online"), text("No online friends to invite.")}),
-      row({text("PlayerName12345"), text("DOA Online Lobby (8/8, Private slots only)"), button("Join"),
+      row({text("PlayerName12345"), text("DOA Online Lobby (8/8, No public slots free)"), button("Join"),
            button("Invite"), button("Sure? Remove")}) +
           st.CellPadding.x * 6,
       row({button("Accept all"), button("Decline all")}),

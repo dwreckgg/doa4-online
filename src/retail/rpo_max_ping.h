@@ -5,7 +5,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -142,16 +144,25 @@ class CreateLobbyMaxPingMenuState {
 std::vector<uint8_t> EncodeUtf16BeNullTerminated(std::string_view text, size_t max_chars = 255);
 std::vector<uint8_t> FormatPingRefusalUtf16Be(uint16_t measured_rtt_ms, uint16_t max_ping_ms, size_t max_chars = 255);
 
-// A refused join the player is told the reason of: no public slot was free, or the ping over the lobby's limit.
+// A refused join the player is told the reason of: no public slot was free, no slot at all for a player with an
+// invitation (it opens the private ones too), or the ping over the lobby's limit.
 struct JoinRefusal {
   uint16_t measured_rtt_ms = 0xFFFF;
   uint16_t max_ping_ms = 0;
   bool no_public_slot = false;
+  bool lobby_full = false;
   bool operator==(const JoinRefusal&) const = default;
 };
 std::vector<uint8_t> FormatJoinRefusalUtf16Be(const JoinRefusal& refusal, size_t max_chars = 255);
 
 // Returns true iff a sub_823B2578 call is a DOA ONLINE join-failure dialog that may consume TakeJoinRefusal().
 bool ShouldSwapJoinRefusalDialog(bool online, uint32_t lr, uint32_t r3, uint32_t r4, uint32_t current_page);
+
+// Quick Match offers the first of the game's search results only. `results` is the game's own array (kSearchResultBytes
+// each, big-endian) after its ping prune and its sort by ping; the answer is the entries to keep, in order: those this
+// player can enter, or all when there is none. The open slots are the fields the game shows (and sorts by); a free
+// private slot counts when `invited` says this player holds an invitation to that sid.
+inline constexpr size_t kSearchResultBytes = 0x88;
+std::vector<uint8_t> QuickMatchResults(std::span<const uint8_t> results, const std::function<bool(uint64_t)>& invited);
 
 }  // namespace doa4::rpo

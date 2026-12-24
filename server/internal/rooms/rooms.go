@@ -30,8 +30,10 @@ import (
 	"d4ro/internal/wire"
 	"io"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -403,24 +405,27 @@ func (t *Table) CreateWhy(host Member, addrKey string, sid [8]byte, pub, priv ui
 // Search lists up to max rooms of the asker's build that the asker is not in
 // and that have a public slot, taken or not (the user's rule, 2026-12-23): those
 // the asker can enter now first, then the others, each group oldest first, so a
-// full room never takes a free one's place in the list. Returned Listing.Record
-// carries rewritten live slot counts when the stored record decodes cleanly.
+// full room never takes a free one's place in the list. A client whose Quick
+// Match would offer a full one (freeOnly) gets those with a free public slot
+// only. Returned Listing.Record carries rewritten live slot counts when the
+// stored record decodes cleanly.
 func (t *Table) Search(asker uint32, build string, max int) []Listing {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	if max <= 0 {
 		return nil
 	}
-	now := t.now()
+	now, onlyFree := t.now(), freeOnly(build)
 	rs := make([]*room, 0, len(t.bySid))
 	var full []*room
 	for _, r := range t.bySid {
 		if r.hostAbsent || r.build != build || r.pubSlots == 0 || r.has(asker) {
 			continue
 		}
-		if len(r.members) < int(r.effectiveCap) && (r.filledPub() < int(r.pubSlots) || r.hasValidInvite(asker, now)) {
+		switch room := len(r.members) < int(r.effectiveCap); {
+		case room && r.filledPub() < int(r.pubSlots), room && !onlyFree && r.hasValidInvite(asker, now):
 			rs = append(rs, r)
-		} else {
+		case !onlyFree:
 			full = append(full, r)
 		}
 	}
@@ -435,6 +440,23 @@ func (t *Table) Search(asker uint32, build string, max int) []Listing {
 		out = append(out, r.listing())
 	}
 	return out
+}
+
+// freeOnly reports a released client up to 0.4.45: its game sorts the list by
+// ping again and Quick Match offers the first room, full or not; later clients
+// leave the full ones out there. A release's build id is its three numbers; any
+// other id is not a release's and counts as later.
+func freeOnly(build string) bool {
+	parts := strings.Split(build, ".")
+	v := make([]uint64, len(parts))
+	for i, p := range parts {
+		n, err := strconv.ParseUint(p, 10, 32)
+		if err != nil {
+			return false
+		}
+		v[i] = n
+	}
+	return len(v) == 3 && slices.Compare(v, []uint64{0, 4, 45}) <= 0
 }
 
 // Join adds m to the room sid. Statuses: 0, 2 (another build), 3, 4, 5.
