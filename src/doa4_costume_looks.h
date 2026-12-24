@@ -117,7 +117,8 @@ inline uint32_t SmokeMove(uint32_t first, uint32_t last, int set) {
 }
 
 // The same for an animation under way: only the big sheets that stay round her, whose pictures stay two frames each. A
-// single puff keeps the colour it began with.
+// single puff keeps the colour it began with, but for the game's rare one (sub_82735E18, kind 1: pictures 31 to 60, round
+// and round): it passes the same test and changes over in flight too.
 inline uint32_t SheetMove(const GuestBytes& g, uint32_t anim, const Look& look, uint32_t frame) {
   if (g.ReadBe32(anim + 12) != 2 || g.ReadBe32(anim + 32) != 2) return 0;
   return SmokeMove(g.ReadBe32(anim + 24), g.ReadBe32(anim + 28) - 1, SmokeSetAt(look, frame, (anim >> 4) % 3));

@@ -48,6 +48,7 @@
 #include "../../src/doa4_file_rows.h"
 #include "../../src/doa4_gamefiles.h"
 #include "../../src/doa4_suits_picks.h"
+#include "../../src/retail/rpo_costume_gate.h"
 #include "../../src/doa4_tweaks.h"
 #include "../../src/doa4_utf8.h"
 #include "costume_file_pins.h"
@@ -772,6 +773,18 @@ static void TestSlotTableValues() {
     // Any colour of the same character is short enough to be shown in its place (Load, when the stand-in cannot be served).
     for (size_t c = 0; c < kFirstArt; ++c) CHECK(t[c].character != t[i].character || t[c].size <= t[i].size);
   }
+  // Santa and the tree are the two whose model is changed (the hat, the presents). Load lends a file only to a slot of the
+  // same character that is at least as long: each such slot has the .cat file that model goes with.
+  int could_be_lent = 0;
+  for (const Slot changed : {Slot::kSpartanSanta, Slot::kSpartanTree}) {
+    const SlotDef& from = t[size_t(changed)];
+    for (const SlotDef& to : t) {
+      if (to.slot == from.slot || to.character != from.character || from.size > to.size) continue;
+      ++could_be_lent;
+      CHECK(to.cat_file == from.cat_file);
+    }
+  }
+  CHECK(could_be_lent == 1);  // the tree's for Santa: 19101696 bytes in 19195904; Santa's file is the longest of all
   // F19: no slot's character has a costume box (CarrySuits matches a box by its list-pointer patch kCostumeList + 4c).
   std::set<int> box_characters;
   for (const doa4::tweaks::Tweak& tw : doa4::tweaks::AllTweaks()) {
@@ -1368,6 +1381,112 @@ static std::vector<size_t> InOrder(size_t n) {
   for (size_t i = 0; i < n; ++i) out[i] = i;
   return out;
 }
+// ---- our nineteen beside every swimsuit there is --------------------------------------------------------------------------
+
+// The 367 swimsuits of the converter's table (suits::picks::kRows) as the outfits that an import of all of them gives: one for
+// each girl and design, a body for each colour, her retail head part or none. The files' names, sizes and SHA-1s are made up.
+struct AllSwimsuits {
+  std::vector<doa4::suits::Suit> suits = doa4::suits::PickSuits();
+  std::vector<library::CheckedOutfit> outfits;
+  std::map<uint32_t, std::vector<library::HeadPair>> heads;
+  AllSwimsuits() {
+    uint64_t n = 0;
+    const auto file = [&n](const std::string& name) {
+      char sha1[41];
+      std::snprintf(sha1, sizeof sha1, "%040llx", static_cast<unsigned long long>(++n));
+      return library::File{name, 1, sha1};
+    };
+    std::map<std::string, size_t> at;
+    for (const doa4::suits::Suit& s : suits) {
+      if (s.part_tpr != doa4::suits::kNoPart) heads[s.character] = {{s.part_tpr, s.part_cat}};
+      const auto [group, is_new] = at.try_emplace(library::Doax2GroupKey(s.character, s.design), outfits.size());
+      if (is_new) {
+        library::Outfit& o = outfits.emplace_back().outfit;
+        o.character = s.character, o.label = s.design, o.source = "doax2_suits", o.underwear = 1, o.colour_rows = true;
+      }
+      library::Outfit& o = outfits[group->second].outfit;
+      const std::string stem = std::to_string(s.character) + "_" + s.design + "_" + std::to_string(s.colour);
+      const library::File tpr = file(stem + ".tpr"), cat = file(stem + ".cat");
+      o.bodies.push_back({tpr, cat});
+      library::PartRef part;
+      part.kind = s.part_tpr == doa4::suits::kNoPart ? library::PartRef::Kind::kNone : library::PartRef::Kind::kRetail;
+      o.parts.push_back(part);
+    }
+    for (library::CheckedOutfit& o : outfits) o.outfit.identity = library::Identity(o.outfit);
+  }
+};
+
+// All of them in one list through the program's own order, rows and file numbers; with the game's tables (g_image) through
+// Apply and the list of costumes that goes to the other PC in DOA ONLINE as well.
+static void TestBesideAllSwimsuits() {
+  World w;
+  FakeGuest planted = PlantedGuest();
+  const Status colours = Load(TestSlots(), w.colours, w.game, planted.guest);
+  CHECK(colours.usable);
+  const AllSwimsuits all;
+  CHECK(all.suits.size() == 367 && all.outfits.size() == 113);
+
+  const library::Layout layout = library::Order(LibraryEntries(colours), {}, all.outfits);
+  CHECK(layout.list.size() == kSlotCount + 113 && layout.refused.empty());
+  const std::vector<costumes::Extra> rows = layout.TableRows([&all](uint32_t c) {
+    const auto it = all.heads.find(c);
+    return it == all.heads.end() ? std::vector<library::HeadPair>{} : it->second;
+  });
+  CHECK(rows.size() == layout.list.size());
+  // The files of our own, numbered from 1640 on: one for each slot (its .cat is the game's), two for each swimsuit.
+  std::map<uint32_t, int> uses;
+  for (const costumes::Extra& row : rows) {
+    if (row.records.empty()) {
+      ++uses[row.body_tpr];
+    } else {
+      for (const costumes::ExtraRecord& r : row.records) ++uses[r.body_tpr], ++uses[r.body_cat];
+    }
+  }
+  CHECK(uses.size() == kSlotCount + 2 * 367);
+  CHECK(std::all_of(uses.begin(), uses.end(), [](const auto& u) { return u.second == 1; }));
+  CHECK(!uses.empty() && uses.begin()->first == 1640 && uses.rbegin()->first < 1640 + layout.NumberCount());
+  CHECK(1640 + layout.NumberCount() <= 65536);
+  // A match process serves both from the game's own numbers instead: no swimsuit has one of the slots'.
+  std::set<uint32_t> of_suits;
+  for (const doa4::suits::Suit& s : all.suits) of_suits.insert(s.body_tpr), of_suits.insert(s.body_cat);
+  CHECK(of_suits.size() == 2 * 367);
+  for (const SlotDef& d : Slots()) CHECK(!of_suits.contains(d.tpr_file));
+
+  if (!g_image) return;
+  FakeGuest g = ImageGuest();
+  doa4::rpo::gate::RetailMax before;
+  before.count = uint8_t(costumes::kCharCount);
+  for (uint32_t c = 0; c < costumes::kCharCount; ++c) before.by_character[c] = g.guest.Read(costumes::kMaxTable + c);
+  const costumes::ApplyResult r = costumes::ApplyExcept(g.guest, g.alloc, rows, {}, costumes::kMaxCostumesLimit,
+                                                        /*bounded_records=*/true, layout.YieldingKeys());
+  CHECK(r.applied.size() == rows.size() && r.refused.empty() && r.errors.empty());
+  // Each character's slots in the table's order are her costumes: Alpha COS. 2 to 12, Spartan COS. 8 to 15.
+  std::map<std::string, uint32_t> cos_of;
+  for (const costumes::Applied& a : r.applied) cos_of[a.label] = a.costume + 1;
+  uint32_t alpha_cos = 2, spartan_cos = 8;
+  for (const SlotDef& d : Slots()) CHECK(cos_of[std::string("colour ") + d.name] == (d.character == 16 ? alpha_cos++ : spartan_cos++));
+  CHECK(alpha_cos == 13 && spartan_cos == 16);
+  // The list for the other PC, as the app makes it of the applied rows (dead_or_alive_4_app.h, LocalAppliedItem). Alpha is
+  // not in it; the game's own four additions are.
+  const std::vector<size_t> row_of = AppliedRows(rows, r.applied);
+  std::vector<doa4::rpo::gate::LocalAppliedItem> items;
+  for (size_t i = 0; i < r.applied.size() && i < row_of.size() && row_of[i] < layout.list.size(); ++i) {
+    const costumes::Applied& a = r.applied[i];
+    const library::Entry& e = layout.list[row_of[i]];
+    doa4::rpo::gate::LocalAppliedItem item;
+    item.character = uint8_t(a.character), item.costume = a.costume, item.model = a.model, item.replaced = a.replaced;
+    item.identity = e.outfit ? e.outfit->identity : e.costume.identity;
+    if (e.outfit) item.underwear = uint8_t(e.outfit->underwear), item.rows = uint8_t(e.outfit->parts.size());
+    items.push_back(item);
+  }
+  const doa4::rpo::catalog::Catalog catalog = doa4::rpo::gate::BuildLocalCatalog(before, {true, true, true}, items);
+  CHECK(catalog.entries.size() == 113 + 8 + 4);
+  const std::vector<uint8_t> sent = doa4::rpo::catalog::Encode(catalog);  // empty when it is too long to send
+  CHECK(!sent.empty() && sent.size() < 32768);
+  std::printf("  beside all swimsuits: %zu costumes, file numbers to %llu, %zu bytes for the other PC\n", r.applied.size(),
+              static_cast<unsigned long long>(1639 + layout.NumberCount()), sent.size());
+}
+
 static void TestLibraryRowsOnImage() {
   World w;
   FakeGuest planted = PlantedGuest();
@@ -3938,9 +4057,11 @@ int main() {
   TestLibraryEntriesNotUsable();
   TestLobbyOutcome();
   TestAppliedRows();
+  TestBesideAllSwimsuits();  // without the game's tables; once more with them below
 
   if (image) {
     g_image = &*image;
+    TestBesideAllSwimsuits();
     TestSlotTableOnImage();
     TestSourcesOnImage();
     TestNotInstalledNoRecords();

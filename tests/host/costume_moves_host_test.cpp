@@ -1383,6 +1383,93 @@ void who_wears_what() {
   CHECK(ModelIn(m.Guest(), 1) == 12);
 }
 
+// What the hooks of Alpha's looks ask for, by who is in a model slot. Slot 0: Rudolph, 1: Tree Lights, 2: her red one, 3: a
+// Spartan with the model number of Rudolph.
+struct LooksWorn : Memory {
+  Wardrobe w;
+  LooksWorn() {
+    w.alpha[12] = Slot::kAlphaRudolph, w.alpha[11] = Slot::kAlphaTreeLights, w.alpha[2] = Slot::kAlphaRed;
+    w.spartan[12] = Slot::kSpartanTree;
+    Load(0, 16, 12), Load(1, 16, 11), Load(2, 16, 2), Load(3, 18, 12);
+  }
+  void Load(uint32_t slot, uint8_t character, uint8_t model) {
+    bytes[0x830ADBEC + 44 * slot + 5] = character, bytes[0x830ADBEC + 44 * slot + 6] = model;
+  }
+  void Frame(uint32_t frame) { Put(0x831013E4, frame); }
+};
+
+void looks_new_smoke() {
+  g_group = "looks_new_smoke";
+  LooksWorn m;
+  constexpr uint32_t kAnim = 0x83200000;
+  const auto move = [&](uint32_t slot, uint32_t first, uint32_t last) {
+    m.Put(kAnim + 8, slot);
+    return int32_t(NewSmokeMove(m.w, m.Guest(), kAnim, first, last));
+  };
+  // Rudolph: 132 frames a colour, held for 45 %, the smoke sets 0 1 2 3 3. New smoke changes over half way through the fade:
+  // 132 * (0.45 + 0.55 / 2) = 95.7. (Asker 0 would do it at 132 * (0.45 + 0.55 * 0.3264) = 83.1, asker 2 at 108.3.)
+  m.Frame(95);
+  CHECK(move(0, 1, 30) == 0);
+  CHECK(move(0, 31, 60) == -30);
+  m.Frame(96);
+  CHECK(move(0, 1, 30) == 30);
+  CHECK(move(0, 31, 60) == 0);
+  // Tree Lights in the same frame are at the start of their second colour: 96 frames each, the sets 0 3 1 2.
+  CHECK(move(1, 1, 30) == 90);
+  // Anyone else keeps the pictures the game gives.
+  CHECK(move(2, 1, 30) == 0);
+  CHECK(move(3, 1, 30) == 0);
+  CHECK(move(4, 1, 30) == 0);
+}
+
+void looks_ribbon() {
+  g_group = "looks_ribbon";
+  LooksWorn m;
+  // The first trail word says whose ribbon it is; the other three say another slot.
+  const auto colour = [&](uint32_t slot, float fade) {
+    m.Put(0x83028B6C, slot), m.Put(0x8302907C, 0), m.Put(0x83029078, 0), m.Put(0x82FE055C, 0);
+    m.Put(0x8357AEAC, std::bit_cast<uint32_t>(fade));  // the last constant colour's fourth word
+    return RibbonColour(m.w, m.Guest());
+  };
+  // Tree Lights' first outline 0.90 0.12 0.12: the largest at full strength, the others 1.15 * 0.12 / 0.90 of 255 = 39.
+  m.Frame(0);
+  CHECK(colour(1, 1.0f) == 0xFFFF2727);
+  CHECK(colour(1, 0.5f) == 0xFF931414);  // 1.15 / 2 of 255 = 147, and 20
+  m.Frame(96);                           // the second: 0.80 0.50 0.08
+  CHECK(colour(1, 1.0f) == 0xFFFFB71D);
+  // Rudolph's trail has its colour in the file: drawn as ever. So has everyone else's.
+  CHECK(colour(0, 1.0f) == 0);
+  CHECK(colour(2, 1.0f) == 0);
+  CHECK(colour(3, 1.0f) == 0);
+  CHECK(colour(0xFFFFFFFF, 1.0f) == 0);  // the word after a reset
+}
+
+void looks_antlers() {
+  g_group = "looks_antlers";
+  LooksWorn m;
+  const auto put = [&m](uint32_t at, float v) { m.Put(at, std::bit_cast<uint32_t>(v)); };
+  // Player 1's joints from 0 to 1.4 to the side, 4 in front of a plain camera; her head 1 up, without a turn (its antlers all
+  // in one point). Player 0 has no pose, so nothing of hers is in front of the camera.
+  put(0x830335F0, 1.0f), put(0x830335F0 + 5 * 4, 1.0f), put(0x830335F0 + 11 * 4, 1.0f);
+  for (uint32_t k = 0; k < 15; ++k) put(0x83032938 + 0x200 + k * 16, 0.1f * float(k)), put(0x83032938 + 0x200 + k * 16 + 8, 4.0f);
+  put(0x8302F090 + 0x800 + 0x40 + 3 * 16 + 4, 1.0f), put(0x8302F090 + 0x800 + 0x40 + 3 * 16 + 8, 4.0f);
+  const auto zoom = [&](uint32_t player, uint8_t slot) {
+    m.bytes[0x83033B40 + 156 * player + 33] = slot;
+    return ZoomForAntlers(m.w, m.Guest(), player);
+  };
+  // The box is 0.35 wide and 0.25 high: 0.85 / 0.35 and 0.85 / 0.25, its middle moved to the picture's.
+  const auto rudolph = zoom(1, 0);
+  const auto near = [](float a, double b) { return std::abs(double(a) - b) < 1e-5; };
+  CHECK(rudolph && near(rudolph->scale[0], 0.85 / 0.35) && near(rudolph->scale[1], 3.4) && near(rudolph->shift[0], -0.425) &&
+        near(rudolph->shift[1], 0.425));
+  // Without a nose there are no antlers: the game's own numbers stay.
+  CHECK(!zoom(1, 1));
+  CHECK(!zoom(1, 2));
+  CHECK(!zoom(1, 3));
+  // It is the player's pose, not the slot's: Rudolph on player 0, who is not to be seen.
+  CHECK(!zoom(0, 0));
+}
+
 // A loaded file as the game holds it, with a hat (buffers 2 and 4), two bulb meshes (1 and 3) and four presents (objects
 // 5 to 8). Its buffers lie at physical addresses, the last one at a plain one.
 constexpr uint32_t kFile = 0x40200000, kBuffers = 5;
@@ -1534,6 +1621,9 @@ int main() {
   presents_there();
   draw_side();
   who_wears_what();
+  looks_new_smoke();
+  looks_ribbon();
+  looks_antlers();
   places_found();
   places_refused();
   places_of_the_pack();

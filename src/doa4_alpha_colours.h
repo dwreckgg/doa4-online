@@ -262,9 +262,10 @@ inline void TrailAfter(const GuestBytes& g, uint32_t packed, std::array<TrailSta
 void NoteFighterRow(uint32_t player, const Saved& s);
 
 // ---- the hook thread check ----
-// The session's sync check hashes guest memory in the frame hook (np::OnFrame). The words the three sites below write
-// (the body hook, the trail hook, the select panel's pass) are safe from it only while each site runs on the frame
-// hook's thread: then a write and its putting back happen between two hashes. So each site, at every call, compares its
+// The session's sync check hashes guest memory in the frame hook (np::OnFrame). The words the sites write (every caller of
+// CheckHookThread: the body and trail hooks, the select panel's pass, the teleport light, and the smoke, ribbon, nose and
+// outline hooks of doa4_costume_moves_hooks.cpp) are safe from it only while each site runs on the frame hook's thread:
+// then a write and its putting back happen between two hashes. So each site, at every call, compares its
 // thread with the frame hook's and says so in the log: once that it is the same thread, and once, at whatever later
 // call it first happens, that it is not. Log only: the hook goes on either way.
 
@@ -275,7 +276,7 @@ inline HookThread JudgeHookThread(uint64_t frame_thread, uint64_t this_thread) {
   return frame_thread == this_thread ? HookThread::kFrameThread : HookThread::kOtherThread;
 }
 // The calling thread's number: 1, 2, 3, ... in the order threads first ask, the same at every call on one thread, never
-// 0, never given to two threads of the process. The frame hook and the three sites all take their thread's from here.
+// 0, never given to two threads of the process. The frame hook and every site take their thread's from here.
 inline uint64_t ThreadNumber() {
   static std::atomic<uint64_t> next{1};
   thread_local const uint64_t mine = next.fetch_add(1, std::memory_order_relaxed);
@@ -309,7 +310,7 @@ inline HookNote NoteHookSite(HookSite& site, uint64_t frame_thread) {
   }
   return HookNote::kNone;
 }
-// The site's check and its log line (defined in doa4_alpha_colours_hooks.cpp; the select hooks call it too): the frame
+// The site's check and its log line (defined in doa4_alpha_colours_hooks.cpp; the other sites call it too): the frame
 // hook's thread number from np::FrameHookThread, then "[doa4][COLOURS] hook thread check: <name> on the frame hook's
 // thread (frame <n>, hook <n>)" or the WARN "[doa4][COLOURS] SYNC-RISK: <name> ran on another thread than the frame
 // hook (frame <n>, hook <n>)".

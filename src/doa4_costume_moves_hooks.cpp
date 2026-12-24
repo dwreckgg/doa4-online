@@ -25,7 +25,8 @@
 //   sub_8245D538  draws her body and outline, and
 //   sub_8245C8D0  works out there how her outline's picture is enlarged: with the antlers in it.
 // What a hook changes for the time of a call of the game (the ribbon's blend, the body colour, the outline's zoom) it puts
-// back when that call returns. None of these calls gives way to another fiber.
+// back when that call returns. No direct call in these functions gives way to another fiber; calls by pointer were not
+// followed.
 //
 // A rewind: the driver's cut and load are at the frame's head (np_session.cpp, sub_824F4498), so the saved state and the
 // saved memory are both from after the last frame's hooks and before this one's. What this file keeps besides the state
@@ -371,23 +372,11 @@ bool LooksInstalled() { return g_looks_installed.load(std::memory_order_acquire)
 // The marks of the hook thread check (doa4_alpha_colours.h), one for each place that writes the game's memory.
 ac::HookSite g_puff_site, g_sheet_site, g_ribbon_site, g_nose_site, g_outline_site;
 
-// The look of the model in this slot, null for anyone else.
-const Look* LookIn(const GuestBytes& guest, uint32_t slot) {
-  const colour_costumes::Slot* const costume = WornBy(g_wardrobe, guest, slot);
-  return costume ? costume_looks::LookFor(*costume) : nullptr;
-}
-
-// What to add to the pictures first..last that an animation is being given.
-uint32_t NewSmokeMove(uint8_t* base, uint32_t anim, uint32_t first, uint32_t last) {
-  const Look* const look = LookIn(Guest(base), REX_LOAD_U32(anim + 8));
-  return look ? costume_looks::SmokeMove(first, last, costume_looks::SmokeSetAt(*look, REX_LOAD_U32(kFrameCounter), 1)) : 0;
-}
-
 void MovePuff(uint8_t* base, uint32_t anim) {
   const uint32_t slot = REX_LOAD_U32(anim + 8), drawn = REX_LOAD_U32(anim + 16);
   const uint32_t picture = costume_looks::PuffPicture(REX_LOAD_U32(anim + 24), drawn);
   const GuestBytes guest = Guest(base);
-  if (picture == drawn || !LookIn(guest, slot)) return;
+  if (picture == drawn || !LookIn(g_wardrobe, guest, slot)) return;
   ac::CheckHookThread("smoke puff hook", g_puff_site);
   REX_STORE_U32(anim + 16, picture);
   REX_STORE_U32(anim, costume_looks::PictureAt(guest, FileIn(guest, slot), picture));
@@ -395,7 +384,7 @@ void MovePuff(uint8_t* base, uint32_t anim) {
 
 void MoveSheet(uint8_t* base, uint32_t anim) {
   const GuestBytes guest = Guest(base);
-  const Look* const look = LookIn(guest, REX_LOAD_U32(anim + 8));
+  const Look* const look = LookIn(g_wardrobe, guest, REX_LOAD_U32(anim + 8));
   const uint32_t move = look ? costume_looks::SheetMove(guest, anim, *look, REX_LOAD_U32(kFrameCounter)) : 0;
   if (!move) return;
   ac::CheckHookThread("smoke sheet hook", g_sheet_site);
@@ -404,15 +393,6 @@ void MoveSheet(uint8_t* base, uint32_t anim) {
 
 constexpr uint32_t kStates = 0x83579C28, kDevice = kStates + 60;  // the game's render states, and the device they are for
 constexpr uint32_t kBlendConstant = 0x44, kSourceBlend = 0x48, kByConstant = 12;
-constexpr uint32_t kRibbonFade = 0x8357A970 + 1328 + 12;  // the fourth word of the constant colour that was sent last
-
-// The blend constant for the ribbon about to be drawn, 0 for one that is drawn as ever. The game has just written whose
-// it is into the first trail word (sub_8234C2B8, the only caller).
-uint32_t RibbonColour(uint8_t* base) {
-  const Look* const look = LookIn(Guest(base), REX_LOAD_U32(ac::kTrailWords[0]));
-  if (!look || !look->tint) return 0;
-  return costume_looks::TrailColour(costume_looks::RowAt(*look, REX_LOAD_U32(kFrameCounter)), LoadF(base, kRibbonFade));
-}
 
 // The ribbon's picture is multiplied by its alpha, in which the shader has put its fade: by the blend constant instead.
 void DrawRibbon(PPCContext& ctx, uint8_t* base, uint32_t colour) {
@@ -498,9 +478,7 @@ class OutlineZoom {
   // After the game's own numbers for this player.
   void AddAntlers(uint32_t player) {
     const GuestBytes guest = Guest(base_);
-    const Look* const look = LookIn(guest, ac::SlotForPlayer(guest, player));
-    if (!look || !look->nose) return;
-    const std::optional<costume_looks::Zoom> zoom = costume_looks::ZoomWithAntlers(guest, player);
+    const std::optional<costume_looks::Zoom> zoom = ZoomForAntlers(g_wardrobe, guest, player);
     if (!zoom) return;
     ac::CheckHookThread("outline hook", g_outline_site);
     uint8_t* const base = base_;
@@ -619,7 +597,8 @@ REX_HOOK_RAW(sub_82334FE8) {
 REX_HOOK_RAW(sub_82736BA8) {
   if (cm::LooksInstalled()) {
     const uint32_t first = ctx.r4.u32, last = ctx.r5.u32;
-    if (const uint32_t move = cm::NewSmokeMove(base, ctx.r3.u32, first, last)) ctx.r4.u64 = first + move, ctx.r5.u64 = last + move;
+    const uint32_t move = cm::NewSmokeMove(cm::g_wardrobe, cm::Guest(base), ctx.r3.u32, first, last);
+    if (move) ctx.r4.u64 = first + move, ctx.r5.u64 = last + move;
   }
   __imp__sub_82736BA8(ctx, base);
 }
@@ -636,7 +615,7 @@ REX_HOOK_RAW(sub_82737318) {
 }
 
 REX_HOOK_RAW(sub_8234C188) {
-  const uint32_t colour = cm::LooksInstalled() ? cm::RibbonColour(base) : 0;
+  const uint32_t colour = cm::LooksInstalled() ? cm::RibbonColour(cm::g_wardrobe, cm::Guest(base)) : 0;
   if (colour) {
     cm::DrawRibbon(ctx, base, colour);
   } else {

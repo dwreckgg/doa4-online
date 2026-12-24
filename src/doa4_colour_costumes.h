@@ -116,7 +116,9 @@ struct LoadedSlot {
   bool stand_in = false;                   // not its own file: its stand-in entry, or another slot's file
 };
 struct Status {
-  bool usable = false;             // every slot has bytes (its file, or its stand-in), as many as its size: the slots may be installed
+  // Every slot has bytes, as many as its size: its own file, its stand-in, or a file lent by another slot of its character.
+  // Then the slots may be installed.
+  bool usable = false;
   std::vector<LoadedSlot> slots;   // the table's order (empty for a Status that was never loaded)
   std::vector<std::string> notes;  // one line per grain that degraded
   std::string Summary() const;

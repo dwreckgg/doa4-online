@@ -187,7 +187,7 @@ worker_fast | tests/host/worker_fast_host_test.cpp | -march=x86-64-v2 -mno-fma -
 !accconv | other: multi-step build (11 compile lines)
 !accconv_job | other: multi-step build (9 compile lines)
 !achievements | other: multi-step build (2 compile lines)
-!colour_costumes | windows header: tests/host/colour_costumes_host_test.cpp:59 windows.h
+!colour_costumes | windows header: tests/host/colour_costumes_host_test.cpp:60 windows.h
 !colourgen | other: multi-step build (8 compile lines)
 !costume_art | other: multi-step build (2 compile lines)
 !costume_moves | other: multi-step build (2 compile lines)

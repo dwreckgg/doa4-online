@@ -21,8 +21,10 @@
 #include <utility>
 #include <vector>
 
+#include "doa4_alpha_colours.h"
 #include "doa4_colour_costumes.h"
 #include "doa4_costume_art.h"
+#include "doa4_costume_looks.h"
 #include "doa4_costume_moves.h"
 #include "doa4_costumes.h"
 #include "doa4_guest.h"
@@ -62,6 +64,42 @@ inline const colour_costumes::Slot* WornBy(const Wardrobe& w, const GuestBytes& 
   if (character != kAlpha && character != kSpartan) return nullptr;
   const auto& slot = (character == kAlpha ? w.alpha : w.spartan)[ModelIn(g, model_slot)];
   return slot ? &*slot : nullptr;
+}
+
+// ---- Alpha's looks that change colour: what the hooks ask for whoever is in a model slot ----
+
+// The look of the model in this slot, null for anyone else.
+inline const costume_looks::Look* LookIn(const Wardrobe& w, const GuestBytes& g, uint32_t model_slot) {
+  const colour_costumes::Slot* const costume = WornBy(w, g, model_slot);
+  return costume ? costume_looks::LookFor(*costume) : nullptr;
+}
+
+// What to add to the pictures first..last that an animation is being given. New smoke changes over as asker 1 does, half
+// way through the fade.
+inline uint32_t NewSmokeMove(const Wardrobe& w, const GuestBytes& g, uint32_t anim, uint32_t first, uint32_t last) {
+  const costume_looks::Look* const look = LookIn(w, g, g.ReadBe32(anim + 8));
+  if (!look) return 0;
+  return costume_looks::SmokeMove(first, last, costume_looks::SmokeSetAt(*look, g.ReadBe32(costume_looks::kFrameCounter), 1));
+}
+
+inline constexpr uint32_t kRibbonFade = 0x8357A970 + 1328 + 12;  // the fourth word of the constant colour that was sent last
+
+// The blend constant for the ribbon about to be drawn, 0 for one that is drawn as ever: only a look with `tint` has a trail
+// that is grey in its file. The game has just written whose ribbon it is into the first trail word (sub_8234C2B8, the only
+// caller).
+inline uint32_t RibbonColour(const Wardrobe& w, const GuestBytes& g) {
+  const costume_looks::Look* const look = LookIn(w, g, g.ReadBe32(alpha_colours::kTrailWords[0]));
+  if (!look || !look->tint) return 0;
+  return costume_looks::TrailColour(costume_looks::RowAt(*look, g.ReadBe32(costume_looks::kFrameCounter)),
+                                    std::bit_cast<float>(g.ReadBe32(kRibbonFade)));
+}
+
+// How the outline's picture of this player is enlarged with her antlers in it; nullopt for one without antlers: whoever has
+// a nose has antlers.
+inline std::optional<costume_looks::Zoom> ZoomForAntlers(const Wardrobe& w, const GuestBytes& g, uint32_t player) {
+  const costume_looks::Look* const look = LookIn(w, g, alpha_colours::SlotForPlayer(g, player));
+  if (!look || !look->nose) return std::nullopt;
+  return costume_looks::ZoomWithAntlers(g, player);
 }
 
 // ---- the loaded file ----
