@@ -71,6 +71,9 @@ struct Instance {
   uint32_t sec4_checked_ptr=0;
   uint8_t sec4_kind=0;  // 0=unchecked, 1=valid_proxy, 2=extruded_prism, 3=empty
   std::vector<uint32_t> paired_hair_infos;  // Relocated ObjInfo addresses of paired two-layer hair (MAIN + ALT)
+  uint32_t visor_tx_base_idx=UINT32_MAX,visor_tx_base_desc=0;
+  uint32_t visor_tx_env_idx=UINT32_MAX,visor_tx_env_desc=0;
+  std::vector<uint32_t> visor_reflect_submeshes;  // Sorted guest addresses of Ayane C20 visor submeshes using sh=12
 };
 struct Package {
   std::vector<std::string> names;  // every PackageFiles entry that named this model with these role files
@@ -122,6 +125,9 @@ uint64_t eye_morph_sanitizations=0;         // DOA4 Online: DOA2U/DOA3 APA[1] cl
 uint64_t eyelash_blend_fixes=0;             // DOA4 Online (issue #63): DOA2U route-5 eyelash blend/pass fixes
 uint64_t kasumi_c14_dress_material_fixes=0; // DOA4 Online: Kasumi DOA2U C14 unscaled blue dress ambient/specular fixes
 uint64_t paired_hair_alpharef_fixes=0;      // DOA4 Online: paired two-layer DOA2U hair MAIN ALPHAREF fixes
+uint64_t ayane_c20_visor_fixes=0;           // DOA4 Online (issue #77): Ayane DOA2U C20 visor reflection fixes
+uint64_t ayane_c20_visor_material_fixes=0;  // DOA4 Online (issue #77): Ayane DOA2U C20 visor material fixes
+uint64_t ayane_c20_visor_shader_bindings=0; // DOA4 Online (issue #77): Ayane DOA2U C20 sh=12 visor shader binds
 // Snapshot of active bound DOA2U resource ranges and paired two-layer hair ObjInfo pointers for Pass-8 draw ordering.
 // Rebuilt under registry_mutex -> pass8_sort_mutex on bind/retire; read under pass8_sort_mutex in AdjustPass8SortKeys.
 struct Pass8SortState {
@@ -403,6 +409,280 @@ uint32_t fix_paired_hair_alpha_ref(uint8_t* base,uint32_t resource,uint32_t byte
   }
   return patched;
 }
+// DOA4 Online (issue #77): Ayane's DOA2U Costume 20 (aya18) originally rendered live stage reflections into its helmet
+// visor and forearm strips via OG Xbox .cat opcode 13 (overwriting src_tex[19] each frame using src_tex[22] as a 64 KB
+// D24S8 scratch depth buffer). Team Ninja baked a placeholder DOA2U Beach stage image into src_tex[19] (TX2D[16] in
+// aya18-ed.tpr) and a dummy texture into src_tex[22] (TX2D[19]). Because DOA4 has no DOA2U opcode 13 handler and the
+// importer emitted plain sh=2 diffuse submeshes referencing only TX2D[16], the Beach image stayed visible on her
+// helmet visor. At bind time:
+// 1. Before sub_8277E158 marks payload read-only, match TX2D[16] and TX2D[19] by exact SHA-256 of their 128x128 RGBA8
+//    payloads and procedurally paint a cool metallic titanium visor base (TX2D[16]) and a neutral studio-chrome sphere
+//    reflection map (TX2D[19]).
+// 2. After sub_8277E158 relocates the XPR2 header, place a shared 128-byte 2-stage texture table into the zeroed header
+//    padding gap, promote the 6 visor/forearm sh=2 submeshes to 2 stages with sub+0x3C=1 (sphere-map RefMode=0, matching
+//    retail DOA4 aya05.tpr) while keeping sub+0x30=2 so planar floor/glass reflections still route through 32-byte
+//    reflect_sh1, and bind declaration-based sh12_VS + sh12_PS in material() during normal color passes.
+// 3. Neutralize the visor material (amb=0.5, diff=0.25, spec=6.9/6.9/5.92, pow=10) to DOA4 aya05's visor values
+//    (amb=1.0, diff=0.5, spec=1.99, pow=5.0) both after bind and after model_init (CAT 0x01000400 material restore).
+constexpr std::array<uint8_t,32> kAya18BeachPlaceholderHash={
+    0x16,0xde,0x6f,0x76,0x48,0xb2,0xf1,0xa4,0xf0,0xbe,0x3b,0x9d,0x45,0x53,0x32,0x08,
+    0x77,0x5b,0xdd,0x2a,0x5b,0xd3,0x8d,0xe3,0x49,0xc2,0xf1,0xf6,0xf0,0x86,0x45,0xad};
+constexpr std::array<uint8_t,32> kAya18DepthPlaceholderHash={
+    0x29,0x8e,0x18,0x39,0x44,0x5a,0x88,0xd9,0x11,0x72,0xb9,0x0c,0x67,0xfb,0xa3,0xe9,
+    0xa4,0xf2,0x96,0x97,0xbc,0x3f,0x6e,0x91,0xf3,0x11,0x22,0x15,0x32,0x6c,0xdc,0x15};
+std::array<uint8_t,32> ayane_c20_visor_base_hash=kAya18BeachPlaceholderHash;
+std::array<uint8_t,32> ayane_c20_visor_env_hash=kAya18DepthPlaceholderHash;
+
+uint8_t clamp_u8(float v) {
+  if(v<=0.0f) return 0u;
+  if(v>=255.0f) return 255u;
+  return uint8_t(v+0.5f);
+}
+void paint_ayane_c20_visor_base_rgba(uint8_t* rgba) {
+  constexpr float kPi=3.14159265358979323846f;
+  for(uint32_t y=0;y<128u;++y) {
+    const float v=(float(y)+0.5f)/128.0f;
+    const float band=std::exp(-((v-0.48f)/0.24f)*((v-0.48f)/0.24f));
+    for(uint32_t x=0;x<128u;++x) {
+      const float u=(float(x)+0.5f)/128.0f;
+      const float sheen=0.04f*std::cos((u-0.5f)*kPi);
+      const float lum=0.42f-0.10f*band+0.05f*(1.0f-v)+sheen;
+      uint8_t* px=rgba+(y*128u+x)*4u;
+      px[0]=clamp_u8(lum*0.90f*255.0f);
+      px[1]=clamp_u8(lum*0.93f*255.0f);
+      px[2]=clamp_u8(lum*1.06f*255.0f);
+      px[3]=255u;
+    }
+  }
+}
+void paint_ayane_c20_visor_env_rgba(uint8_t* rgba) {
+  constexpr float kTwoPi=6.28318530717958647692f;
+  auto smoothstep=[](float e0,float e1,float x)->float {
+    const float t=std::clamp((x-e0)/(e1-e0),0.0f,1.0f);
+    return t*t*(3.0f-2.0f*t);
+  };
+  for(uint32_t y=0;y<128u;++y) {
+    const float v=(float(y)+0.5f)/128.0f;
+    // Upper studio dome (v < 0.50), crisp dark chrome horizon band (~0.52), cool slate lower bounce (v > 0.56).
+    const float upper=1.0f-smoothstep(0.42f,0.53f,v);
+    const float lower=smoothstep(0.51f,0.62f,v);
+    const float horizon_dip=std::exp(-((v-0.525f)/0.048f)*((v-0.525f)/0.048f));
+    const float horizon_rim=std::exp(-((v-0.445f)/0.065f)*((v-0.445f)/0.065f));
+    for(uint32_t x=0;x<128u;++x) {
+      const float u=(float(x)+0.5f)/128.0f;
+      const float dx1=(u-0.32f)/0.14f,dy1=(v-0.25f)/0.16f;
+      const float lobe1=std::exp(-(dx1*dx1+dy1*dy1));
+      const float dx2=(u-0.74f)/0.13f,dy2=(v-0.28f)/0.15f;
+      const float lobe2=std::exp(-(dx2*dx2+dy2*dy2));
+      const float diag=0.05f*std::sin((u*1.25f+v*0.65f)*kTwoPi);
+      float lum=upper*(0.64f+0.12f*(1.0f-v)+0.24f*lobe1+0.20f*lobe2+0.14f*horizon_rim)
+                +lower*(0.40f+0.07f*(v-0.52f)+diag)
+                -0.22f*horizon_dip;
+      lum=std::clamp(lum,0.14f,0.96f);
+      const float alpha=std::clamp(0.24f+0.44f*lum+0.08f*(lobe1+lobe2),0.20f,0.72f);
+      uint8_t* px=rgba+(y*128u+x)*4u;
+      px[0]=clamp_u8(lum*0.95f*255.0f);
+      px[1]=clamp_u8(lum*0.97f*255.0f);
+      px[2]=clamp_u8(std::min(1.0f,lum*1.03f)*255.0f);
+      px[3]=clamp_u8(alpha*255.0f);
+    }
+  }
+}
+bool prepare_ayane_c20_visor_textures(uint8_t* base,uint32_t resource,uint32_t bytes,Instance& inst) {
+  if(!resource || bytes<64u || REX_LOAD_U32(resource)!=0x58505232u) return false;
+  const uint32_t hdr_sz=REX_LOAD_U32(resource+4u);
+  const uint32_t payload=12u+hdr_sz;
+  if(payload<32u || payload>bytes) return false;
+  const uint32_t res_cnt=REX_LOAD_U32(resource+12u);
+  if(res_cnt==0u || res_cnt>4096u || uint64_t(16u)+uint64_t(res_cnt)*16u>payload) return false;
+
+  constexpr uint32_t kTagTx2d=0x54583244u;
+  constexpr uint32_t kTexBytes=128u*128u*4u;
+  uint32_t tx_idx=0u;
+  uint32_t base_idx=UINT32_MAX,base_desc=0u,base_px=0u;
+  uint32_t env_idx=UINT32_MAX,env_desc=0u,env_px=0u;
+  for(uint32_t i=0u;i<res_cnt;++i) {
+    const uint32_t ent=resource+16u+i*16u;
+    if(REX_LOAD_U32(ent)!=kTagTx2d) continue;
+    const uint32_t cur_tx=tx_idx++;
+    const uint32_t off=REX_LOAD_U32(ent+4u),sz=REX_LOAD_U32(ent+8u);
+    if(sz<40u || uint64_t(12u)+off+40u>payload) continue;
+    const uint32_t desc=resource+12u+off;
+    const uint32_t w4=REX_LOAD_U32(desc+16u);
+    const uint32_t w5=REX_LOAD_U32(desc+20u);
+    const uint32_t w6=REX_LOAD_U32(desc+24u);
+    const uint32_t w8=REX_LOAD_U32(desc+32u);
+    const uint32_t tiled=(w4>>31)&1u;
+    const uint32_t pitch_texels=((w4>>22)&0x1ffu)*32u;
+    const uint32_t fmt=w5&0x3fu;
+    const uint32_t width=(w6&0x1fffu)+1u;
+    const uint32_t height=((w6>>13)&0x1fffu)+1u;
+    if(tiled!=0u || pitch_texels!=128u || fmt!=6u || width!=128u || height!=128u || w8!=0u) continue;
+    const uint32_t data_off=w5&0xfffff000u;
+    if(uint64_t(payload)+data_off+kTexBytes>bytes) continue;
+    const uint32_t px_addr=resource+payload+data_off;
+    const auto digest=Sha256(std::span<const uint8_t>(REX_RAW_ADDR(px_addr),kTexBytes));
+    if(base_desc==0u && digest==ayane_c20_visor_base_hash) {
+      base_idx=cur_tx; base_desc=desc; base_px=px_addr;
+    } else if(env_desc==0u && digest==ayane_c20_visor_env_hash) {
+      env_idx=cur_tx; env_desc=desc; env_px=px_addr;
+    }
+  }
+  if(base_desc==0u) return false;
+  paint_ayane_c20_visor_base_rgba(REX_RAW_ADDR(base_px));
+  inst.visor_tx_base_idx=base_idx;
+  inst.visor_tx_base_desc=base_desc;
+  if(env_desc!=0u) {
+    paint_ayane_c20_visor_env_rgba(REX_RAW_ADDR(env_px));
+    inst.visor_tx_env_idx=env_idx;
+    inst.visor_tx_env_desc=env_desc;
+  }
+  return true;
+}
+uint32_t fix_ayane_c20_visor_material(uint8_t* base,uint32_t resource,uint32_t bytes) {
+  if(!resource || bytes<64u || REX_LOAD_U32(resource)!=0x58505232u) return 0u;
+  if(REX_LOAD_U32(resource+12u)<3u) return 0u;
+  constexpr uint32_t kTagUser=0x55534552u;
+  if(REX_LOAD_U32(resource+32u)!=kTagUser) return 0u;
+  const auto in_bounds=[&](uint32_t ptr,uint64_t len)->bool {
+    return ptr>=resource && uint64_t(ptr-resource)+len<=uint64_t(bytes);
+  };
+  const uint32_t user1_off=REX_LOAD_U32(resource+36u);
+  if(uint64_t(user1_off)+48u>bytes) return 0u;
+  const uint32_t user1=resource+user1_off+12u;
+  const uint32_t obj_count=REX_LOAD_U32(user1+20u);
+  if(obj_count==0u || obj_count>256u) return 0u;
+  const uint32_t geo_tbl=REX_LOAD_U32(user1+32u);
+  if(!in_bounds(geo_tbl,uint64_t(obj_count)*4u)) return 0u;
+
+  const auto load_f32=[&](uint32_t addr)->float { return std::bit_cast<float>(REX_LOAD_U32(addr)); };
+  const auto store_f32=[&](uint32_t addr,float v) { REX_STORE_U32(addr,std::bit_cast<uint32_t>(v)); };
+  const auto approx=[](float a,float b,float eps)->bool { return std::fabs(a-b)<eps; };
+
+  uint32_t patched=0u;
+  for(uint32_t oi=0u;oi<obj_count;++oi) {
+    const uint32_t geo=REX_LOAD_U32(geo_tbl+oi*4u);
+    if(!in_bounds(geo,64u)) continue;
+    const uint32_t sub_count=REX_LOAD_U32(geo+20u);
+    if(sub_count==0u || sub_count>256u) continue;
+    const uint32_t sub_tbl=REX_LOAD_U32(geo+32u);
+    if(!in_bounds(sub_tbl,uint64_t(sub_count)*4u)) continue;
+    for(uint32_t si=0u;si<sub_count;++si) {
+      const uint32_t sub=REX_LOAD_U32(sub_tbl+si*4u);
+      if(!in_bounds(sub,0x74u)) continue;
+      const uint32_t mat_rel=REX_LOAD_U32(sub+0x20u);
+      if(!mat_rel) continue;
+      const uint32_t mat=sub+mat_rel;
+      if(!in_bounds(mat,52u)) continue;
+      const float ar=load_f32(mat+0x00u),ag=load_f32(mat+0x04u),ab=load_f32(mat+0x08u);
+      const float dr=load_f32(mat+0x10u),dg=load_f32(mat+0x14u),db=load_f32(mat+0x18u);
+      const float sr=load_f32(mat+0x20u),sg=load_f32(mat+0x24u),sb=load_f32(mat+0x28u);
+      const float pw=load_f32(mat+0x30u);
+      if(approx(ar,0.5f,0.01f) && approx(ag,0.5f,0.01f) && approx(ab,0.5f,0.01f) &&
+         approx(dr,0.25f,0.01f) && approx(dg,0.25f,0.01f) && approx(db,0.25f,0.01f) &&
+         approx(sr,6.9f,0.05f) && approx(sg,6.9f,0.05f) && approx(sb,5.92f,0.05f) &&
+         approx(pw,10.0f,0.1f)) {
+        store_f32(mat+0x00u,1.0f); store_f32(mat+0x04u,1.0f); store_f32(mat+0x08u,1.0f);
+        store_f32(mat+0x10u,0.5f); store_f32(mat+0x14u,0.5f); store_f32(mat+0x18u,0.5f);
+        store_f32(mat+0x20u,1.99f); store_f32(mat+0x24u,1.99f); store_f32(mat+0x28u,1.99f);
+        store_f32(mat+0x30u,5.0f);
+        ++patched;
+      }
+    }
+  }
+  return patched;
+}
+uint32_t fix_ayane_c20_visor_reflection(uint8_t* base,uint32_t resource,uint32_t bytes,Instance& inst) {
+  inst.visor_reflect_submeshes.clear();
+  if(!inst.visor_tx_base_desc || !inst.visor_tx_env_desc) return 0u;
+  if(!resource || bytes<64u || REX_LOAD_U32(resource)!=0x58505232u) return 0u;
+  const uint32_t hdr_sz=REX_LOAD_U32(resource+4u);
+  const uint32_t payload=12u+hdr_sz;
+  if(payload<64u || payload>bytes) return 0u;
+  const uint32_t res_cnt=REX_LOAD_U32(resource+12u);
+  if(res_cnt<3u || res_cnt>4096u || uint64_t(16u)+uint64_t(res_cnt)*16u>payload) return 0u;
+  constexpr uint32_t kTagUser=0x55534552u;
+  if(REX_LOAD_U32(resource+32u)!=kTagUser) return 0u;
+
+  uint64_t max_res_end=16u+uint64_t(res_cnt)*16u;
+  for(uint32_t i=0u;i<res_cnt;++i) {
+    const uint32_t ent=resource+16u+i*16u;
+    const uint32_t off=REX_LOAD_U32(ent+4u),sz=REX_LOAD_U32(ent+8u),name_off=REX_LOAD_U32(ent+12u);
+    const uint64_t end=12u+uint64_t(off)+uint64_t(sz);
+    if(end<=payload && end>max_res_end) max_res_end=end;
+    if(name_off && 12u+uint64_t(name_off)<payload) {
+      uint64_t p=12u+uint64_t(name_off);
+      while(p<payload && REX_LOAD_U8(resource+uint32_t(p))!=0u) ++p;
+      if(p<payload && p+1u>max_res_end) max_res_end=p+1u;
+    }
+  }
+  const uint64_t slot_off=(max_res_end+15u)&~uint64_t(15u);
+  if(slot_off+128u>payload) return 0u;
+  const uint32_t stage_table=resource+uint32_t(slot_off);
+  const uint8_t* raw_slot=REX_RAW_ADDR(stage_table);
+  for(uint32_t b=0u;b<128u;++b) {
+    if(raw_slot[b]!=0u) return 0u;
+  }
+
+  const auto in_bounds=[&](uint32_t ptr,uint64_t len)->bool {
+    return ptr>=resource && uint64_t(ptr-resource)+len<=uint64_t(bytes);
+  };
+  const uint32_t user1_off=REX_LOAD_U32(resource+36u);
+  if(uint64_t(user1_off)+48u>bytes) return 0u;
+  const uint32_t user1=resource+user1_off+12u;
+  const uint32_t obj_count=REX_LOAD_U32(user1+20u);
+  if(obj_count==0u || obj_count>256u) return 0u;
+  const uint32_t geo_tbl=REX_LOAD_U32(user1+32u);
+  if(!in_bounds(geo_tbl,uint64_t(obj_count)*4u)) return 0u;
+
+  std::vector<uint32_t> targets;
+  uint32_t template_stage0=0u;
+  for(uint32_t oi=0u;oi<obj_count;++oi) {
+    const uint32_t geo=REX_LOAD_U32(geo_tbl+oi*4u);
+    if(!in_bounds(geo,64u)) continue;
+    const uint32_t sub_count=REX_LOAD_U32(geo+20u);
+    if(sub_count==0u || sub_count>256u) continue;
+    const uint32_t sub_tbl=REX_LOAD_U32(geo+32u);
+    if(!in_bounds(sub_tbl,uint64_t(sub_count)*4u)) continue;
+    for(uint32_t si=0u;si<sub_count;++si) {
+      const uint32_t sub=REX_LOAD_U32(sub_tbl+si*4u);
+      if(!in_bounds(sub,0x74u) || sub>=stage_table) continue;
+      if(REX_LOAD_U32(sub+0x30u)!=2u || REX_LOAD_U32(sub+0x18u)!=1u) continue;
+      const uint32_t tex_rel=REX_LOAD_U32(sub+0x1cu);
+      if(!tex_rel) continue;
+      const uint32_t st0=sub+tex_rel;
+      if(!in_bounds(st0,0x40u)) continue;
+      if(REX_LOAD_U32(st0+0x08u)!=inst.visor_tx_base_idx) continue;
+      const uint32_t st0_desc=REX_LOAD_U32(st0+0x0cu);
+      if(st0_desc!=0u && st0_desc!=inst.visor_tx_base_desc) continue;
+      if(!template_stage0) template_stage0=st0;
+      targets.push_back(sub);
+    }
+  }
+  if(targets.empty() || !template_stage0) return 0u;
+
+  // Populate shared 2-stage texture table matching retail DOA4 aya05.tpr (stage 0 = metallic base, stage 1 = sphere env).
+  for(uint32_t w=0u;w<16u;++w) {
+    const uint32_t val=REX_LOAD_U32(template_stage0+w*4u);
+    REX_STORE_U32(stage_table+w*4u,val);
+    REX_STORE_U32(stage_table+0x40u+w*4u,val);
+  }
+  if(REX_LOAD_U32(stage_table+0x0cu)==0u) REX_STORE_U32(stage_table+0x0cu,inst.visor_tx_base_desc);
+  REX_STORE_U32(stage_table+0x40u+0x00u,1u);
+  REX_STORE_U32(stage_table+0x40u+0x04u,5u);
+  REX_STORE_U32(stage_table+0x40u+0x08u,inst.visor_tx_env_idx);
+  REX_STORE_U32(stage_table+0x40u+0x0cu,inst.visor_tx_env_desc);
+
+  for(const uint32_t sub:targets) {
+    REX_STORE_U32(sub+0x18u,2u);
+    REX_STORE_U32(sub+0x1cu,stage_table-sub);
+    REX_STORE_U32(sub+0x3cu,1u);
+  }
+  std::sort(targets.begin(),targets.end());
+  targets.erase(std::unique(targets.begin(),targets.end()),targets.end());
+  inst.visor_reflect_submeshes=std::move(targets);
+  return uint32_t(inst.visor_reflect_submeshes.size());
+}
 void binding(PPCContext& ctx,uint8_t* base,uint32_t object,uint32_t resource,bool begin) {
   try {
     if(begin) {
@@ -418,6 +698,7 @@ void binding(PPCContext& ctx,uint8_t* base,uint32_t object,uint32_t resource,boo
         if(selected!=packages.end()) {
           auto instance=std::make_shared<Instance>(); instance->resource=resource;
           instance->package=*selected;
+          prepare_ayane_c20_visor_textures(base,resource,(*selected)->bytes,*instance);
           std::lock_guard lock(registry_mutex);
           instance->generation=++next_generation; registry[object]=instance;
           return;
@@ -450,6 +731,11 @@ void binding(PPCContext& ctx,uint8_t* base,uint32_t object,uint32_t resource,boo
       eyelash_blend_fixes+=eyelash_fixed;
       const uint32_t dress_mat_fixed=fix_kasumi_c14_white_dress_material(base,resource,found->second->package->bytes);
       kasumi_c14_dress_material_fixes+=dress_mat_fixed;
+      const uint32_t visor_ref_fixed=fix_ayane_c20_visor_reflection(
+          base,resource,found->second->package->bytes,*found->second);
+      ayane_c20_visor_fixes+=visor_ref_fixed;
+      const uint32_t visor_mat_fixed=fix_ayane_c20_visor_material(base,resource,found->second->package->bytes);
+      ayane_c20_visor_material_fixes+=visor_mat_fixed;
       found->second->ready=true; ++total_bindings;
       rebuild_pass8_sort_state_locked();
       REXLOG_INFO("DOA2U surface bound: model={:08X} resource={:08X} generation={} objects={}",
@@ -459,6 +745,10 @@ void binding(PPCContext& ctx,uint8_t* base,uint32_t object,uint32_t resource,boo
       }
       if(dress_mat_fixed) {
         REXLOG_INFO("DOA2U Kasumi C14 white-dress material neutralized: model={:08X} submeshes={}",object,dress_mat_fixed);
+      }
+      if(visor_ref_fixed || found->second->visor_tx_base_desc) {
+        REXLOG_INFO("DOA2U Ayane C20 visor reflection patched: model={:08X} submeshes={} material_submeshes={}",
+                    object,visor_ref_fixed,visor_mat_fixed);
       }
       if(hair_ar_fixed) {
         REXLOG_INFO("DOA2U paired hair ALPHAREF raised: model={:08X} submeshes={} paired_objs={}",
@@ -628,6 +918,27 @@ void material(PPCContext& ctx,uint8_t* base,uint32_t submesh){
       return;
     }
     if(!selected_instance)return;
+    if(!selected_instance->visor_reflect_submeshes.empty() &&
+       std::binary_search(selected_instance->visor_reflect_submeshes.begin(),
+                          selected_instance->visor_reflect_submeshes.end(),submesh)) {
+      // Normal color draw only (both VS and PS active, not shadow-override or planar-reflection VS override).
+      // Bind declaration-based sh12_VS (builtinShaders[0x25]) + sh12_PS (builtinShaders[0xF9]) and clear decl+0x1C
+      // so DOA2U's 32-byte vertex stream uses its vertex declaration rather than sh12's fixed 40-byte variant.
+      if(!REX_LOAD_U32(shaders+0x940u) && REX_LOAD_U32(shaders+0x9d4u) && REX_LOAD_U32(shaders+0x9d8u)) {
+        const uint32_t sh12_vs=REX_LOAD_U32(shaders+0x94u);
+        const uint32_t sh12_ps=REX_LOAD_U32(shaders+0x3e4u);
+        const uint32_t decl=REX_LOAD_U32(submesh+12u);
+        const uint32_t resource=selected_instance->resource,bytes=selected_instance->package->bytes;
+        if(sh12_vs && sh12_ps && decl>=resource && uint64_t(decl-resource)+32u<=bytes) {
+          ctx.r3.u64=shaders;ctx.r4.u64=sh12_vs;sub_82768738(ctx,base);
+          REX_STORE_U32(decl+28u,0u);
+          ctx.r3.u64=shaders;ctx.r4.u64=sh12_ps;sub_827687A8(ctx,base);
+          std::lock_guard lock(registry_mutex);
+          ++ayane_c20_visor_shader_bindings;
+        }
+      }
+      return;
+    }
     if(REX_LOAD_U32(shaders+0x940) || !REX_LOAD_U32(shaders+0x9d8))return;
     if(!kind)return;
     require(REX_LOAD_U32(submesh+48)==2 && REX_LOAD_U32(submesh+24)==(kind==3?2u:kind==4?3u:1u),"source material resource layout differs");
@@ -954,6 +1265,12 @@ void model_init(PPCContext& ctx,uint8_t* base,uint32_t slot) {
           kasumi_c14_dress_material_fixes+=fixed;
           REXLOG_INFO("DOA2U Kasumi C14 white-dress material re-neutralized after CAT init: model={:08X} submeshes={}",
                       reg_model,fixed);
+        }
+        const uint32_t visor_fixed=fix_ayane_c20_visor_material(base,inst->resource,inst->package->bytes);
+        if(visor_fixed) {
+          ayane_c20_visor_material_fixes+=visor_fixed;
+          REXLOG_INFO("DOA2U Ayane C20 visor material re-neutralized after CAT init: model={:08X} submeshes={}",
+                      reg_model,visor_fixed);
         }
       }
     }
@@ -2194,6 +2511,11 @@ void SetPropSidecars(std::vector<PropSidecar> sidecars) {
   if(installed) return;
   prop_sidecars=std::move(sidecars);
 }
+void SetAyaneC20VisorHashesForTest(const std::array<uint8_t, 32>& base_hash,
+                                   const std::array<uint8_t, 32>& env_hash) {
+  ayane_c20_visor_base_hash=base_hash;
+  ayane_c20_visor_env_hash=env_hash;
+}
 void SetCaptureLogsFolder(const std::filesystem::path& logs) { capture_logs=logs; }
 bool Active() { return active.load(std::memory_order_acquire); }
 
@@ -2429,5 +2751,7 @@ void ReportDoa2uSurface() {
   REXLOG_INFO("DOA2U eyelash blend summary: submeshes={}",eyelash_blend_fixes);
   REXLOG_INFO("DOA2U Kasumi C14 dress material summary: submeshes={}",kasumi_c14_dress_material_fixes);
   REXLOG_INFO("DOA2U paired hair ALPHAREF summary: submeshes={}",paired_hair_alpharef_fixes);
+  REXLOG_INFO("DOA2U Ayane C20 visor summary: submeshes={} material_submeshes={} shader_binds={}",
+              ayane_c20_visor_fixes,ayane_c20_visor_material_fixes,ayane_c20_visor_shader_bindings);
 }
 }  // namespace doa4
