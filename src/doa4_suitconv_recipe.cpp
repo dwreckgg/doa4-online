@@ -159,13 +159,35 @@ constexpr bool FixMatchesSuits() {
   return true;
 }
 static_assert(FixMatchesSuits());
+// By sorted keys, as above: comparing every pair of 367 rows passes clang's constexpr step limit with libstdc++ (Linux), whose
+// string compare is a loop there. The key is FNV-1a over girl, design and colour: equal rows always meet, and two different
+// rows with one key would only stop the build.
 constexpr bool NoTripleRepeats() {
-  for (size_t i = 0; i < std::size(kSuitFixes); ++i)
-    for (size_t j = i + 1; j < std::size(kSuitFixes); ++j)
-      if (kSuitFixes[i].colour == kSuitFixes[j].colour &&
-          std::string_view(kSuitFixes[i].girl) == std::string_view(kSuitFixes[j].girl) &&
-          std::string_view(kSuitFixes[i].design) == std::string_view(kSuitFixes[j].design))
-        return false;
+  constexpr size_t N = std::size(kSuitFixes);
+  uint64_t keys[N]{};
+  for (size_t i = 0; i < N; ++i) {
+    uint64_t h = 0xCBF29CE484222325u;
+    const auto add = [&h](uint8_t byte) { h = (h ^ byte) * 0x100000001B3u; };
+    for (const char* s = kSuitFixes[i].girl; *s; ++s) add(static_cast<uint8_t>(*s));
+    add(0);
+    for (const char* s = kSuitFixes[i].design; *s; ++s) add(static_cast<uint8_t>(*s));
+    add(0);
+    add(static_cast<uint8_t>(kSuitFixes[i].colour));
+    keys[i] = h;
+  }
+  for (size_t gap = N / 2; gap > 0; gap /= 2) {
+    for (size_t i = gap; i < N; ++i) {
+      const uint64_t v = keys[i];
+      size_t j = i;
+      while (j >= gap && keys[j - gap] > v) {
+        keys[j] = keys[j - gap];
+        j -= gap;
+      }
+      keys[j] = v;
+    }
+  }
+  for (size_t i = 1; i < N; ++i)
+    if (keys[i] == keys[i - 1]) return false;
   return true;
 }
 static_assert(NoTripleRepeats());  // FixFor looks up (girl, design, colour)
