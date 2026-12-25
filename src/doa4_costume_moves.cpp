@@ -300,6 +300,8 @@ bool BeginPile(PileState& pile, bool there) {
   return true;
 }
 
+uint32_t LifeIn(uint32_t mode, uint32_t life) { return mode == 9 || mode == 10 ? 0xFFFF : life; }
+
 Release StepPile(PileState& pile, const Blow& blow, uint32_t on_her_back) {
   const bool endless = blow.life > 10000;
   pile.full = endless ? 240 : std::max(pile.full, blow.life);

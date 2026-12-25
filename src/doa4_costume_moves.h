@@ -177,6 +177,9 @@ struct Blow {
   uint32_t life, damage;  // above 10000 her life is endless (Watch, training) and only the damage counts
   bool reeling, struck;   // in the reaction to a blow, and the step in which it landed
 };
+// Her life for a Blow. In Sparring (mode, the game's mode byte: 9, with a tag partner 10; Command Training is a part of
+// both) the game takes no blow off her life: it is endless there, as the game itself writes it in Watch.
+uint32_t LifeIn(uint32_t mode, uint32_t life);
 // Which of the presents still on her back the next blow may take. The game lets one go when the blow's damage,
 // together with the damage her life bar does not show yet (the earlier blows of a combo), is at least its strength, and
 // only in a reaction that throws her into the air or goes on into another move, as a fall does. A blow that only

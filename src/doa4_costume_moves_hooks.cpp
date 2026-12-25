@@ -83,6 +83,7 @@ using costume_looks::kBones, costume_looks::kBonesPerFighter, costume_looks::kFr
 constexpr uint32_t kCloakFlag = 0x830C9550, kCloakCount = 0x830C9540;                  // words by model slot; 0 = no cloak
 constexpr uint32_t kStandsStill = 0x82FCCC3F;                                          // Seen::held; her cloth and items read it too
 constexpr uint32_t kFighters = 0x83033B40, kFighterStride = 156;                       // the two in front
+constexpr uint32_t kGameMode = 0x83035CC0;                                             // LifeIn
 constexpr uint32_t kRecords = 0x8321FB80, kRecordStride = 0x38760;                     // by model slot
 constexpr uint32_t kDescBytes = 60, kGameFrame = 0x200;
 
@@ -310,7 +311,8 @@ void StepHerPresents(PPCContext& ctx, uint8_t* base, uint32_t fighter, uint32_t 
   Blow blow{};
   if (!partner) {
     const uint32_t who = kFighters + fighter * kFighterStride;
-    blow = {REX_LOAD_U16(who + 0x24), REX_LOAD_U16(who + 0x26), REX_LOAD_U8(who + 0x37) == 9, REX_LOAD_U8(who + 0x5D) == 1};
+    blow = {LifeIn(REX_LOAD_U8(kGameMode), REX_LOAD_U16(who + 0x24)), REX_LOAD_U16(who + 0x26), REX_LOAD_U8(who + 0x37) == 9,
+            REX_LOAD_U8(who + 0x5D) == 1};
   }
   const uint32_t fallen = pile.fallen;
   const Release release = StepPresents(pile, REX_LOAD_U8(kStandsStill) != 0, partner, blow, on);

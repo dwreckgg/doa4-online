@@ -771,6 +771,30 @@ void presents_endless() {
   CHECK(lost(240, 30) == 80);  // a real life begins: nothing is lost by that
   CHECK(lost(200, 90) == 120);  // where the life drops the damage does not count
 }
+void presents_training() {
+  g_group = "presents_training";
+  // Read from the game's memory in Sparring, frames 3857 to 3886: a string of three blows, each one step on its own in the
+  // damage, and a life of 300 in every step.
+  const uint32_t damages[] = {0, 10, 0, 0, 12, 0, 0, 27, 0, 0};
+  const auto strings = [&](uint32_t mode, int count) {
+    PileState pile;
+    Release r{};
+    for (int n = 0; n < count; ++n) {
+      for (uint32_t damage : damages) r = StepPile(pile, {LifeIn(mode, 300), damage, false, false}, 3);
+    }
+    return std::pair{pile.lost, r.strength};
+  };
+  // The step in which the first is seen to be gone counts nothing, and it has no damage.
+  CHECK((strings(9, 1) == std::pair{49u, uint8_t{40}}) && (strings(9, 2) == std::pair{98u, uint8_t{1}}));
+  CHECK((strings(10, 2) == std::pair{98u, uint8_t{1}}));
+  CHECK((strings(5, 2) == std::pair{0u, uint8_t{255}}));  // Versus: only lost life counts
+  for (uint32_t mode = 0; mode < 256; ++mode) {
+    const bool training = mode == 9 || mode == 10;
+    CHECK((LifeIn(mode, 300) > 10000) == training && (training || LifeIn(mode, 300) == 300));
+    CHECK(LifeIn(mode, kEndless) > 10000);  // Watch
+  }
+  CHECK(LifeIn(9, 0) > 10000);
+}
 
 // Four Santas through 2000 steps of blows, combinations, new matches; the fourth is in training.
 void presents_random() {
@@ -1641,6 +1665,7 @@ int main() {
   presents_reeling();
   presents_new_match();
   presents_endless();
+  presents_training();
   presents_random();
   rewind_all();
   slots_apart();
