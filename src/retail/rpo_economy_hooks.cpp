@@ -292,6 +292,15 @@ int32_t CallPendingRoomPoints(PPCContext& ctx, uint8_t* base) {
   return pending;
 }
 
+void CallPostMatchCashDisplay(PPCContext& ctx, uint8_t* base) {
+  const uint32_t host_csr = ctx.fpscr.GetCSR();
+  PPCContext saved = ctx;
+  ctx.lr = 0;
+  sub_823EA018(ctx, base);
+  ctx = saved;
+  ctx.fpscr.SetCSR(host_csr);
+}
+
 uint64_t RosterXuidForSlot(uint8_t* base, uint8_t slot, uint8_t side0, bool tag, uint8_t side0_human_tag,
                            uint32_t roster_count) {
   uint32_t idx = 0u;
@@ -404,6 +413,10 @@ void HandleMilestoneAfterRun(PPCContext& ctx, uint8_t* base, const ShopPurchaseS
 
 void HandlePromoPresentAfterRun(PPCContext& ctx, uint8_t* base, const ShopPurchaseSnapshot& snap,
                                 std::string_view present_id) {
+  struct ClearActivePresentGuard {
+    ~ClearActivePresentGuard() { promos::ClearActivePresentPromo(); }
+  } clear_present_guard;
+
   if (!snap.valid) {
     return;
   }
@@ -430,7 +443,6 @@ void HandlePromoPresentAfterRun(PPCContext& ctx, uint8_t* base, const ShopPurcha
 
   ApplyAuthoritativeStateToGuest(base, profile, *ack_state);
   TriggerProfileSave(ctx, base);
-  promos::ClearActivePresentPromo();
 }
 
 }  // namespace
@@ -917,6 +929,11 @@ REX_HOOK_RAW(sub_823E98D8) {
 
   if (unranked_alpha) {
     doa4::rpo::live::SetSuppressStatsWrite(false);
+    // On normal match endings (*(u8*)0x830ACFBE == 0), DOA4 calls sub_823EA018 immediately after
+    // sub_823E98D8 returns. Run it before restoring local GP so the winner's predicted Zack Cash
+    // delta is computed from the pre-restore delta (with active cash multipliers) and
+    // kCashPendingFlagAddr is cleared, making the game's subsequent call a clean no-op.
+    CallPostMatchCashDisplay(ctx, base);
     RestoreLocalOnlineStats(base, pre_stats);
     const auto cur_sid = doa4::rpo::live::CurrentRoomSid();
     std::lock_guard<std::mutex> lock(g_mu);
@@ -984,7 +1001,11 @@ REX_HOOK_RAW(sub_824B0298) {
     RestoreLocalOnlineStats(base, pre_stats);
   }
 
-  if (pending != 0 && sid && !skip_bonus_for_unranked_alpha) {
+  // Always send the claim to the server even when skip_bonus_for_unranked_alpha is true:
+  // ClaimRoomBonus refuses tainted Tournament/Team runs with StatusInvalid (zero GP) while
+  // atomically resetting tourneyTainted / teamTainted so the next clean run in the same room
+  // is not permanently poisoned, and refuses Survival-100 when survivalWins < 100.
+  if (pending != 0 && sid) {
     doa4::rpo::wire::RoomBonusClaim msg{};
     msg.sid = *sid;
     msg.track = track;
