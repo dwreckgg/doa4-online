@@ -129,6 +129,7 @@ std::function<ConnType(uint32_t, uint16_t)>& ConnDetectSeamFn() {
 }
 std::atomic<uint16_t> g_create_max_ping{0};
 std::atomic<bool> g_create_alpha152{false};
+std::atomic<bool> g_suppress_stats_write{false};
 
 void ResetEconomyAndMatchState(Process& p) {
   {
@@ -828,6 +829,7 @@ void ResetForTest() {
   p.local_conn_type.store(wire::kConnUnknown, std::memory_order_relaxed);
   g_create_max_ping.store(0, std::memory_order_relaxed);
   g_create_alpha152.store(false, std::memory_order_relaxed);
+  g_suppress_stats_write.store(false, std::memory_order_release);
   p.log = nullptr;
   p.notices_asked.store(0);
   p.notices_taken.store(0);
@@ -1153,7 +1155,7 @@ std::string SidHex(uint64_t sid) { return Hex32(uint32_t(sid >> 32)) + Hex32(uin
 // Task 26 I1 (P6-R28, P6-R32): each also keeps Rooms::gate_sid / gate_host (on: the sid and kind; off: cleared).
 void GateOnLocked(Rooms& r, const char* cause, uint64_t sid, bool host, std::vector<std::string>& lines) {
   const bool was = gate::RetailOnly();
-  gate::OnRoomEntered();
+  gate::OnRoomEntered(r.current_room_alpha152);
   r.gate_sid = sid;
   r.gate_host = host;
   lines.push_back(std::string("gate: retail only on (") + cause + ", room " + SidHex(sid) + (was ? "; it was on)" : ")"));
@@ -3620,6 +3622,12 @@ bool SendMatchStart(const wire::MatchStart& msg) {
   return p.client && p.client->SendMatchStart(msg);
 }
 
+bool SendMatchStartEx(const wire::MatchStartEx& msg) {
+  if (!Online()) return false;
+  Process& p = P();
+  return p.client && p.client->SendMatchStartEx(msg);
+}
+
 bool SendMatchResult(const wire::MatchResult& msg) {
   if (!Online()) return false;
   Process& p = P();
@@ -4543,6 +4551,10 @@ bool RoomHasAlpha152(uint64_t sid_be) {
   const auto it = r.listed.find(sid_be);
   return it != r.listed.end() && it->second.alpha152;
 }
+
+void SetSuppressStatsWrite(bool suppress) { g_suppress_stats_write.store(suppress, std::memory_order_release); }
+
+bool SuppressStatsWrite() { return g_suppress_stats_write.load(std::memory_order_acquire); }
 
 std::optional<JoinRefusal> TakeJoinRefusal() {
   Rooms& r = RM();

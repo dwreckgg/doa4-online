@@ -411,14 +411,12 @@ REX_HOOK_RAW(sub_82A3DCB0) {
 }
 
 REX_HOOK_RAW(sub_824F4E90) {
-  if (g_enabled.load(std::memory_order_relaxed)) {
-    const std::optional<as::Size> screen =
-        as::OpeningScreen(uint32_t(ctx.lr), int32_t(Get32(base, as::kViewport)), int32_t(Get32(base, as::kViewport + 4)),
-                          int32_t(Get32(base, as::kViewport + 8)), int32_t(Get32(base, as::kViewport + 12)));
-    if (screen) {
-      g_screen_w.store(screen->w, std::memory_order_relaxed);
-      g_screen_h.store(screen->h, std::memory_order_relaxed);
-    }
+  const std::optional<as::Size> screen =
+      as::OpeningScreen(uint32_t(ctx.lr), int32_t(Get32(base, as::kViewport)), int32_t(Get32(base, as::kViewport + 4)),
+                        int32_t(Get32(base, as::kViewport + 8)), int32_t(Get32(base, as::kViewport + 12)));
+  if (screen) {
+    g_screen_w.store(screen->w, std::memory_order_relaxed);
+    g_screen_h.store(screen->h, std::memory_order_relaxed);
   }
   // Fix retail's broken single-frame TV pass (case 1 of sub_824F4E90, enabled by sub_823EAE20's
   // 60 fps lobby TV hook). See doa4_lobby_tv.h for why retail's case 1 double-calls BeginTiling.

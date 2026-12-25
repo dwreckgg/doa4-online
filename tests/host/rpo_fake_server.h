@@ -473,6 +473,7 @@ class FakeServer {
       case wire::kTypePromoClaim:
       case wire::kTypePromoPresentClaim:
       case wire::kTypeMatchStart:
+      case wire::kTypeMatchStartEx:
       case wire::kTypeMatchResult:
       case wire::kTypeRoomBonusClaim:
       case wire::kTypeEconomyEquip:

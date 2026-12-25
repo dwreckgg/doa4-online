@@ -372,10 +372,10 @@ void AppendRandomRowToCountRow(std::span<uint8_t> row) {
   }
 }
 
-void AppendRoomRandomRow(std::span<uint8_t> row, const doa4::rpo::gate::RetailSelect& select) {
+void AppendRoomRandomRow(std::span<uint8_t> row, const doa4::rpo::gate::RetailSelect& select, bool room_alpha) {
   if (!RandomCostumeSlotEnabled()) return;
   for (size_t i = 0; i < row.size(); ++i) {
-    if (i < doa4::costumes::kCharCount && doa4::rpo::gate::FixedOpen(uint8_t(i), select) && row[i] > 0) {
+    if (i < doa4::costumes::kCharCount && doa4::rpo::gate::FixedOpen(uint8_t(i), select, room_alpha) && row[i] > 0) {
       row[i] = uint8_t(doa4::random_costume_slot::ListCountWithRandom(row[i]));
     }
   }
@@ -586,12 +586,13 @@ uint8_t LiveRetailVarCount(const uint8_t* base, uint8_t character, uint8_t costu
 
 void WriteFixedGridRow(uint8_t* base, uint32_t grid, uint32_t row, const Fixed& f,
                        const doa4::rpo::catalog::Catalog* cat = nullptr) {
+  const bool room_alpha = gate::RoomAlpha152();
   DOA4_RB_ANNOUNCE(base + grid, gate::kGridBytes);
-  gate::WriteFixedGrid(std::span<uint8_t>(base + grid, gate::kGridBytes), *f.select);
+  gate::WriteFixedGrid(std::span<uint8_t>(base + grid, gate::kGridBytes), *f.select, room_alpha);
   DOA4_RB_ANNOUNCE(base + row, doa4::costumes::kCountCopyRow);
   const std::span<uint8_t> row_span(base + row, doa4::costumes::kCountCopyRow);
-  gate::WriteRoomRow(row_span, *f.select, *f.max, cat);
-  AppendRoomRandomRow(row_span, *f.select);
+  gate::WriteRoomRow(row_span, *f.select, *f.max, cat, room_alpha);
+  AppendRoomRandomRow(row_span, *f.select, room_alpha);
 }
 
 void OpenStageFlags(uint8_t* base, uint32_t slot) {
@@ -666,11 +667,13 @@ void WarnWordZero(std::atomic<bool>& warned, const char* function) {
 
 std::function<bool(uint8_t)> g_switch_writer_storage;  // written before guest code, called after
 std::atomic<bool> g_switch_writer_on{false};
+std::atomic<bool> g_offline_alpha152{true};
 
-// The 24th cell's switch: 0 in a room, 1 outside. Without a writer (Alpha-152 not applied at load) nothing at all.
+// The 24th cell's switch: follows room Alpha-152 inside a room and offline Alpha-152 outside.
 void SyncSelectSwitch(uint8_t* base, bool retail_only) {
   if (!g_switch_writer_on.load(std::memory_order_acquire)) return;
-  const uint8_t want = gate::SwitchByte(retail_only);
+  const bool room_alpha = retail_only && gate::RoomAlpha152();
+  const uint8_t want = gate::SwitchByte(retail_only, room_alpha, g_offline_alpha152.load(std::memory_order_acquire));
   if (base[doa4::suits::kSelectSwitch] == want) return;
   g_switch_writer_storage(want);
 }
@@ -774,9 +777,15 @@ void doa4::suits::InstallSuitCounts(const costumes::SuitCounts& counts) {
 
 doa4::costumes::SuitCounts doa4::suits::InstalledSuitCounts() { return g_suit_counts; }
 
-void doa4::suits::InstallSelectSwitchWriter(std::function<bool(uint8_t)> writer) {
+void doa4::suits::InstallSelectSwitchWriter(std::function<bool(uint8_t)> writer, bool offline_alpha152) {
+  g_offline_alpha152.store(offline_alpha152, std::memory_order_release);
   g_switch_writer_storage = std::move(writer);
   g_switch_writer_on.store(true, std::memory_order_release);
+}
+
+bool doa4::suits::WriteSelectSwitch(uint8_t value) {
+  if (!g_switch_writer_on.load(std::memory_order_acquire)) return false;
+  return g_switch_writer_storage(value);
 }
 
 void doa4::suits::InstallRpoRemoteDimsProvider(const doa4::GuestBytes& guest) {
@@ -905,31 +914,32 @@ REX_HOOK_RAW(sub_82523C18) {
     return;
   }
   const bool shared = InSharedRoomSelect(base);
+  const bool room_alpha = gate::RoomAlpha152();
   const auto local_cat = LocalCatalogCopy();
   for (uint32_t p = 0; p < kSelectSlots; ++p) {
     DOA4_RB_ANNOUNCE(base + GridOf(p), gate::kGridBytes);
-    gate::WriteFixedGrid(std::span<uint8_t>(base + GridOf(p), gate::kGridBytes), *fixed.select);
+    gate::WriteFixedGrid(std::span<uint8_t>(base + GridOf(p), gate::kGridBytes), *fixed.select, room_alpha);
     OpenStageFlags(base, p);
     const std::span<uint8_t> row_span(base + RowOf(p), doa4::costumes::kCountCopyRow);
     if (shared) {
       const SlotOwner owner = SharedSelectSlotOwner(base, int(p));
       if (owner.known && owner.is_local) {
         DOA4_RB_ANNOUNCE(base + RowOf(p), doa4::costumes::kCountCopyRow);
-        gate::WriteRoomRow(row_span, *fixed.select, *fixed.max, local_cat ? &*local_cat : nullptr);
+        gate::WriteRoomRow(row_span, *fixed.select, *fixed.max, local_cat ? &*local_cat : nullptr, room_alpha);
       } else if (owner.known && !owner.is_local) {
         const std::optional<doa4::rpo::catalog::Catalog> peer_cat =
             owner.peer_number ? doa4::rpo::live::MemberCatalogCopy(owner.peer_number) : std::nullopt;
         DOA4_RB_ANNOUNCE(base + RowOf(p), doa4::costumes::kCountCopyRow);
-        gate::WriteSharedRoomRow(row_span, *fixed.select, *fixed.max, peer_cat ? &*peer_cat : nullptr);
+        gate::WriteSharedRoomRow(row_span, *fixed.select, *fixed.max, peer_cat ? &*peer_cat : nullptr, room_alpha);
       } else {
         DOA4_RB_ANNOUNCE(base + RowOf(p), doa4::costumes::kCountCopyRow);
-        gate::WriteSharedRoomRow(row_span, *fixed.select, *fixed.max, nullptr);
+        gate::WriteSharedRoomRow(row_span, *fixed.select, *fixed.max, nullptr, room_alpha);
       }
     } else {
       DOA4_RB_ANNOUNCE(base + RowOf(p), doa4::costumes::kCountCopyRow);
-      gate::WriteRoomRow(row_span, *fixed.select, *fixed.max, local_cat ? &*local_cat : nullptr);
+      gate::WriteRoomRow(row_span, *fixed.select, *fixed.max, local_cat ? &*local_cat : nullptr, room_alpha);
     }
-    AppendRoomRandomRow(row_span, *fixed.select);
+    AppendRoomRandomRow(row_span, *fixed.select, room_alpha);
   }
   if (line) LogParity(base, "sub_82523C18", "sync", ReadRoom(ctx, base), before);
 }
@@ -987,7 +997,7 @@ REX_HOOK_RAW(sub_82523A38) {
   const uint64_t own = line ? gate::ParityDigest(unlocks) : 0;
   const auto local_cat = LocalCatalogCopy();
   DOA4_RB_ANNOUNCE(base + kSelectSnapshot, gate::kSnapshotBytes);
-  gate::WriteRoomSnapshot(snapshot, *fixed.select, *fixed.max, local_cat ? &*local_cat : nullptr);
+  gate::WriteRoomSnapshot(snapshot, *fixed.select, *fixed.max, local_cat ? &*local_cat : nullptr, gate::RoomAlpha152());
   if (line) {
     REXLOG_INFO("[doa4][RPO] select parity: snapshot own={:016x} room={:016x} thread={}", own,
                 gate::ParityDigest(unlocks), rex::platform::GetCallerSystemThreadID());
@@ -1234,7 +1244,7 @@ REX_HOOK_RAW(sub_82527210) {
   SyncSelectSwitch(base, true);
   __imp__sub_82527210(ctx, base);
   DOA4_RB_ANNOUNCE(base + kSelectGrids, gate::kGridBytes);
-  gate::WriteFixedGrid(std::span<uint8_t>(base + kSelectGrids, gate::kGridBytes), *fixed.select);
+  gate::WriteFixedGrid(std::span<uint8_t>(base + kSelectGrids, gate::kGridBytes), *fixed.select, gate::RoomAlpha152());
 }
 
 // In-room quick picker modal loop entry (sub_8253A8D8, recomp.20.cpp:9856): resets DOA2U/window state on entry & exit.

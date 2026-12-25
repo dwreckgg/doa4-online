@@ -22,8 +22,32 @@ LoadFacts g_facts_storage;
 std::atomic<const LoadFacts*> g_facts{nullptr};
 
 std::atomic<bool> g_in_room{false};          // R257: written by OnRoomEntered / OnRoomLeft, read by hooks on any thread
+std::atomic<bool> g_room_alpha152{false};    // true while inside an Alpha-152-enabled online room
 std::atomic<void (*)()> g_room_enter_cb{nullptr};
+std::mutex g_room_alpha_cb_mu;
+std::function<void(bool in_room, bool alpha152)> g_room_alpha_cb;
 std::atomic<bool> g_match_custom_sync{false};  // Task 5: true while active match uses any non-retail costume
+
+// Alpha-152 cell 22 and Random cell 23 records (state 3 big-endian at bytes 36..39) for Alpha-152 rooms.
+constexpr std::array<uint8_t, kCellBytes> kAlpha152CellRecord = {
+    0x10, 0x01, 0x01, 0x01, 0x00, 0x06, 0x00, 0x18, 0x00, 0x06, 0x00, 0x18, 0x00, 0x06,
+    0x00, 0x32, 0x00, 0x06, 0x00, 0x32, 0x00, 0x06, 0x00, 0xB9, 0x00, 0x06, 0x00, 0xB9,
+    0x00, 0x06, 0x00, 0x61, 0x00, 0x06, 0x00, 0x49, 0x00, 0x00, 0x00, 0x03,
+};
+constexpr std::array<uint8_t, kCellBytes> kAlpha152RandomCellRecord = {
+    0xFF, 0x01, 0x01, 0x01, 0x00, 0x06, 0x00, 0x11, 0x00, 0x06, 0x00, 0x11, 0x00, 0x06,
+    0x00, 0x11, 0x00, 0x06, 0x00, 0x11, 0x00, 0x06, 0x00, 0xB8, 0x00, 0x06, 0x00, 0xB8,
+    0x00, 0x06, 0x00, 0x3E, 0x00, 0x06, 0x00, 0x6E, 0x00, 0x00, 0x00, 0x03,
+};
+
+void FireRoomAlphaCallback(bool in_room, bool alpha152) {
+  std::function<void(bool, bool)> cb;
+  {
+    std::lock_guard<std::mutex> lock(g_room_alpha_cb_mu);
+    cb = g_room_alpha_cb;
+  }
+  if (cb) cb(in_room, alpha152);
+}
 
 // B2: the host generator (HostDraw31). Both fields only under g_host_mutex; ResetForTest never touches them.
 std::mutex g_host_mutex;
@@ -81,18 +105,31 @@ bool RetailMaxCaptured() { return g_max.load(std::memory_order_acquire) != nullp
 
 const RetailMax* CapturedRetailMax() { return g_max.load(std::memory_order_acquire); }
 
-void OnRoomEntered() {
+void OnRoomEntered(bool alpha152) {
   g_in_room.store(true, std::memory_order_release);
+  g_room_alpha152.store(alpha152, std::memory_order_release);
   if (void (*cb)() = g_room_enter_cb.load(std::memory_order_acquire)) cb();
+  FireRoomAlphaCallback(true, alpha152);
 }
 
 void SetRoomEnterCallback(void (*callback)()) {
   g_room_enter_cb.store(callback, std::memory_order_release);
 }
 
+void SetRoomAlphaCallback(std::function<void(bool in_room, bool alpha152)> cb) {
+  std::lock_guard<std::mutex> lock(g_room_alpha_cb_mu);
+  g_room_alpha_cb = std::move(cb);
+}
+
 void OnRoomLeft() {
   g_in_room.store(false, std::memory_order_release);
+  g_room_alpha152.store(false, std::memory_order_release);
   g_match_custom_sync.store(false, std::memory_order_release);
+  FireRoomAlphaCallback(false, false);
+}
+
+bool RoomAlpha152() {
+  return g_in_room.load(std::memory_order_acquire) && g_room_alpha152.load(std::memory_order_acquire);
 }
 
 bool InRoom() { return g_in_room.load(std::memory_order_acquire); }
@@ -194,29 +231,35 @@ void SetRetailSelect(std::optional<RetailSelect> select) {
 
 const RetailSelect* CapturedRetailSelect() { return g_select.load(std::memory_order_acquire); }
 
-bool FixedOpen(uint8_t character, const RetailSelect& s) {
-  if (character >= 25 || character == kAlpha152Char) return false;
+bool FixedOpen(uint8_t character, const RetailSelect& s, bool include_alpha152) {
+  if (character >= 25) return false;
+  if (character == kAlpha152Char) return include_alpha152;
   for (size_t i = 0; i < kGridCells; ++i) {
     if (s.cells[i * kCellBytes] == character) return true;
   }
   return false;
 }
 
-uint8_t FixedCount(uint8_t character, const RetailSelect& s, const RetailMax& max) {
+uint8_t FixedCount(uint8_t character, const RetailSelect& s, const RetailMax& max, bool include_alpha152) {
   if (character >= max.count || character >= kMaxCharacters) return 0;
   const uint8_t own = max.by_character[character];
-  return FixedOpen(character, s) ? own : std::min<uint8_t>(own, 1);
+  return FixedOpen(character, s, include_alpha152) ? own : std::min<uint8_t>(own, 1);
 }
 
-bool WriteFixedGrid(std::span<uint8_t> grid, const RetailSelect& s) {
+bool WriteFixedGrid(std::span<uint8_t> grid, const RetailSelect& s, bool include_alpha152) {
   if (grid.size() != kGridBytes) return false;
   constexpr size_t kStateAt = 36;
-  for (size_t i = 0; i < kGridCells; ++i) {
+  const size_t copy_cells = include_alpha152 ? 22u : kGridCells;
+  for (size_t i = 0; i < copy_cells; ++i) {
     const auto cell = grid.subspan(i * kCellBytes, kCellBytes);
     std::copy_n(s.cells.begin() + i * kCellBytes, kStateAt, cell.begin());
     const uint8_t id = s.cells[i * kCellBytes];
     cell[kStateAt] = cell[kStateAt + 1] = cell[kStateAt + 2] = 0;  // big-endian
-    cell[kStateAt + 3] = FixedOpen(id, s) || id == kRandomCellId ? 3 : 1;
+    cell[kStateAt + 3] = FixedOpen(id, s, include_alpha152) || id == kRandomCellId ? 3 : 1;
+  }
+  if (include_alpha152) {
+    std::copy_n(kAlpha152CellRecord.begin(), kCellBytes, grid.begin() + 22u * kCellBytes);
+    std::copy_n(kAlpha152RandomCellRecord.begin(), kCellBytes, grid.begin() + 23u * kCellBytes);
   }
   return true;
 }
@@ -238,7 +281,8 @@ bool WriteFixedSnapshot(std::span<uint8_t> snap, const RetailSelect& s, const Re
   return true;
 }
 
-void WriteRoomRow(std::span<uint8_t> row, const RetailSelect& s, const RetailMax& max, const catalog::Catalog* cat) {
+void WriteRoomRow(std::span<uint8_t> row, const RetailSelect& s, const RetailMax& max, const catalog::Catalog* cat,
+                  bool include_alpha152) {
   for (size_t i = 0; i < row.size(); ++i) {
     if (i >= 256) {
       row[i] = 0;
@@ -249,7 +293,9 @@ void WriteRoomRow(std::span<uint8_t> row, const RetailSelect& s, const RetailMax
       row[i] = 0;
       continue;
     }
-    if (FixedOpen(c, s)) {
+    if (c == kAlpha152Char) {
+      row[i] = include_alpha152 ? max.by_character[c] : std::min<uint8_t>(max.by_character[c], 1);
+    } else if (FixedOpen(c, s, false)) {
       row[i] = catalog::TotalCountFor(cat, c, max.by_character[c]);
     } else {
       row[i] = std::min<uint8_t>(max.by_character[c], 1);
@@ -258,7 +304,7 @@ void WriteRoomRow(std::span<uint8_t> row, const RetailSelect& s, const RetailMax
 }
 
 void WriteSharedRoomRow(std::span<uint8_t> row, const RetailSelect& s, const RetailMax& max,
-                        const catalog::Catalog* cat) {
+                        const catalog::Catalog* cat, bool include_alpha152) {
   for (size_t i = 0; i < row.size(); ++i) {
     if (i >= 256) {
       row[i] = 0;
@@ -269,7 +315,9 @@ void WriteSharedRoomRow(std::span<uint8_t> row, const RetailSelect& s, const Ret
       row[i] = 0;
       continue;
     }
-    if (FixedOpen(c, s)) {
+    if (c == kAlpha152Char) {
+      row[i] = include_alpha152 ? max.by_character[c] : std::min<uint8_t>(max.by_character[c], 1);
+    } else if (FixedOpen(c, s, false)) {
       row[i] = cat ? catalog::TotalCountFor(cat, c, max.by_character[c])
                    : std::max<uint8_t>(row[i], max.by_character[c]);
     } else {
@@ -279,11 +327,13 @@ void WriteSharedRoomRow(std::span<uint8_t> row, const RetailSelect& s, const Ret
 }
 
 bool WriteRoomSnapshot(std::span<uint8_t> snap, const RetailSelect& s, const RetailMax& max,
-                       const catalog::Catalog* own_cat) {
+                       const catalog::Catalog* own_cat, bool include_alpha152) {
   if (snap.size() != kSnapshotBytes) return false;
   for (size_t i = 0; i < kProfileChars; ++i) {
     const uint8_t c = s.profile_char[i];
-    if (FixedOpen(c, s) && c < max.count && c < kMaxCharacters) {
+    if (c == kAlpha152Char) {
+      snap[2 + i] = (include_alpha152 && c < max.count && c < kMaxCharacters) ? max.by_character[c] : uint8_t(0);
+    } else if (FixedOpen(c, s, false) && c < max.count && c < kMaxCharacters) {
       snap[2 + i] = catalog::TotalCountFor(own_cat, c, max.by_character[c]);
     } else {
       snap[2 + i] = 0;
@@ -559,7 +609,10 @@ uint64_t ParityDigest(std::span<const uint8_t> bytes) {
 
 bool FixedGridFits(uint32_t cell_count) { return cell_count == kGridCells; }
 
-uint8_t SwitchByte(bool retail_only) { return retail_only ? 0 : 1; }
+uint8_t SwitchByte(bool retail_only, bool room_alpha152, bool offline_alpha152) {
+  if (retail_only) return room_alpha152 ? 1u : 0u;
+  return offline_alpha152 ? 1u : 0u;
+}
 
 namespace {
 constexpr size_t kTagEntries = 17;
@@ -585,6 +638,10 @@ void CloseTagWindow(std::span<uint8_t> allowed17, uint32_t opened) {
 
 void ResetForTest() {
   g_room_enter_cb.store(nullptr, std::memory_order_release);
+  {
+    std::lock_guard<std::mutex> lock(g_room_alpha_cb_mu);
+    g_room_alpha_cb = nullptr;
+  }
   g_max.store(nullptr, std::memory_order_release);
   g_max_storage = RetailMax{};
   g_select.store(nullptr, std::memory_order_release);
@@ -592,6 +649,7 @@ void ResetForTest() {
   g_facts.store(nullptr, std::memory_order_release);
   g_facts_storage = LoadFacts{};
   g_in_room.store(false, std::memory_order_release);
+  g_room_alpha152.store(false, std::memory_order_release);
   g_match_custom_sync.store(false, std::memory_order_release);
 }
 

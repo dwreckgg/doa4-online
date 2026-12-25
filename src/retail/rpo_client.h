@@ -247,6 +247,7 @@ class Client {
   bool PostPromoPresentClaim(const wire::PromoPresentClaim& msg);
   // Match attestation and server-authoritative economy (kProto = 3).
   bool SendMatchStart(const wire::MatchStart& msg);
+  bool SendMatchStartEx(const wire::MatchStartEx& msg);
   bool SendMatchResult(const wire::MatchResult& msg);
   bool SendRoomBonusClaim(const wire::RoomBonusClaim& msg);
   bool SendEconomyMigrate(const wire::EconomyMigrate& msg);

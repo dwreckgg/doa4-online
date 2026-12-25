@@ -64,12 +64,15 @@ costumes::SuitCounts InstalledSuitCounts();
 // request is changed.
 void InstallLibraryForce(const std::array<uint8_t, costumes::kCharCount>& models);
 
-// The byte that makes the 24th select cell reachable (0 in the image, 1 with Alpha-152 applied at load).
+// The byte that makes the 24th select cell reachable (0 in the image, 1 with Alpha-152 applied at load or in an
+// Alpha-152 online room).
 inline constexpr uint32_t kSelectSwitch = 0x821B52A7;
-// Unlock parity plan Task 2 (real online): how the select hooks write that byte (a read-only page of the image): the
-// writer puts `value` there under its own lock and returns whether the byte holds it now. Called once, only with
-// Alpha-152 applied at load, before any guest code runs; never called, the byte is never written.
-void InstallSelectSwitchWriter(std::function<bool(uint8_t)> writer);
+// Unlock parity plan Task 2 (real online) + dynamic Alpha-152 rooms: how the select hooks and room-alpha callback
+// write that byte (a read-only page of the image). Installed unconditionally at boot with the offline Alpha-152
+// baseline (`offline_alpha152`) so SyncSelectSwitch restores the offline setting when leaving a room.
+void InstallSelectSwitchWriter(std::function<bool(uint8_t)> writer, bool offline_alpha152 = true);
+// Writes `value` (0 or 1) to kSelectSwitch through the installed writer; returns false if no writer is installed.
+bool WriteSelectSwitch(uint8_t value);
 
 // DOA ONLINE custom costumes (Task 5): registers doa4::doa2u_select's remote-peer Dims provider using the live guest
 // memory reader so shared select (Tag, Winner Stays, etc.) runs DOA2U second lists for remote peers even when the local

@@ -1354,6 +1354,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     doa4::costume_filter::SetOverlayVisibilityCallback(nullptr);
     costume_filter_overlay_.Reset();
     doa4::rpo::gate::SetRoomEnterCallback(nullptr);
+    doa4::rpo::gate::SetRoomAlphaCallback({});
     doa4::acc_overlay::SetOverlayVisibilityCallback(nullptr);
     doa4::acc_overlay::ClearAllPanels();
     acc_overlay_.Reset();
@@ -6149,6 +6150,20 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
         fd_mode != doa4::frame_data::DisplayMode::kOff) {
       PostToUI([this, fd_mode] { SetFrameDataMode(fd_mode); });
     }
+    // Capture the 3 original Alpha-152 camera/offset DATA slices before any tweak patches run so
+    // dynamic per-room Alpha-152 can toggle cleanly between Alpha-152 and original retail bytes
+    // regardless of the offline doa4_alpha152 setting.
+    constexpr uint32_t kAlphaChar = 0x10u;
+    constexpr uint32_t kAlphaOffsetAddr = 0x82C338F0u + 8u * kAlphaChar;
+    constexpr uint32_t kAlphaHoverCamAddr = 0x82C339B8u + 4u * kAlphaChar;
+    constexpr uint32_t kAlphaConfirmCamAddr = 0x82C33A50u + 4u * kAlphaChar;
+    std::array<uint8_t, 8> orig_alpha_offset{};
+    std::array<uint8_t, 4> orig_alpha_hover_cam{};
+    std::array<uint8_t, 4> orig_alpha_confirm_cam{};
+    std::memcpy(orig_alpha_offset.data(), membase.TranslateVirtual<uint8_t*>(kAlphaOffsetAddr), orig_alpha_offset.size());
+    std::memcpy(orig_alpha_hover_cam.data(), membase.TranslateVirtual<uint8_t*>(kAlphaHoverCamAddr), orig_alpha_hover_cam.size());
+    std::memcpy(orig_alpha_confirm_cam.data(), membase.TranslateVirtual<uint8_t*>(kAlphaConfirmCamAddr), orig_alpha_confirm_cam.size());
+
     const auto& tweaks = doa4::tweaks::AllTweaks();
     if (doa4::vanilla::Running()) REXLOG_INFO("[doa4][VANILLA] on: colour and swimsuit rows left out; tweaks and Age follow their own boxes");
     for (size_t i = 0; i < tweaks.size(); ++i) {
@@ -6166,30 +6181,51 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     const bool running_alpha152 = patcher_.IsOn(guest_, doa4::tweaks::kAlpha152);
     doa4::alpha_select::Enable(running_alpha152);
     running_alpha152_.store(running_alpha152 ? 1 : 0, std::memory_order_release);
-    if (running_alpha152) {
-      doa4::suits::InstallSelectSwitchWriter([read = guest_.read, write = guest_.write,
-                                              protect = protect_](uint8_t value) {
-        static std::mutex mutex;
-        static bool off = false, warned_open = false;
-        constexpr uint32_t kSwitch = doa4::suits::kSelectSwitch;
-        std::lock_guard<std::mutex> lock(mutex);
-        if (off) return false;
-        if (read(kSwitch) == value) return true;
-        if (!protect(kSwitch, 1, true)) {
-          off = true;
-          REXLOG_WARN("[doa4][RPO] select switch {:#010x} could not be made writable; it stays {} thread={}", kSwitch,
-                      read(kSwitch), rex::platform::GetCallerSystemThreadID());
-          return false;
-        }
-        write(kSwitch, value);
-        if (!protect(kSwitch, 1, false) && !warned_open) {
-          warned_open = true;
-          REXLOG_WARN("[doa4][RPO] select switch {:#010x} = {}, but it could not be made read-only again thread={}", kSwitch,
-                      value, rex::platform::GetCallerSystemThreadID());
-        }
-        return true;
-      });
-    }
+    doa4::suits::InstallSelectSwitchWriter(
+        [read = guest_.read, write = guest_.write, protect = protect_](uint8_t value) {
+          static std::mutex mutex;
+          static bool off = false, warned_open = false;
+          constexpr uint32_t kSwitch = doa4::suits::kSelectSwitch;
+          std::lock_guard<std::mutex> lock(mutex);
+          if (off) return false;
+          if (read(kSwitch) == value) return true;
+          if (!protect(kSwitch, 1, true)) {
+            off = true;
+            REXLOG_WARN("[doa4][RPO] select switch {:#010x} could not be made writable; it stays {} thread={}", kSwitch,
+                        read(kSwitch), rex::platform::GetCallerSystemThreadID());
+            return false;
+          }
+          write(kSwitch, value);
+          if (!protect(kSwitch, 1, false) && !warned_open) {
+            warned_open = true;
+            REXLOG_WARN("[doa4][RPO] select switch {:#010x} = {}, but it could not be made read-only again thread={}",
+                        kSwitch, value, rex::platform::GetCallerSystemThreadID());
+          }
+          return true;
+        },
+        running_alpha152);
+    doa4::rpo::gate::SetRoomAlphaCallback(
+        [membase, running_alpha152, orig_alpha_offset, orig_alpha_hover_cam, orig_alpha_confirm_cam](bool in_room,
+                                                                                                     bool alpha152) {
+          constexpr std::array<uint8_t, 8> kAlphaOffsetBytes = {0xFF, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+          constexpr std::array<uint8_t, 4> kAlphaHoverCamBytes = {0x00, 0x00, 0x00, 0xF8};
+          constexpr std::array<uint8_t, 4> kAlphaConfirmCamBytes = {0x00, 0x00, 0x01, 0x0F};
+          const bool want = in_room ? alpha152 : running_alpha152;
+          doa4::alpha_select::Enable(want);
+          const auto write_slice = [&membase](uint32_t addr, const uint8_t* bytes, size_t size) {
+            uint8_t* dst = membase.TranslateVirtual<uint8_t*>(addr);
+            if (!dst) return;
+            DOA4_RB_ANNOUNCE(dst, size);
+            std::memcpy(dst, bytes, size);
+          };
+          write_slice(kAlphaOffsetAddr, want ? kAlphaOffsetBytes.data() : orig_alpha_offset.data(),
+                      orig_alpha_offset.size());
+          write_slice(kAlphaHoverCamAddr, want ? kAlphaHoverCamBytes.data() : orig_alpha_hover_cam.data(),
+                      orig_alpha_hover_cam.size());
+          write_slice(kAlphaConfirmCamAddr, want ? kAlphaConfirmCamBytes.data() : orig_alpha_confirm_cam.data(),
+                      orig_alpha_confirm_cam.size());
+          doa4::suits::WriteSelectSwitch(want ? 1u : 0u);
+        });
     StartExtrasTestWatcher();
   }
 

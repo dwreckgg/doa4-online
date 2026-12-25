@@ -282,6 +282,7 @@ bool RequestDecodes(uint8_t t, std::span<const uint8_t> b, bool post) {
     case wire::kTypePromoClaim: return wire::DecodePromoClaim(b).has_value();
     case wire::kTypePromoPresentClaim: return wire::DecodePromoPresentClaim(b).has_value();
     case wire::kTypeMatchStart: return wire::DecodeMatchStart(b).has_value();
+    case wire::kTypeMatchStartEx: return wire::DecodeMatchStartEx(b).has_value();
     case wire::kTypeMatchResult: return wire::DecodeMatchResult(b).has_value();
     case wire::kTypeRoomBonusClaim: return wire::DecodeRoomBonusClaim(b).has_value();
     case wire::kTypeEconomyGet: return wire::DecodeEconomyGet(b).has_value();
@@ -637,6 +638,10 @@ bool Client::PostPromoPresentClaim(const wire::PromoPresentClaim& msg) {
 
 bool Client::SendMatchStart(const wire::MatchStart& msg) {
   return SendEncodedPost(wire::kTypeMatchStart, wire::Encode(msg));
+}
+
+bool Client::SendMatchStartEx(const wire::MatchStartEx& msg) {
+  return SendEncodedPost(wire::kTypeMatchStartEx, wire::Encode(msg));
 }
 
 bool Client::SendMatchResult(const wire::MatchResult& msg) {

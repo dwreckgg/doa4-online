@@ -2318,6 +2318,16 @@ void MatchAttestationAndSettled() {
     ms.team_a = {0x0009000000010203ull};
     ms.team_b = {0x0009000000010204ull};
     CHECK(p.client.SendMatchStart(ms));
+    wire::MatchStartEx msx;
+    msx.sid = SidOf(9);
+    msx.match_seq = 8;
+    msx.track = 0;
+    msx.mode = 0;
+    msx.rounds = 2;
+    msx.team_a = {0x0009000000010203ull};
+    msx.team_b = {0x0009000000010204ull};
+    msx.flags = wire::kMatchStartFlagUnrankedAlpha;
+    CHECK(p.client.SendMatchStartEx(msx));
     CHECK(p.client.SendMatchResult(wire::MatchResult{SidOf(9), 7, wire::kMatchOutcomeTeamAWin}));
     CHECK(p.client.SendRoomBonusClaim(wire::RoomBonusClaim{SidOf(9), 0, 1, 2}));
     wire::EconomyMigrate mig;
@@ -2330,13 +2340,16 @@ void MatchAttestationAndSettled() {
     CHECK(p.client.SendEconomyEquip(wire::EconomyEquip{{7, 8, 9}}));
 
     CHECK(WaitFor([&] {
-      return p.fake.count_type(wire::kTypeMatchStart) == 1 && p.fake.count_type(wire::kTypeMatchResult) == 1 &&
-             p.fake.count_type(wire::kTypeRoomBonusClaim) == 1 &&
+      return p.fake.count_type(wire::kTypeMatchStart) == 1 && p.fake.count_type(wire::kTypeMatchStartEx) == 1 &&
+             p.fake.count_type(wire::kTypeMatchResult) == 1 && p.fake.count_type(wire::kTypeRoomBonusClaim) == 1 &&
              p.fake.count_type(wire::kTypeEconomyMigrate) == 1 && p.fake.count_type(wire::kTypeEconomyEquip) == 1;
     }, 1500));
 
     auto dms = wire::DecodeMatchStart(LastOf(p.fake, wire::kTypeMatchStart).body);
     CHECK(dms && dms->sid == SidOf(9) && dms->match_seq == 7 && dms->team_a == ms.team_a && dms->team_b == ms.team_b);
+    auto dmsx = wire::DecodeMatchStartEx(LastOf(p.fake, wire::kTypeMatchStartEx).body);
+    CHECK(dmsx && dmsx->sid == SidOf(9) && dmsx->match_seq == 8 && dmsx->flags == wire::kMatchStartFlagUnrankedAlpha &&
+          dmsx->team_a == msx.team_a && dmsx->team_b == msx.team_b);
     auto dmr = wire::DecodeMatchResult(LastOf(p.fake, wire::kTypeMatchResult).body);
     CHECK(dmr && dmr->sid == SidOf(9) && dmr->match_seq == 7 && dmr->outcome == wire::kMatchOutcomeTeamAWin);
     auto drb = wire::DecodeRoomBonusClaim(LastOf(p.fake, wire::kTypeRoomBonusClaim).body);

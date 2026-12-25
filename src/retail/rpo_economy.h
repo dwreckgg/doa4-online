@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -98,5 +99,19 @@ uint8_t ExtractPickedLobbyId(std::span<const uint8_t> old_owned, std::span<const
 
 // Maps match outcome booleans to wire::kMatchOutcome* constants (0 if local_team > 1).
 uint8_t BuildMatchOutcome(uint8_t local_team, bool local_won, bool draw, bool forfeit_by_other, bool forfeit_by_self);
+
+// Active bout Alpha-152 detection addresses (re/decomp/fight2/823E98D8.c & fight3/823E6158.c).
+inline constexpr uint8_t kAlpha152CharId = 16u;
+inline constexpr uint32_t kSingleFighterTableAddr = 0x83033B40u;
+inline constexpr uint32_t kSingleFighterStride = 0x9Cu;
+inline constexpr uint32_t kSingleFighterCharOff = 1u;
+inline constexpr uint32_t kTagFighterTableAddr = 0x830AD108u;
+inline constexpr uint32_t kTagFighterTeamStride = 0x4Du;
+inline constexpr uint32_t kTagFighterSlotStride = 5u;
+
+// Pure host-testable Alpha-152 bout detector (checks Single fighter slots, and in Tag checks all 4 tag slots plus
+// Single fighter slots as a safety fallback).
+bool IsAlpha152InBout(const std::function<uint8_t(uint32_t)>& read_u8, bool is_tag);
+bool IsAlpha152InBout(const uint8_t* base, bool is_tag);
 
 }  // namespace doa4::rpo::economy

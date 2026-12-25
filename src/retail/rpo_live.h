@@ -777,6 +777,7 @@ std::optional<economy::State> SyncEconomyBuy(const wire::EconomyBuy& msg);
 std::optional<economy::State> SyncEconomyMilestone(const wire::EconomyMilestone& msg);
 bool SendEconomyEquip(const wire::EconomyEquip& msg);
 bool SendMatchStart(const wire::MatchStart& msg);
+bool SendMatchStartEx(const wire::MatchStartEx& msg);
 bool SendMatchResult(const wire::MatchResult& msg);
 bool SendRoomBonusClaim(const wire::RoomBonusClaim& msg);
 std::optional<wire::MatchSettled> TakePendingMatchSettled();
@@ -826,6 +827,10 @@ void SetCreateAlpha152(bool enabled);
 bool CreateAlpha152();
 bool CurrentRoomAlpha152();
 bool RoomHasAlpha152(uint64_t sid_be);
+
+// Suppresses online STATS_WRITE forwarding while ending an unranked Alpha-152 match.
+void SetSuppressStatsWrite(bool suppress);
+bool SuppressStatsWrite();
 
 // One-shot reason of the latest refused join, latched by FinishJoin for the statuses 4 (no slot free) and 11 (ping
 // too high) only. The next join, search or lobby of the player's own drops one nobody took; so does a lost connection.
