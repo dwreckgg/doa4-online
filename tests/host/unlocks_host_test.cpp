@@ -1003,6 +1003,118 @@ static void TestSaveBesideLibraryCostumes() {
   SetSuitCostumes({});
 }
 
+// Zack's Shop daily costume sold-out sync and playtime milestone costume reward filtering:
+// with imported suits inflating kMaxCostumes, Unlock All sets each character's save count to OwnMaxCostumes
+// (retail max). SyncShopCostumeSoldOut and FilterCompletedCostumeRewards must treat OwnMaxCostumes as complete.
+static void TestShopSoldOutAndMilestoneFilter() {
+  constexpr uint8_t kManySuits = 12;
+  constexpr uint32_t kShop = kP + 0x40B0u;
+  constexpr uint32_t kRewards = 0x83200000u;
+
+  FakeGuest g;
+  Setup(g, g_fresh);
+  const int own_a = BaseMax(g_index_a);
+  const int own_b = BaseMax(g_index_b);
+  CHECK(own_a > 3 && own_b > 3);
+
+  // Inflate kMaxCostumes with imported suits for A and B, then Unlock All costumes (writes OwnMaxCostumes).
+  g.bytes[kMaxCostumes + kCharA] = uint8_t(own_a + kManySuits);
+  g.bytes[kMaxCostumes + kCharB] = uint8_t(own_b + kManySuits);
+  std::array<uint8_t, kCharIdCount> suits{};
+  suits[kCharA] = kManySuits;
+  suits[kCharB] = kManySuits;
+  SetSuitCostumes(suits);
+
+  ApplyUnlock(g.guest, kP, Unlock::kCostumes);
+  CHECK(At(g, kCostumeCount, g_index_a) == own_a);
+  CHECK(At(g, kCostumeCount, g_index_a) < g.Get(kMaxCostumes + kCharA));
+  // Leave character B below her retail max.
+  g.bytes[kP + kCostumeCount + uint32_t(g_index_b)] = 3;
+
+  const auto set_be16 = [&](uint32_t addr, uint16_t v) {
+    g.bytes[addr] = uint8_t(v >> 8);
+    g.bytes[addr + 1] = uint8_t(v & 0xFFu);
+  };
+
+  // --- SyncShopCostumeSoldOut ---
+  set_be16(kShop + kShopDailyCostumeCountOff, 5u);
+  set_be16(kShop + kShopDailyCostumeIndicesOff + 0u * 2u, uint16_t(g_index_a));       // completed (with suits)
+  set_be16(kShop + kShopDailyCostumeIndicesOff + 1u * 2u, uint16_t(g_index_b));       // incomplete (count 3)
+  set_be16(kShop + kShopDailyCostumeIndicesOff + 2u * 2u, uint16_t(g_index_c));       // completed, already sold out
+  set_be16(kShop + kShopDailyCostumeIndicesOff + 3u * 2u, uint16_t(kCharacterCount)); // out-of-range profile_idx (23)
+  set_be16(kShop + kShopDailyCostumeIndicesOff + 4u * 2u, 0xFFFFu);                   // far out-of-range profile_idx
+  g.bytes[kShop + kShopDailyCostumeSoldOutOff + 0u] = 0u;
+  g.bytes[kShop + kShopDailyCostumeSoldOutOff + 1u] = 0u;
+  g.bytes[kShop + kShopDailyCostumeSoldOutOff + 2u] = 1u;
+  g.bytes[kShop + kShopDailyCostumeSoldOutOff + 3u] = 0u;
+  g.bytes[kShop + kShopDailyCostumeSoldOutOff + 4u] = 0u;
+
+  CHECK(SyncShopCostumeSoldOut(g.guest, kP, kShop) == 1);
+  CHECK(g.Get(kShop + kShopDailyCostumeSoldOutOff + 0u) == 1u);
+  CHECK(g.Get(kShop + kShopDailyCostumeSoldOutOff + 1u) == 0u);
+  CHECK(g.Get(kShop + kShopDailyCostumeSoldOutOff + 2u) == 1u);
+  CHECK(g.Get(kShop + kShopDailyCostumeSoldOutOff + 3u) == 0u);
+  CHECK(g.Get(kShop + kShopDailyCostumeSoldOutOff + 4u) == 0u);
+
+  // Idempotent on second call.
+  g.writes = 0;
+  CHECK(SyncShopCostumeSoldOut(g.guest, kP, kShop) == 0);
+  CHECK(g.writes == 0);
+
+  // Out-of-range costumeCount > 23 is clamped to kShopDailyCostumeMaxEntries (23).
+  set_be16(kShop + kShopDailyCostumeCountOff, 40u);
+  for (uint32_t i = 5u; i < 24u; ++i) {
+    set_be16(kShop + kShopDailyCostumeIndicesOff + i * 2u, uint16_t(g_index_b));
+    g.bytes[kShop + kShopDailyCostumeSoldOutOff + i] = 0u;
+  }
+  set_be16(kShop + kShopDailyCostumeIndicesOff + 22u * 2u, uint16_t(g_index_a));
+  set_be16(kShop + kShopDailyCostumeIndicesOff + 23u * 2u, uint16_t(g_index_a));
+  CHECK(SyncShopCostumeSoldOut(g.guest, kP, kShop) == 1);
+  CHECK(g.Get(kShop + kShopDailyCostumeSoldOutOff + 22u) == 1u);
+  CHECK(g.Get(kShop + kShopDailyCostumeSoldOutOff + 23u) == 0u);
+
+  // --- FilterCompletedCostumeRewards ---
+  const auto write_entry = [&](uint32_t idx, uint8_t b0, uint8_t b1, uint16_t cell) {
+    const uint32_t base = kRewards + idx * 4u;
+    g.bytes[base + 0u] = b0;
+    g.bytes[base + 1u] = b1;
+    g.bytes[base + 2u] = uint8_t(cell >> 8);
+    g.bytes[base + 3u] = uint8_t(cell & 0xFFu);
+  };
+  const auto check_entry = [&](uint32_t idx, uint8_t b0, uint8_t b1, uint16_t cell) {
+    const uint32_t base = kRewards + idx * 4u;
+    CHECK(g.Get(base + 0u) == b0);
+    CHECK(g.Get(base + 1u) == b1);
+    CHECK(g.Get(base + 2u) == uint8_t(cell >> 8));
+    CHECK(g.Get(base + 3u) == uint8_t(cell & 0xFFu));
+  };
+
+  write_entry(0u, 10u, 0x00u, uint16_t(g_index_a));        // completed (with suits) -> dropped
+  write_entry(1u, 10u, 0xABu, uint16_t(g_index_b));        // incomplete -> kept at 0
+  write_entry(2u, 7u, 0x55u, uint16_t(g_index_a));         // non-costume kind -> kept at 1
+  write_entry(3u, 10u, 0x00u, uint16_t(g_index_c));        // completed -> dropped
+  write_entry(4u, 10u, 0xCDu, uint16_t(kCharacterCount));  // cell >= 23 -> kept at 2
+
+  const uint32_t filtered = FilterCompletedCostumeRewards(g.guest, kP, kRewards, 5u);
+  CHECK(filtered == 3u);
+  check_entry(0u, 10u, 0xABu, uint16_t(g_index_b));
+  check_entry(1u, 7u, 0x55u, uint16_t(g_index_a));
+  check_entry(2u, 10u, 0xCDu, uint16_t(kCharacterCount));
+
+  // Idempotent on second call (no writes when nothing is dropped).
+  g.writes = 0;
+  CHECK(FilterCompletedCostumeRewards(g.guest, kP, kRewards, filtered) == 3u);
+  CHECK(g.writes == 0);
+
+  // Count > kCharacterCount is clamped to 23.
+  for (uint32_t i = 0u; i < 25u; ++i) {
+    write_entry(i, 10u, uint8_t(i), uint16_t(g_index_b));
+  }
+  CHECK(FilterCompletedCostumeRewards(g.guest, kP, kRewards, 25u) == uint32_t(kCharacterCount));
+
+  SetSuitCostumes({});
+}
+
 static void RunAll() {
   TestClampCostumeCounts();
   TestFindLoadedRecord();
@@ -1029,6 +1141,7 @@ static void RunAll() {
   TestCostumesComplete();
   TestThresholdIndex();
   TestSaveBesideLibraryCostumes();
+  TestShopSoldOutAndMilestoneFilter();
 }
 
 int main() {

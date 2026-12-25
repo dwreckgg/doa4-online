@@ -26,6 +26,7 @@
 
 #include "doa4_unlocks.h"
 #include "generated/default/dead_or_alive_4_funcs.h"  // v0.12.0: the pch with the macros (0A S4c-d)
+#include "rollback/rb_announce.h"
 
 
 static void CopyOf_sub_8249A710(PPCContext& __restrict ctx, uint8_t* base) {
@@ -508,4 +509,19 @@ loc_824C5CF4:
 
 REX_HOOK_RAW(sub_8249A710) { CopyOf_sub_8249A710(ctx, base); }
 
-REX_HOOK_RAW(sub_824C5BD0) { CopyOf_sub_824C5BD0(ctx, base); }
+REX_HOOK_RAW(sub_824C5BD0) { const uint32_t out_addr = ctx.r3.u32; CopyOf_sub_824C5BD0(ctx, base);
+  if (out_addr != 0u && ctx.r3.u32 != 0u) {
+    const doa4::GuestBytes guest{
+        [base](uint32_t address) { return base[address]; },
+        [base](uint32_t address, uint8_t value) {
+          DOA4_RB_ANNOUNCE(base + address, 1u);
+          base[address] = value;
+        }};
+    const uint32_t save_profile = guest.ReadBe32(doa4::unlocks::kProfilePointer);
+    if (save_profile != 0u) {
+      const uint32_t filtered =
+          doa4::unlocks::FilterCompletedCostumeRewards(guest, save_profile, out_addr, ctx.r3.u32);
+      ctx.r3.u64 = filtered;
+    }
+  }
+}

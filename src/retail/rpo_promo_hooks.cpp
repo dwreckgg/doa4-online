@@ -1,7 +1,8 @@
 // Guest hooks for DOA ONLINE server promos, online Zack Cash scaling, Nikki Winter Wonderland / free fallback
 // lobby pick, and daily Zack Shop reroll persistence.
 //
-// All hooks are guarded by doa4::rpo::live::Online() so offline play is 100% untouched.
+// Online promo hooks are guarded by doa4::rpo::live::Online() so offline play is untouched, except
+// sub_824C0D18's costume sold-out sync (which applies both offline and online for imported costumes).
 //
 // Verified game-memory recon (read-only inspection of re/decomp, generated/default, and xex/DOA4/avt.afs[9]):
 //
@@ -63,6 +64,8 @@
 
 #include "generated/default/dead_or_alive_4_funcs.h"
 #include "../doa4_ta_tag_all.h"
+#include "../doa4_unlocks.h"
+#include "../rollback/rb_announce.h"
 #include "rpo_economy_hooks.h"
 #include "rpo_live.h"
 #include "rpo_promos.h"
@@ -475,24 +478,37 @@ REX_HOOK_RAW(sub_824EC208) {
   doa4::rpo::economy_hooks::FinishShopBuy(ctx, base, snap);
 }
 
-// 4. Daily Zack Shop reroll persistence (sub_824C0D18): immediately enqueue a profile save when the
-// daily selection date (profile + 0x4D08..0x4D0E) changes so the reroll persists even on abnormal exit.
+// 4. Daily Zack Shop refresh (sub_824C0D18):
+// - Both offline and online: sync daily costume sold-out flags against OwnMaxCostumes so characters
+//   at their retail max (with imported suits inflating kMaxCostumes) appear sold out.
+// - Online only: immediately enqueue a profile save when the daily selection date
+//   (profile + 0x4D08..0x4D0E) changes so the reroll persists even on abnormal exit.
 REX_HOOK_RAW(sub_824C0D18) {
-  if (!doa4::rpo::live::Online()) {
-    __imp__sub_824C0D18(ctx, base);
-    return;
-  }
-  const uint32_t profile_before = LoadU32(base, kProfilePtrAddr);
+  const bool online = doa4::rpo::live::Online();
   uint8_t date_before[6]{};
-  if (profile_before != 0u) {
-    std::memcpy(date_before, base + profile_before + kProfileDailyDateOff, sizeof(date_before));
+  if (online) {
+    const uint32_t profile_before = LoadU32(base, kProfilePtrAddr);
+    if (profile_before != 0u) {
+      std::memcpy(date_before, base + profile_before + kProfileDailyDateOff, sizeof(date_before));
+    }
   }
 
   __imp__sub_824C0D18(ctx, base);
 
-  const uint32_t profile_after = LoadU32(base, kProfilePtrAddr);
-  if (profile_after != 0u &&
-      std::memcmp(date_before, base + profile_after + kProfileDailyDateOff, sizeof(date_before)) != 0) {
+  const uint32_t shop_profile = LoadU32(base, kProfilePtrAddr);
+  const uint32_t save_slot = LoadU32(base, doa4::unlocks::kProfilePointer);
+  if (shop_profile != 0u && save_slot != 0u) {
+    const doa4::GuestBytes guest{
+        [base](uint32_t address) { return rex::memory::load<uint8_t>(base + address); },
+        [base](uint32_t address, uint8_t value) {
+          DOA4_RB_ANNOUNCE(base + address, 1u);
+          rex::memory::store<uint8_t>(base + address, value);
+        }};
+    doa4::unlocks::SyncShopCostumeSoldOut(guest, save_slot, shop_profile);
+  }
+
+  if (online && shop_profile != 0u &&
+      std::memcmp(date_before, base + shop_profile + kProfileDailyDateOff, sizeof(date_before)) != 0) {
     TriggerProfileSave(ctx, base);
   }
 }
