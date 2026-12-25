@@ -13,7 +13,7 @@
 - **Holiday gift (DOA ONLINE, for 48 hours):** Sign in during the event for 30,000 Zack Cash, then visit Zack's Shop and open a present with an avatar you do not have yet.
 
 ### Changed
-- **0 frames of input delay on more connections (online rollback):** With Auto delay, rollback fights now use **0 frames** on a steady ping up to about 30 ms (was about 16 ms). In our test matches a correction went back 2 frames at most and the fight kept 60 FPS.
+- **0 frames of input delay on more connections (online rollback):** With Auto delay, rollback fights now use **0 frames** on a steady ping up to about 30 ms (was about 16 ms). In our test matches corrections rarely went back more than 2 frames and the fights kept 60 FPS.
 - **Smoother intros, breaks and winner scenes in DOA ONLINE rooms:** Outside the fight your game now sends its inputs further ahead, so these scenes no longer slow down when the delay is low for the ping. The delay in the fight stays the same.
 - **CUSTOM costume set:** Alpha-152's and Spartan-458's extra colours moved there from DOA4. The Christmas costumes are there too, and so are costume packs of your own (they were under DOAX2). Inside a set the numbers start at COS. 1 again; the numbers above are those of ALL. In ALL, your own packs for Alpha-152 and Spartan-458 now come after the Christmas costumes, so their COS. numbers are higher (by 6 for Alpha-152, by 4 for Spartan-458).
 
