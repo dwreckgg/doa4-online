@@ -387,6 +387,9 @@ REX_HOOK_RAW(sub_824C0548) {
 // Otherwise, if a kAvatarPresent promo is pending, populates the 3 present cards exclusively from
 // unowned avatars (sub_824C56D0 with price cap 0xFFFFFFFF -> kinds 0x0B + avatarType).
 REX_HOOK_RAW(sub_824C4F60) {
+  // A present screen left without a pick (the connection dropped) must not turn the next visit's milestone gift into
+  // a promo claim.
+  doa4::rpo::promos::ClearActivePresentPromo();
   __imp__sub_824C4F60(ctx, base);
   if (!doa4::rpo::live::Online() || doa4::rpo::live::IsEconomyMigrationPending()) {
     return;
