@@ -1295,12 +1295,16 @@ func (s *Store) ApplyMatchSettlement(settlement matches.Settlement, zackCashPct 
 				dirty = true
 			}
 			oldCash := r.Economy.ZackCash
-			if ch.GpDelta > 0 {
+			cashBase := ch.CashBase
+			if cashBase == 0 {
+				cashBase = ch.GpDelta
+			}
+			if cashBase > 0 {
 				pct := zackCashPct
 				if s.cashBonusExcluded[r.Number] {
 					pct = wire.MinZackCashPct
 				}
-				add := scaleOnlineCash(ch.GpDelta, pct)
+				add := scaleOnlineCash(cashBase, pct)
 				newCash = addZackCashClamped(oldCash, add)
 				cashDelta = newCash - oldCash
 				if cashDelta > 0 {

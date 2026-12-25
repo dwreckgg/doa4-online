@@ -77,6 +77,7 @@ type PlayerChange struct {
 	OldGP      int64
 	NewGP      int64
 	GpDelta    int64
+	CashBase   int64 // when > 0, store uses CashBase (instead of GpDelta) as the unscaled Zack Cash base
 	NewStreak  uint32
 	KeepStreak bool // the streak is not touched: a no-op, a draw, a room bonus, or whoever stayed in a forfeit
 	Won        bool
@@ -212,37 +213,38 @@ func makeMatchKey(sid [8]byte, track, mode, rounds uint8, sortedA, sortedB []uin
 }
 
 type activeMatch struct {
-	key        matchKey
-	sid        [8]byte
-	matchSeq   uint32
-	track      uint8
-	mode       uint8
-	rounds     uint8
-	teamA      []uint64
-	teamB      []uint64
-	createdAt  time.Time
-	timeoutAt  time.Time
-	confirmed  bool
-	confirmAt  time.Time
-	tooFast    bool              // a win was reported sooner than lim.MinDuration after createdAt
-	superseded bool              // its fight is known to be over: ends on the next tick (or with a pending grace)
-	oldSeq     map[uint64]uint32 // the participants' numbers in the matches this one superseded
-	snaps      map[uint64]PlayerSnapshot
-	startedA   map[uint64]bool
-	startedB   map[uint64]bool
-	seqByUser  map[uint64]uint32
-	reports    map[uint64]uint8
-	resultAt   map[uint64]time.Time // when each finished result came in
-	departed   map[uint64]departure
-	excused    map[uint64]bool // went after the fight: he had claimed first, or reported long before
-	cutOff     map[uint64]bool // lost the connection at some time in the match, and with it perhaps a report
-	wasOut     map[uint64]bool // was out of the room at some time in the match: his next Start is for another one
-	backAt     map[uint64]time.Time
-	hasTagWin  bool
-	tagAt      time.Time
-	agreedOut  uint8
-	hasRmDead  bool
-	rmDeadline time.Time
+	key           matchKey
+	sid           [8]byte
+	matchSeq      uint32
+	track         uint8
+	mode          uint8
+	rounds        uint8
+	teamA         []uint64
+	teamB         []uint64
+	createdAt     time.Time
+	timeoutAt     time.Time
+	confirmed     bool
+	confirmAt     time.Time
+	unrankedAlpha bool              // sticky OR: true if either peer attested Alpha-152 in an Alpha-enabled room
+	tooFast       bool              // a win was reported sooner than lim.MinDuration after createdAt
+	superseded    bool              // its fight is known to be over: ends on the next tick (or with a pending grace)
+	oldSeq        map[uint64]uint32 // the participants' numbers in the matches this one superseded
+	snaps         map[uint64]PlayerSnapshot
+	startedA      map[uint64]bool
+	startedB      map[uint64]bool
+	seqByUser     map[uint64]uint32
+	reports       map[uint64]uint8
+	resultAt      map[uint64]time.Time // when each finished result came in
+	departed      map[uint64]departure
+	excused       map[uint64]bool // went after the fight: he had claimed first, or reported long before
+	cutOff        map[uint64]bool // lost the connection at some time in the match, and with it perhaps a report
+	wasOut        map[uint64]bool // was out of the room at some time in the match: his next Start is for another one
+	backAt        map[uint64]time.Time
+	hasTagWin     bool
+	tagAt         time.Time
+	agreedOut     uint8
+	hasRmDead     bool
+	rmDeadline    time.Time
 }
 
 // departure is a participant who is not in the room now. Coming back
@@ -420,12 +422,14 @@ type roomRun struct {
 	tourneyWins       map[uint64]int
 	tourneyLastWinner uint64
 	tourneyRounds     uint8
+	tourneyTainted    bool
 
 	teamAWins    int
 	teamBWins    int
 	teamAMembers map[uint64]bool
 	teamBMembers map[uint64]bool
 	teamClaimed  map[uint64]bool
+	teamTainted  bool
 
 	survivalWins map[uint64]uint32
 
@@ -543,6 +547,22 @@ func (t *Table) Start(
 	roomMembers map[uint64]bool,
 	snap func(xuid uint64, track uint8) PlayerSnapshot,
 ) (confirmed bool, err error) {
+	return t.StartWithFlags(sid, matchSeq, sender, track, mode, rounds, teamA, teamB, false, roomMembers, snap)
+}
+
+// StartWithFlags registers a peer's MATCH_START or MATCH_START_EX attestation.
+// unrankedAlpha is OR'd onto the active match so that if either peer attests
+// Alpha-152 usage, the match settles as unranked (cash only, no GP/streak).
+func (t *Table) StartWithFlags(
+	sid [8]byte,
+	matchSeq uint32,
+	sender uint64,
+	track, mode, rounds uint8,
+	teamA, teamB []uint64,
+	unrankedAlpha bool,
+	roomMembers map[uint64]bool,
+	snap func(xuid uint64, track uint8) PlayerSnapshot,
+) (confirmed bool, err error) {
 	if track > 1 {
 		return false, fmt.Errorf("%w: track %d", ErrInvalidMatch, track)
 	}
@@ -634,6 +654,7 @@ func (t *Table) Start(
 	}
 	t.forgetUnansweredLocked(m, sender)
 
+	m.unrankedAlpha = m.unrankedAlpha || unrankedAlpha
 	m.seqByUser[sender] = matchSeq
 	if senderOnA {
 		m.startedA[sender] = true
@@ -1120,6 +1141,14 @@ func (t *Table) ClaimRoomBonus(
 	var bonus int64
 	switch mode {
 	case ModeTournament:
+		if run.tourneyTainted {
+			clear(run.tourneyWins)
+			run.tourneyLastWinner = 0
+			run.tourneyRounds = 0
+			run.tourneyTainted = false
+			run.peakEntrants = run.currentMembers
+			return nil, ErrBonusIneligible
+		}
 		if run.peakEntrants < 2 || run.tourneyLastWinner != claimant {
 			return nil, ErrBonusIneligible
 		}
@@ -1138,9 +1167,14 @@ func (t *Table) ClaimRoomBonus(
 		clear(run.tourneyWins)
 		run.tourneyLastWinner = 0
 		run.tourneyRounds = 0
+		run.tourneyTainted = false
 		run.peakEntrants = run.currentMembers
 
 	case ModeTeam:
+		if run.teamTainted {
+			resetTeamRun(run)
+			return nil, ErrBonusIneligible
+		}
 		if run.teamClaimed[claimant] || run.teamAWins == run.teamBWins {
 			return nil, ErrBonusIneligible
 		}
@@ -1197,6 +1231,7 @@ func (t *Table) ClaimRoomBonus(
 func resetTeamRun(run *roomRun) {
 	run.teamAWins = 0
 	run.teamBWins = 0
+	run.teamTainted = false
 	clear(run.teamAMembers)
 	clear(run.teamBMembers)
 	clear(run.teamClaimed)
@@ -1256,6 +1291,24 @@ func (t *Table) settleNormalLocked(m *activeMatch, outcome uint8) Settlement {
 				survRound = run.survivalWins[x] + 1
 			}
 			winDelta, lossPenalty := computeDeltas(m.rounds, m.mode, ownTeamGP, oppTeamGP, ps.Streak, survRound)
+			if m.unrankedAlpha {
+				var cashBase int64
+				if won {
+					cashBase = winDelta
+				}
+				changes = append(changes, PlayerChange{
+					Xuid:       x,
+					OldGP:      ps.Gp,
+					NewGP:      ps.Gp,
+					GpDelta:    0,
+					CashBase:   cashBase,
+					NewStreak:  ps.Streak,
+					KeepStreak: true,
+					Won:        won,
+					MatchSeq:   m.seqFor(x),
+				})
+				continue
+			}
 			var newGP int64
 			var newStreak uint32
 			if won {
@@ -1299,6 +1352,10 @@ func (t *Table) recordRoomWinLocked(m *activeMatch, run *roomRun, teamAWon bool)
 
 	switch m.mode {
 	case ModeTournament:
+		if m.unrankedAlpha {
+			run.tourneyTainted = true
+			return
+		}
 		for _, w := range winners {
 			run.tourneyWins[w]++
 			run.tourneyLastWinner = w
@@ -1309,6 +1366,10 @@ func (t *Table) recordRoomWinLocked(m *activeMatch, run *roomRun, teamAWon bool)
 	case ModeTeam:
 		if len(run.teamClaimed) > 0 {
 			resetTeamRun(run)
+		}
+		if m.unrankedAlpha {
+			run.teamTainted = true
+			return
 		}
 		for _, x := range m.teamA {
 			delete(run.teamBMembers, x)
@@ -1324,8 +1385,10 @@ func (t *Table) recordRoomWinLocked(m *activeMatch, run *roomRun, teamAWon bool)
 			run.teamBWins++
 		}
 	case ModeSurvival:
-		for _, w := range winners {
-			run.survivalWins[w]++
+		if !m.unrankedAlpha {
+			for _, w := range winners {
+				run.survivalWins[w]++
+			}
 		}
 		for _, l := range losers {
 			run.survivalWins[l] = 0
@@ -1349,6 +1412,24 @@ func unchangedChange(ps PlayerSnapshot, matchSeq uint32) PlayerChange {
 // settleForfeitLocked charges payers the loss and the disconnect penalty; every
 // other participant keeps his GP and streak.
 func (t *Table) settleForfeitLocked(m *activeMatch, payers map[uint64]bool) Settlement {
+	if m.unrankedAlpha {
+		if run := t.roomRuns[m.sid]; run != nil {
+			switch m.mode {
+			case ModeSurvival:
+				for x := range payers {
+					run.survivalWins[x] = 0
+				}
+			case ModeTournament:
+				run.tourneyTainted = true
+			case ModeTeam:
+				if len(run.teamClaimed) > 0 {
+					resetTeamRun(run)
+				}
+				run.teamTainted = true
+			}
+		}
+		return t.settleNoOpLocked(m, wire.MatchStatusForfeit)
+	}
 	teamAGP := maxTeamGP(m.teamA, m.snaps)
 	teamBGP := maxTeamGP(m.teamB, m.snaps)
 	run := t.roomRuns[m.sid]

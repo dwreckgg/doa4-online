@@ -4515,6 +4515,163 @@ func TestHolidayPresentPromoAndPre0447Filter(t *testing.T) {
 	}
 }
 
+func TestMatchStartExAlpha152RoomAndRefusal(t *testing.T) {
+	eng, err := promos.New(200, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	se := newServeEnv(t, func(c *ServeConfig) {
+		c.Promos = eng
+		c.Rooms.Cap = 4
+	})
+	a := se.signIn("KASUMI", 0x51, signOpt{})
+	b := se.signIn("HAYATE", 0x52, signOpt{})
+
+	// 1. Invalid rpo_alpha152 value on ROOM_CREATE is refused and counted under room_create_refused_alpha152.
+	sidBad := [8]byte{'B', 'A', 'D', 'A', 'L', 'P', 'H', 'A'}
+	seq := a.send(wire.TypeRoomCreate, wire.RoomCreate{
+		Sid: sidBad, PublicSlots: 2, PrivateSlots: 0,
+		Record: encodeTestRecord(t, map[string]string{"rpo_alpha152": "2"}),
+	}.Marshal())
+	if rc, err := wire.UnmarshalRoomCreated(a.expect(wire.TypeRoomCreated).Body); err != nil || rc.Req != seq || rc.Status != rooms.StatusRefused {
+		t.Fatalf("bad rpo_alpha152 ROOM_CREATED = (%+v, %v), want StatusRefused", rc, err)
+	}
+	if got := se.log.get("room_create_refused_alpha152"); got != 1 {
+		t.Fatalf("room_create_refused_alpha152 = %d, want 1", got)
+	}
+
+	// 2. Non-Alpha room refuses TypeMatchStartEx with MatchStartFlagUnrankedAlpha (StatusInvalid).
+	sidNorm := [8]byte{'N', 'O', 'R', 'M', 1, 2, 3, 4}
+	a.create(sidNorm)
+	if rj := b.join(sidNorm); rj.Status != 0 {
+		t.Fatalf("B join sidNorm: %+v", rj)
+	}
+	members(t, a.next())
+
+	msExAlpha := wire.MatchStartEx{
+		Sid:      sidNorm,
+		MatchSeq: 1,
+		Track:    1,
+		Mode:     matches.ModeSingle,
+		Rounds:   2,
+		TeamA:    []uint64{a.w.Xuid},
+		TeamB:    []uint64{b.w.Xuid},
+		Flags:    wire.MatchStartFlagUnrankedAlpha,
+	}
+	seq = a.send(wire.TypeMatchStartEx, msExAlpha.Marshal())
+	if st := ack(t, a.next(), seq); st != StatusInvalid {
+		t.Fatalf("MATCH_START_EX(unrankedAlpha) in non-Alpha room status = %d, want %d", st, StatusInvalid)
+	}
+	if got := se.log.get("match_start_refused"); got != 1 {
+		t.Fatalf("match_start_refused = %d, want 1", got)
+	}
+
+	// Non-Alpha room DOES accept TypeMatchStartEx with Flags==0 (ranked match).
+	msExRanked := msExAlpha
+	msExRanked.MatchSeq = 2
+	msExRanked.Flags = 0
+	seq = a.send(wire.TypeMatchStartEx, msExRanked.Marshal())
+	if st := ack(t, a.next(), seq); st != StatusOk {
+		t.Fatalf("A MATCH_START_EX(Flags=0) in non-Alpha room status = %d, want 0", st)
+	}
+	seq = b.send(wire.TypeMatchStartEx, msExRanked.Marshal())
+	if st := ack(t, b.next(), seq); st != StatusOk {
+		t.Fatalf("B MATCH_START_EX(Flags=0) in non-Alpha room status = %d, want 0", st)
+	}
+	seq = a.send(wire.TypeMatchResult, wire.MatchResult{Sid: sidNorm, MatchSeq: 2, Outcome: wire.MatchOutcomeTeamAWin}.Marshal())
+	ack(t, a.next(), seq)
+	seq = b.send(wire.TypeMatchResult, wire.MatchResult{Sid: sidNorm, MatchSeq: 2, Outcome: wire.MatchOutcomeTeamAWin}.Marshal())
+	ack(t, b.next(), seq)
+	if rA, err := wire.UnmarshalMatchSettled(a.expect(wire.TypeMatchSettled).Body); err != nil || rA.GpDelta != 100 || rA.CashDelta != 200 {
+		t.Fatalf("A ranked MATCH_START_EX(Flags=0) = (%+v, %v), want GpDelta=100 CashDelta=200", rA, err)
+	}
+	if rB, err := wire.UnmarshalMatchSettled(b.expect(wire.TypeMatchSettled).Body); err != nil || rB.GpDelta != -100 || rB.CashDelta != 0 {
+		t.Fatalf("B ranked MATCH_START_EX(Flags=0) = (%+v, %v), want GpDelta=-100 CashDelta=0", rB, err)
+	}
+
+	// Clean up sidNorm.
+	seq = b.send(wire.TypeRoomLeave, wire.RoomLeave{Sid: sidNorm}.Marshal())
+	ack(t, b.next(), seq)
+	members(t, a.next())
+	seq = a.send(wire.TypeRoomDelete, wire.RoomDelete{Sid: sidNorm}.Marshal())
+	ack(t, a.next(), seq)
+
+	// 3. Alpha-152 room accepts TypeMatchStartEx(MatchStartFlagUnrankedAlpha) and settles GpDelta=0, CashDelta>0.
+	// Note: A currently has 10100 GP, streak 1, cash 10200; B has 9900 GP, streak 0, cash 10000.
+	// Win delta for A vs B (10100 vs 9900, 2 rounds, streak 1) = 100 base + 0 upset + 10 streak = 110 -> 200% cash = 220.
+	sidAlpha := [8]byte{'A', 'L', 'P', 'H', 'A', 1, 5, 2}
+	seq = a.send(wire.TypeRoomCreate, wire.RoomCreate{
+		Sid: sidAlpha, PublicSlots: 4, PrivateSlots: 0,
+		Record: encodeTestRecord(t, map[string]string{"rpo_alpha152": "1"}),
+	}.Marshal())
+	members(t, a.next())
+	if rc, err := wire.UnmarshalRoomCreated(a.expect(wire.TypeRoomCreated).Body); err != nil || rc.Req != seq || rc.Status != StatusOk {
+		t.Fatalf("alpha ROOM_CREATED = (%+v, %v)", rc, err)
+	}
+	if rj := b.join(sidAlpha); rj.Status != 0 {
+		t.Fatalf("B join sidAlpha: %+v", rj)
+	}
+	members(t, a.next())
+
+	msExAlpha.Sid = sidAlpha
+	msExAlpha.MatchSeq = 10
+	seq = a.send(wire.TypeMatchStartEx, msExAlpha.Marshal())
+	if st := ack(t, a.next(), seq); st != StatusOk {
+		t.Fatalf("A MATCH_START_EX status = %d, want 0", st)
+	}
+	msExAlphaB := msExAlpha
+	msExAlphaB.MatchSeq = 20
+	seq = b.send(wire.TypeMatchStartEx, msExAlphaB.Marshal())
+	if st := ack(t, b.next(), seq); st != StatusOk {
+		t.Fatalf("B MATCH_START_EX status = %d, want 0", st)
+	}
+	seq = a.send(wire.TypeMatchResult, wire.MatchResult{Sid: sidAlpha, MatchSeq: 10, Outcome: wire.MatchOutcomeTeamAWin}.Marshal())
+	ack(t, a.next(), seq)
+	seq = b.send(wire.TypeMatchResult, wire.MatchResult{Sid: sidAlpha, MatchSeq: 20, Outcome: wire.MatchOutcomeTeamAWin}.Marshal())
+	ack(t, b.next(), seq)
+
+	settledA, err := wire.UnmarshalMatchSettled(a.expect(wire.TypeMatchSettled).Body)
+	if err != nil || settledA.Status != wire.MatchStatusSettled || settledA.NewGp != 10100 || settledA.GpDelta != 0 || settledA.CashDelta != 220 || settledA.NewCash != 10420 {
+		t.Fatalf("A alpha MATCH_SETTLED = (%+v, %v), want GP=10100 GpDelta=0 CashDelta=220 NewCash=10420", settledA, err)
+	}
+	settledB, err := wire.UnmarshalMatchSettled(b.expect(wire.TypeMatchSettled).Body)
+	if err != nil || settledB.Status != wire.MatchStatusSettled || settledB.NewGp != 9900 || settledB.GpDelta != 0 || settledB.CashDelta != 0 || settledB.NewCash != 10000 {
+		t.Fatalf("B alpha MATCH_SETTLED = (%+v, %v), want GP=9900 GpDelta=0 CashDelta=0 NewCash=10000", settledB, err)
+	}
+	inspA, err := se.st.InspectPlayer(a.w.Number)
+	if err != nil || inspA.Gp0f != 10100 || inspA.WinStreak0f != 1 || inspA.ZackCash != 10420 {
+		t.Fatalf("store A after alpha = (%+v, %v)", inspA, err)
+	}
+
+	// 4. Sticky-OR end-to-end: A sends legacy MATCH_START (70), B sends MATCH_START_EX (100) with unrankedAlpha -> unranked.
+	msLegacy := wire.MatchStart{
+		Sid: sidAlpha, MatchSeq: 11, Track: 1, Mode: matches.ModeSingle, Rounds: 2,
+		TeamA: []uint64{a.w.Xuid}, TeamB: []uint64{b.w.Xuid},
+	}
+	seq = a.send(wire.TypeMatchStart, msLegacy.Marshal())
+	if st := ack(t, a.next(), seq); st != StatusOk {
+		t.Fatalf("A legacy MATCH_START status = %d", st)
+	}
+	msExAlphaB.MatchSeq = 21
+	seq = b.send(wire.TypeMatchStartEx, msExAlphaB.Marshal())
+	if st := ack(t, b.next(), seq); st != StatusOk {
+		t.Fatalf("B sticky-OR MATCH_START_EX status = %d", st)
+	}
+	seq = a.send(wire.TypeMatchResult, wire.MatchResult{Sid: sidAlpha, MatchSeq: 11, Outcome: wire.MatchOutcomeTeamAWin}.Marshal())
+	ack(t, a.next(), seq)
+	seq = b.send(wire.TypeMatchResult, wire.MatchResult{Sid: sidAlpha, MatchSeq: 21, Outcome: wire.MatchOutcomeTeamAWin}.Marshal())
+	ack(t, b.next(), seq)
+
+	settledA2, err := wire.UnmarshalMatchSettled(a.expect(wire.TypeMatchSettled).Body)
+	if err != nil || settledA2.GpDelta != 0 || settledA2.CashDelta != 220 || settledA2.NewCash != 10640 {
+		t.Fatalf("A sticky-OR MATCH_SETTLED = (%+v, %v)", settledA2, err)
+	}
+	settledB2, err := wire.UnmarshalMatchSettled(b.expect(wire.TypeMatchSettled).Body)
+	if err != nil || settledB2.GpDelta != 0 || settledB2.CashDelta != 0 {
+		t.Fatalf("B sticky-OR MATCH_SETTLED = (%+v, %v)", settledB2, err)
+	}
+}
+
 func hexEncode(b []byte) string {
 	const hexDigits = "0123456789abcdef"
 	out := make([]byte, len(b)*2)
