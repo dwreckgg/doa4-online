@@ -6,7 +6,7 @@
 - **Christmas costumes:** Ten new costumes for Spartan-458 and Alpha-152. They are made on your PC at the first start, with no import; together with the extra colours they take about 193 MB in `user/colour_costumes`.
   - **Spartan-458 (offline and DOA ONLINE):** COS. 12 Santa (a hat that swings, and presents that get knocked off), COS. 13 Christmas Tree (her taunt switches the lights on), COS. 14 Ugly Sweater, COS. 15 Nutcracker.
   - **Alpha-152 (offline, with Alpha-152 playable in Extras):** COS. 7 Santa, COS. 8 Candy Cane, COS. 9 Evergreen, COS. 10 Snow Queen, COS. 11 Tree Lights (changes colour), COS. 12 Rudolph.
-  - In a DOA ONLINE room, a player who runs an older version, or who is missing the costume's file, sees Spartan-458's plain costume instead.
+  - In a DOA ONLINE room, a player who is missing the costume's file sees Spartan-458's plain costume instead.
 
 ### Changed
 - **0 frames of input delay on more connections (online rollback):** With Auto delay, rollback fights now use **0 frames** on a steady ping up to about 30 ms (was about 16 ms). In our test matches a correction went back 2 frames at most and the fight kept 60 FPS.

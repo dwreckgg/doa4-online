@@ -239,7 +239,7 @@ Alpha-152 and Spartan-458 include extra colour variants and ten Christmas costum
   - COS. 11 **Tree Lights:** she changes colour by herself, and her smoke and kick trail follow.
   - COS. 12 **Rudolph:** antlers, a red nose and brown bells.
 
-In a DOA ONLINE room, a player who runs an older version, or who is missing the costume's file, sees Spartan-458's plain costume instead.
+In a DOA ONLINE room, a player who is missing the costume's file sees Spartan-458's plain costume instead.
 
 Turn off all non-retail custom costumes offline with **Esc -> Extras -> Vanilla DoA4 content only**. If you imported from several games, **Hide duplicate imported costumes** below it shows an outfit they share only once (DOA4 > DOAX2 > DOA2U > DOA3).
 
