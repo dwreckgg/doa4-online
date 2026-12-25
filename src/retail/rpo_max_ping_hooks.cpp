@@ -767,8 +767,10 @@ REX_HOOK_RAW(sub_824AC578) {
 
   const uint8_t focused_row = LoadU8(base, doa4::rpo::kCreateLobbyPageAddr + kPageFocusedRowOff);
   const bool custom_focused = row_16_focused || row_17_focused;
-  if (!custom_focused && focused_row != doa4::rpo::kCreateFlagRowIndex &&
-      focused_row != doa4::rpo::kCreateConfirmRowIndex) {
+  const bool plain_row = !custom_focused && focused_row != doa4::rpo::kCreateFlagRowIndex &&
+                         focused_row != doa4::rpo::kCreateConfirmRowIndex;
+  const bool notice_due = !custom_focused && alpha152_enabled && !AlphaNoticeAlreadySeen();
+  if (plain_row && !notice_due) {
     __imp__sub_824AC578(ctx, base);
     return;
   }
@@ -787,6 +789,14 @@ REX_HOOK_RAW(sub_824AC578) {
   bool right = false;
   bool confirm_a = false;
   bool cancel_b = false;
+  // X ("Create session") creates the room from every native row, so the first-time notice watches it too.
+  const bool create_x = notice_due && PollPad(ctx, base, sp, pad_idx, sub_824A46B8);
+  if (plain_row && !create_x) {
+    ctx = saved;
+    ctx.fpscr.SetCSR(host_csr);
+    __imp__sub_824AC578(ctx, base);
+    return;
+  }
   if (custom_focused) {
     up = PollPad(ctx, base, sp, pad_idx, sub_824A4628);
     down = PollPad(ctx, base, sp, pad_idx, sub_824A4670);
@@ -796,16 +806,15 @@ REX_HOOK_RAW(sub_824AC578) {
     cancel_b = PollPad(ctx, base, sp, pad_idx, sub_824A4748);
   } else if (focused_row == doa4::rpo::kCreateConfirmRowIndex) {
     up = PollPad(ctx, base, sp, pad_idx, sub_824A4628);
-    if (!up && alpha152_enabled && !AlphaNoticeAlreadySeen()) {
+    if (!up && notice_due) {
       confirm_a = PollPad(ctx, base, sp, pad_idx, sub_824A4718);
     }
   } else {
     down = PollPad(ctx, base, sp, pad_idx, sub_824A4670);
   }
 
-  // First-time Alpha-152 host notice: intercept A on Create before native confirm runs.
-  if (!custom_focused && focused_row == doa4::rpo::kCreateConfirmRowIndex && !up && confirm_a && alpha152_enabled &&
-      !AlphaNoticeAlreadySeen()) {
+  // First-time Alpha-152 host notice: intercept A on Create, or X, before the native confirm runs.
+  if (create_x || (notice_due && focused_row == doa4::rpo::kCreateConfirmRowIndex && !up && confirm_a)) {
     StoreU8(base, doa4::rpo::kCreateLobbyPageAddr + kPageActiveFlagOff, 0u);
     ctx.r1.u32 = sp;
     ctx.r3.u64 = doa4::rpo::kCreateLobbyPageAddr;
