@@ -648,23 +648,8 @@ REX_HOOK_RAW(sub_824AAE80) {
       const std::vector<uint8_t> kept = doa4::rpo::QuickMatchResults(
           {base + mgr + kMgrSearchResultsOff, bytes}, doa4::rpo::live::InvitedTo, doa4::rpo::live::RoomHasAlpha152);
       if (kept.size() < bytes) {
-        if (!kept.empty()) {
-          CopyGuest(base, mgr + kMgrSearchResultsOff, kept.data(), kept.size());
-        }
+        CopyGuest(base, mgr + kMgrSearchResultsOff, kept.data(), kept.size());
         StoreU32(base, mgr + kMgrSearchCountOff, static_cast<uint32_t>(kept.size() / doa4::rpo::kSearchResultBytes));
-        if (kept.empty()) {
-          // Every Quick Match result was excluded (e.g. Alpha-152 only). Mirror sub_824AA968's count == 0
-          // branch: close the searching dialog and transition via slot 14 (sub_824AAF18).
-          const uint32_t host_csr = ctx.fpscr.GetCSR();
-          const PPCContext saved = ctx;
-          ctx.r3.u64 = 0u;
-          ctx.lr = 0x824AA9C4u;
-          sub_823B22A8(ctx, base);
-          ctx = saved;
-          ctx.fpscr.SetCSR(host_csr);
-          sub_824AAF18(ctx, base);
-          return;
-        }
       }
     }
   }

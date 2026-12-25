@@ -182,11 +182,11 @@ std::vector<uint8_t> FormatJoinRefusalUtf16Be(const JoinRefusal& refusal, size_t
 bool ShouldSwapJoinRefusalDialog(bool online, uint32_t lr, uint32_t r3, uint32_t r4, uint32_t current_page);
 
 // Quick Match offers the first of the game's search results only. `results` is the game's own array (kSearchResultBytes
-// each, big-endian) after its ping prune and its sort by ping; the answer is the entries to keep, in order: those this
-// player can enter, or all non-Alpha-152 entries when none has open slots (empty when every entry is excluded by
-// `is_alpha152`, so Quick Match never silently drops a player into an Alpha-152 room). The open slots are the fields
-// the game shows (and sorts by); a free private slot counts when `invited` says this player holds an invitation to
-// that sid.
+// each, big-endian) after its ping prune and its sort by ping; the answer is the entries to keep, in order. The first
+// of these groups that has an entry: normal lobbies this player can enter, Alpha-152 lobbies (`is_alpha152`) this
+// player can enter, full normal ones, full Alpha-152 ones; so it is empty for no results only. The open slots are the
+// fields the game shows (and sorts by); a free private slot counts when `invited` says this player holds an
+// invitation to that sid.
 inline constexpr size_t kSearchResultBytes = 0x88;
 std::vector<uint8_t> QuickMatchResults(std::span<const uint8_t> results, const std::function<bool(uint64_t)>& invited,
                                        const std::function<bool(uint64_t)>& is_alpha152 = {});

@@ -636,8 +636,7 @@ void TestQuickMatchResults() {
   CHECK(kept({priv, full3}, kNone) == (Ids{1, 3}));
   CHECK(kept({full, free2}, kTo1) == (Ids{2}));
 
-  // Alpha-152 exclusion: Quick Match must never select an Alpha-152 room, even if it has open slots,
-  // even if invited, and even if every returned room has Alpha-152 enabled.
+  // Alpha-152 lobbies: offered only when no normal lobby can be entered, whatever their place in the ping order.
   const auto kept_alpha = [](const std::vector<std::vector<uint8_t>>& in, uint64_t invited_to,
                              std::initializer_list<uint8_t> alpha_lows) {
     std::vector<uint8_t> all;
@@ -656,10 +655,15 @@ void TestQuickMatchResults() {
     return ids;
   };
   CHECK(kept_alpha({free2, free4}, kNone, {2}) == (Ids{4}));
-  CHECK(kept_alpha({free2, free4}, kNone, {2, 4}).empty());
-  CHECK(kept_alpha({priv, free2}, kTo1, {1, 2}).empty());
+  CHECK(kept_alpha({free2, free4}, kNone, {2, 4}) == (Ids{2, 4}));
+  CHECK(kept_alpha({free2}, kNone, {2}) == (Ids{2}));
+  CHECK(kept_alpha({priv, free2}, kTo1, {1, 2}) == (Ids{1, 2}));
+  CHECK(kept_alpha({priv, free2}, kNone, {1, 2}) == (Ids{2}));
   CHECK(kept_alpha({priv, free4}, kTo1, {1}) == (Ids{4}));
-  CHECK(kept_alpha({full, free2}, kNone, {2}) == (Ids{1}));
+  // A full normal lobby does not hide an open Alpha-152 one; with everything full the normal one stays in front.
+  CHECK(kept_alpha({full, free2}, kNone, {2}) == (Ids{2}));
+  CHECK(kept_alpha({full, full3}, kNone, {1}) == (Ids{3}));
+  CHECK(kept_alpha({full, full3}, kNone, {1, 3}) == (Ids{1, 3}));
   CHECK(kept_alpha({full, full3}, kNone, {}) == (Ids{1, 3}));
 }
 

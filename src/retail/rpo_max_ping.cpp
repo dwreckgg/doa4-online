@@ -394,17 +394,18 @@ std::vector<uint8_t> QuickMatchResults(std::span<const uint8_t> results, const s
     for (const uint8_t b : be) v = v << 8 | b;
     return v;
   };
-  std::vector<uint8_t> non_alpha;
-  std::vector<uint8_t> kept;
+  std::vector<uint8_t> open[2], full[2];  // [1]: Alpha-152 lobbies
   for (size_t at = 0; at + kSearchResultBytes <= results.size(); at += kSearchResultBytes) {
     const std::span<const uint8_t> e = results.subspan(at, kSearchResultBytes);
     const uint64_t sid = number(e.first(8));
-    if (is_alpha152 && is_alpha152(sid)) continue;
-    non_alpha.insert(non_alpha.end(), e.begin(), e.end());
-    if (number(e.subspan(0x44, 4)) != 0 || (number(e.subspan(0x48, 4)) != 0 && invited && invited(sid)))
-      kept.insert(kept.end(), e.begin(), e.end());
+    const bool enter =
+        number(e.subspan(0x44, 4)) != 0 || (number(e.subspan(0x48, 4)) != 0 && invited && invited(sid));
+    std::vector<uint8_t>& group = (enter ? open : full)[is_alpha152 && is_alpha152(sid) ? 1 : 0];
+    group.insert(group.end(), e.begin(), e.end());
   }
-  return kept.empty() ? non_alpha : kept;
+  for (const auto& group : {open[0], open[1], full[0]})
+    if (!group.empty()) return group;
+  return full[1];
 }
 
 }  // namespace doa4::rpo

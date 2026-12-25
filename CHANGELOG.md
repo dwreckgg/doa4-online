@@ -9,7 +9,7 @@
   - In a DOA ONLINE room, a player who is missing the costume's file sees Spartan-458's plain costume instead.
 - **Alpha-152 in DOA ONLINE lobbies:** **Create Lobby** has a new option, **Alpha-152** (Yes / No, off by default). In such a lobby everyone can pick her, in her original costume, also without the Extras switch.
   - A match with Alpha-152 in it is unranked: no grade points, win streak or leaderboard entry. You still earn Zack Cash as normal. Matches without her in the same lobby count as always.
-  - The rules card in the lobby shows **Alpha-152: ON**. Quick Match never puts you into one of these lobbies.
+  - The rules card in the lobby shows **Alpha-152: ON**. Quick Match offers you one of these lobbies only when no other lobby has room.
 - **Holiday gift (DOA ONLINE, for 48 hours):** Sign in during the event for 30,000 Zack Cash, then visit Zack's Shop and open a present with an avatar you do not have yet.
 
 ### Changed
