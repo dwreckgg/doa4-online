@@ -143,6 +143,7 @@ func samples() []sample {
 			},
 		}}, decode: dec(UnmarshalPromos)},
 		{name: "promo_claim", side: "tcp", typ: 62, msg: PromoClaim{Id: "holiday-2026", Stage: PromoStageLobby, LobbyId: 7}, decode: dec(UnmarshalPromoClaim)},
+		{name: "promo_present_claim", side: "tcp", typ: 63, msg: PromoPresentClaim{Id: "holiday-2026", OwnedZ: seqBytes(16, 0xA5)}, decode: dec(UnmarshalPromoPresentClaim)},
 		// Proto 3 match attestation & economy
 		{name: "match_start", side: "tcp", typ: 70, msg: MatchStart{Sid: a8(0xC1), MatchSeq: 0x01020304, Track: 1, Mode: 1, Rounds: 3,
 			TeamA: []uint64{0x0009000000010203, 0x0009000000040506}, TeamB: []uint64{0x0009000000070809}}, decode: dec(UnmarshalMatchStart)},
@@ -232,6 +233,11 @@ func samples() []sample {
 		{name: "room_rejoin", side: "tcp", typ: 99, msg: RoomRejoin{
 			Sid: a8(0xE5), Token: a16(0xE6),
 		}, decode: dec(UnmarshalRoomRejoin)},
+		{name: "match_start_ex", side: "tcp", typ: 100, msg: MatchStartEx{
+			Sid: a8(0xE7), MatchSeq: 0x05060708, Track: 0, Mode: 1, Rounds: 3,
+			TeamA: []uint64{0x0009000000010203}, TeamB: []uint64{0x0009000000040506},
+			Flags: MatchStartFlagUnrankedAlpha,
+		}, decode: dec(UnmarshalMatchStartEx)},
 		// W2 room side
 		{name: "udp_hello0", side: "udp", typ: 1, msg: Hello0{Number: 0x00123456}, decode: dec(UnmarshalHello0)},
 		{name: "udp_cookie", side: "udp", typ: 2, msg: Cookie{Cookie: a16(0x13)}, decode: dec(UnmarshalCookie)},
@@ -298,9 +304,10 @@ func TestTypeNumbersFollowWire(t *testing.T) {
 		"board_read": {TypeBoardRead, 33}, "board": {TypeBoard, 34}, "rtt_report": {TypeRttReport, 40}, "ping": {TypePing, 41},
 		"pong": {TypePong, 42}, "members": {TypeMembers, 50}, "room_gone": {TypeRoomGone, 51}, "replaced": {TypeReplaced, 52},
 		"member_catalog": {TypeMemberCatalog, 53},
-		"promo_list":        {TypePromoList, 60},
-		"promos":            {TypePromos, 61},
-		"promo_claim":       {TypePromoClaim, 62},
+		"promo_list":          {TypePromoList, 60},
+		"promos":              {TypePromos, 61},
+		"promo_claim":         {TypePromoClaim, 62},
+		"promo_present_claim": {TypePromoPresentClaim, 63},
 		"match_start":       {TypeMatchStart, 70},
 		"match_result":      {TypeMatchResult, 71},
 		"match_settled":     {TypeMatchSettled, 72},
@@ -330,6 +337,7 @@ func TestTypeNumbersFollowWire(t *testing.T) {
 		"room_probe_grant":     {TypeRoomProbeGrant, 97},
 		"room_join_ping":       {TypeRoomJoinPing, 98},
 		"room_rejoin":          {TypeRoomRejoin, 99},
+		"match_start_ex":       {TypeMatchStartEx, 100},
 		"udp_hello0":        {KindHello0, 1}, "udp_cookie": {KindCookie, 2}, "udp_hello1": {KindHello1, 3}, "udp_hello_ok": {KindHelloOk, 4},
 		"udp_ping": {KindPing, 5}, "udp_pong": {KindPong, 6}, "udp_relay": {KindRelay, 7}, "udp_direct": {KindDirect, 8},
 		"udp_pre_probe": {KindPreProbe, 9}, "udp_pre_pong": {KindPrePong, 10},
@@ -350,7 +358,7 @@ func TestTypeNumbersFollowWire(t *testing.T) {
 	for _, s := range samples() {
 		have[fmt.Sprintf("%s/%d", s.side, s.typ)] = true
 	}
-	for _, n := range []int{1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 30, 31, 32, 33, 34, 40, 41, 42, 50, 51, 52, 53, 60, 61, 62, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 96, 97, 98, 99} {
+	for _, n := range []int{1, 2, 3, 4, 5, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 30, 31, 32, 33, 34, 40, 41, 42, 50, 51, 52, 53, 60, 61, 62, 63, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 96, 97, 98, 99, 100} {
 		if !have[fmt.Sprintf("tcp/%d", n)] {
 			t.Errorf("no sample for tcp type %d", n)
 		}
@@ -617,7 +625,7 @@ func boundCases() []boundCase {
 		return items
 	}
 	promoWith := func(it PromoItem) Promos { return Promos{ZackCashPct: 100, Items: []PromoItem{it}} }
-	validItem := PromoItem{Id: "ok-1", Flags: 0x07, ZackCash: 500, LobbyId: 10}
+	validItem := PromoItem{Id: "ok-1", Flags: 0x0F, ZackCash: 500, LobbyId: 10}
 	return []boundCase{
 		{"hello build_id 32/33", "build_id", ErrBound, Hello{Proto: Proto, BuildId: name(32)}, Hello{Proto: Proto, BuildId: name(33)}, dec(UnmarshalHello)},
 		{"refuse text 120/121", "text", ErrBound, Refuse{Code: 1, Text: name(120)}, Refuse{Code: 1, Text: name(121)}, dec(UnmarshalRefuse)},
@@ -652,7 +660,7 @@ func boundCases() []boundCase {
 		{"promos id len 1/0", "id", ErrBound, promoWith(PromoItem{Id: "a"}), promoWith(PromoItem{Id: ""}), dec(UnmarshalPromos)},
 		{"promos id len 32/33", "id", ErrBound, promoWith(PromoItem{Id: strings.Repeat("a", 32)}), promoWith(PromoItem{Id: strings.Repeat("a", 33)}), dec(UnmarshalPromos)},
 		{"promos id invalid char", "id", ErrValue, promoWith(PromoItem{Id: "a_b-0"}), promoWith(PromoItem{Id: "Bad Id"}), dec(UnmarshalPromos)},
-		{"promos flags 0x07/0x08", "flags", ErrValue, promoWith(PromoItem{Id: "ok-1", Flags: 0x07}), promoWith(PromoItem{Id: "ok-1", Flags: 0x08}), dec(UnmarshalPromos)},
+		{"promos flags 0x0f/0x10", "flags", ErrValue, promoWith(PromoItem{Id: "ok-1", Flags: 0x0F}), promoWith(PromoItem{Id: "ok-1", Flags: 0x10}), dec(UnmarshalPromos)},
 		{"promos popup_text 512/513", "popup_text", ErrBound, promoWith(PromoItem{Id: "ok-1", PopupText: strings.Repeat("x", 512)}), promoWith(PromoItem{Id: "ok-1", PopupText: strings.Repeat("x", 513)}), dec(UnmarshalPromos)},
 		{"promos nikki_grant_text 512/513", "nikki_grant_text", ErrBound, promoWith(PromoItem{Id: "ok-1", NikkiGrantText: strings.Repeat("x", 512)}), promoWith(PromoItem{Id: "ok-1", NikkiGrantText: strings.Repeat("x", 513)}), dec(UnmarshalPromos)},
 		{"promos nikki_pick_text 512/513", "nikki_pick_text", ErrBound, promoWith(PromoItem{Id: "ok-1", NikkiPickText: strings.Repeat("x", 512)}), promoWith(PromoItem{Id: "ok-1", NikkiPickText: strings.Repeat("x", 513)}), dec(UnmarshalPromos)},
@@ -665,6 +673,10 @@ func boundCases() []boundCase {
 		{"promo_claim id len 32/33", "id", ErrBound, PromoClaim{Id: strings.Repeat("a", 32), Stage: 1}, PromoClaim{Id: strings.Repeat("a", 33), Stage: 1}, dec(UnmarshalPromoClaim)},
 		{"promo_claim id invalid char", "id", ErrValue, PromoClaim{Id: "a_b-0", Stage: 2}, PromoClaim{Id: "Bad Id", Stage: 2}, dec(UnmarshalPromoClaim)},
 		{"promo_claim lobby_id 10/11", "lobby_id", ErrValue, PromoClaim{Id: "ok-1", Stage: 2, LobbyId: 10}, PromoClaim{Id: "ok-1", Stage: 2, LobbyId: 11}, dec(UnmarshalPromoClaim)},
+		{"promo_present_claim id len 1/0", "id", ErrBound, PromoPresentClaim{Id: "a"}, PromoPresentClaim{Id: ""}, dec(UnmarshalPromoPresentClaim)},
+		{"promo_present_claim id len 32/33", "id", ErrBound, PromoPresentClaim{Id: strings.Repeat("a", 32)}, PromoPresentClaim{Id: strings.Repeat("a", 33)}, dec(UnmarshalPromoPresentClaim)},
+		{"promo_present_claim id invalid char", "id", ErrValue, PromoPresentClaim{Id: "a_b-0"}, PromoPresentClaim{Id: "Bad Id"}, dec(UnmarshalPromoPresentClaim)},
+		{"promo_present_claim owned_z 16384/16385", "owned_z", ErrBound, PromoPresentClaim{Id: "ok-1", OwnedZ: make([]byte, MaxEconomyBlob)}, PromoPresentClaim{Id: "ok-1", OwnedZ: make([]byte, MaxEconomyBlob+1)}, dec(UnmarshalPromoPresentClaim)},
 		{"match_start team_a 1/0", "team_a", ErrBound, MatchStart{TeamA: []uint64{1}, TeamB: []uint64{2}}, MatchStart{TeamA: nil, TeamB: []uint64{2}}, dec(UnmarshalMatchStart)},
 		{"match_start team_a 2/3", "team_a", ErrBound, MatchStart{TeamA: []uint64{1, 2}, TeamB: []uint64{3}}, MatchStart{TeamA: []uint64{1, 2, 3}, TeamB: []uint64{4}}, dec(UnmarshalMatchStart)},
 		{"match_start team_b 1/0", "team_b", ErrBound, MatchStart{TeamA: []uint64{1}, TeamB: []uint64{2}}, MatchStart{TeamA: []uint64{1}, TeamB: nil}, dec(UnmarshalMatchStart)},
@@ -678,6 +690,11 @@ func boundCases() []boundCase {
 		{"economy_equip equip_z 16384/16385", "equip_z", ErrBound, EconomyEquip{EquipZ: make([]byte, MaxEconomyBlob)}, EconomyEquip{EquipZ: make([]byte, MaxEconomyBlob+1)}, dec(UnmarshalEconomyEquip)},
 		{"conn_type_set conn_type 2/3", "conn_type", ErrValue, ConnTypeSet{ConnType: ConnWifi}, ConnTypeSet{ConnType: 3}, dec(UnmarshalConnTypeSet)},
 		{"room_join_ping path 2/3", "path", ErrValue, RoomJoinPing{Sid: a8(1), ProbeToken: a16(2), MeasuredRttMs: 50, Path: 2}, RoomJoinPing{Sid: a8(1), ProbeToken: a16(2), MeasuredRttMs: 50, Path: 3}, dec(UnmarshalRoomJoinPing)},
+		{"match_start_ex team_a 1/0", "team_a", ErrBound, MatchStartEx{TeamA: []uint64{1}, TeamB: []uint64{2}}, MatchStartEx{TeamA: nil, TeamB: []uint64{2}}, dec(UnmarshalMatchStartEx)},
+		{"match_start_ex team_a 2/3", "team_a", ErrBound, MatchStartEx{TeamA: []uint64{1, 2}, TeamB: []uint64{3}}, MatchStartEx{TeamA: []uint64{1, 2, 3}, TeamB: []uint64{4}}, dec(UnmarshalMatchStartEx)},
+		{"match_start_ex team_b 1/0", "team_b", ErrBound, MatchStartEx{TeamA: []uint64{1}, TeamB: []uint64{2}}, MatchStartEx{TeamA: []uint64{1}, TeamB: nil}, dec(UnmarshalMatchStartEx)},
+		{"match_start_ex team_b 2/3", "team_b", ErrBound, MatchStartEx{TeamA: []uint64{1}, TeamB: []uint64{2, 3}}, MatchStartEx{TeamA: []uint64{1}, TeamB: []uint64{2, 3, 4}}, dec(UnmarshalMatchStartEx)},
+		{"match_start_ex flags 0x01/0x02", "flags", ErrValue, MatchStartEx{TeamA: []uint64{1}, TeamB: []uint64{2}, Flags: MatchStartFlagUnrankedAlpha}, MatchStartEx{TeamA: []uint64{1}, TeamB: []uint64{2}, Flags: 0x02}, dec(UnmarshalMatchStartEx)},
 	}
 }
 
@@ -1613,5 +1630,115 @@ func TestLobbyUxConstantsAndLayouts(t *testing.T) {
 	}
 	if _, err := UnmarshalPreProbe(append(append([]byte(nil), pnBytes...), 0, 0, 0, 0, 0, 0)); !errors.Is(err, ErrKind) {
 		t.Errorf("PrePong read as PreProbe: %v", err)
+	}
+}
+
+func TestPromoPresentClaimAndMatchStartEx(t *testing.T) {
+	if TypePromoPresentClaim != 63 {
+		t.Fatalf("TypePromoPresentClaim = %d, want 63", TypePromoPresentClaim)
+	}
+	if TypeMatchStartEx != 100 {
+		t.Fatalf("TypeMatchStartEx = %d, want 100", TypeMatchStartEx)
+	}
+	if PromoFlagPresentPending != 1<<3 {
+		t.Fatalf("PromoFlagPresentPending = %#x, want 0x08", PromoFlagPresentPending)
+	}
+	if MatchStartFlagUnrankedAlpha != 1<<0 {
+		t.Fatalf("MatchStartFlagUnrankedAlpha = %#x, want 0x01", MatchStartFlagUnrankedAlpha)
+	}
+
+	// PromoItem with PromoFlagPresentPending (0x08) round-trips; unknown flag 0x10 rejected.
+	pPresent := Promos{
+		ZackCashPct: 100,
+		Items: []PromoItem{{
+			Id:    "holiday-2026",
+			Flags: PromoFlagPresentPending,
+		}},
+	}
+	if got, err := UnmarshalPromos(pPresent.Marshal()); err != nil || !reflect.DeepEqual(got, pPresent) {
+		t.Fatalf("PromoItem Flags=0x08 round-trip: got %#v (%v), want %#v", got, err, pPresent)
+	}
+	pBadFlag := Promos{ZackCashPct: 100, Items: []PromoItem{{Id: "holiday-2026", Flags: 0x10}}}
+	if _, err := UnmarshalPromos(encodeLax(pBadFlag)); !errors.Is(err, ErrValue) {
+		t.Fatalf("PromoItem Flags=0x10 decode: got %v, want ErrValue", err)
+	}
+	if p := marshalPanics(pBadFlag); !strings.Contains(p, "flags") {
+		t.Fatalf("PromoItem Flags=0x10 Marshal panic=%q, want flags", p)
+	}
+
+	// PromoPresentClaim: non-empty OwnedZ and empty OwnedZ (silent claim) round-trip.
+	for _, tc := range []struct {
+		name string
+		msg  PromoPresentClaim
+	}{
+		{"non_empty", PromoPresentClaim{Id: "holiday-2026", OwnedZ: seqBytes(24, 0x31)}},
+		{"empty_silent_claim", PromoPresentClaim{Id: "holiday-2026", OwnedZ: nil}},
+		{"max_blob", PromoPresentClaim{Id: strings.Repeat("z", MaxPromoIdLen), OwnedZ: make([]byte, MaxEconomyBlob)}},
+	} {
+		b := tc.msg.Marshal()
+		got, err := UnmarshalPromoPresentClaim(b)
+		if err != nil || !reflect.DeepEqual(got, tc.msg) {
+			t.Fatalf("PromoPresentClaim %s round-trip: got %#v (%v), want %#v", tc.name, got, err, tc.msg)
+		}
+		if _, err := UnmarshalPromoPresentClaim(append(append([]byte(nil), b...), 0x00)); !errors.Is(err, ErrTrailing) {
+			t.Fatalf("PromoPresentClaim %s trailing byte: got %v, want ErrTrailing", tc.name, err)
+		}
+	}
+	// Invalid promo ids and oversized OwnedZ rejected.
+	for _, bad := range []struct {
+		name string
+		msg  PromoPresentClaim
+		want error
+	}{
+		{"empty_id", PromoPresentClaim{Id: ""}, ErrBound},
+		{"uppercase_id", PromoPresentClaim{Id: "Holiday-2026"}, ErrValue},
+		{"long_id", PromoPresentClaim{Id: strings.Repeat("a", MaxPromoIdLen+1)}, ErrBound},
+		{"oversized_owned_z", PromoPresentClaim{Id: "ok-1", OwnedZ: make([]byte, MaxEconomyBlob+1)}, ErrBound},
+	} {
+		if _, err := UnmarshalPromoPresentClaim(encodeLax(bad.msg)); !errors.Is(err, bad.want) {
+			t.Fatalf("PromoPresentClaim %s decode: got %v, want %v", bad.name, err, bad.want)
+		}
+		if p := marshalPanics(bad.msg); p == "" {
+			t.Fatalf("PromoPresentClaim %s Marshal did not panic", bad.name)
+		}
+	}
+
+	// MatchStartEx: Flags=0 and Flags=MatchStartFlagUnrankedAlpha round-trip; arbitrary track/mode/rounds match MatchStart rules.
+	for _, tc := range []struct {
+		name string
+		msg  MatchStartEx
+	}{
+		{"flags_0", MatchStartEx{Sid: a8(1), MatchSeq: 10, Track: 1, Mode: 0, Rounds: 2, TeamA: []uint64{101}, TeamB: []uint64{202}, Flags: 0}},
+		{"flags_unranked_alpha", MatchStartEx{Sid: a8(2), MatchSeq: 11, Track: 0, Mode: 4, Rounds: 3, TeamA: []uint64{101, 102}, TeamB: []uint64{201, 202}, Flags: MatchStartFlagUnrankedAlpha}},
+		{"enum_r6_any_u8", MatchStartEx{Sid: a8(3), MatchSeq: 12, Track: 200, Mode: 201, Rounds: 202, TeamA: []uint64{1}, TeamB: []uint64{2}, Flags: 0}},
+	} {
+		b := tc.msg.Marshal()
+		got, err := UnmarshalMatchStartEx(b)
+		if err != nil || !reflect.DeepEqual(got, tc.msg) {
+			t.Fatalf("MatchStartEx %s round-trip: got %#v (%v), want %#v", tc.name, got, err, tc.msg)
+		}
+		if _, err := UnmarshalMatchStartEx(append(append([]byte(nil), b...), 0x00)); !errors.Is(err, ErrTrailing) {
+			t.Fatalf("MatchStartEx %s trailing byte: got %v, want ErrTrailing", tc.name, err)
+		}
+	}
+	// Unknown flag 0x02 and invalid team sizes rejected.
+	for _, bad := range []struct {
+		name string
+		msg  MatchStartEx
+		want error
+	}{
+		{"flag_0x02", MatchStartEx{Sid: a8(1), TeamA: []uint64{1}, TeamB: []uint64{2}, Flags: 0x02}, ErrValue},
+		{"flag_0xff", MatchStartEx{Sid: a8(1), TeamA: []uint64{1}, TeamB: []uint64{2}, Flags: 0xFF}, ErrValue},
+		{"team_a_0", MatchStartEx{Sid: a8(1), TeamA: nil, TeamB: []uint64{2}}, ErrBound},
+		{"team_a_3", MatchStartEx{Sid: a8(1), TeamA: []uint64{1, 2, 3}, TeamB: []uint64{4}}, ErrBound},
+		{"team_b_0", MatchStartEx{Sid: a8(1), TeamA: []uint64{1}, TeamB: nil}, ErrBound},
+		{"team_b_3", MatchStartEx{Sid: a8(1), TeamA: []uint64{1}, TeamB: []uint64{2, 3, 4}}, ErrBound},
+	} {
+		if _, err := UnmarshalMatchStartEx(encodeLax(bad.msg)); !errors.Is(err, bad.want) {
+			t.Fatalf("MatchStartEx %s decode: got %v, want %v", bad.name, err, bad.want)
+		}
+		if p := marshalPanics(bad.msg); p == "" {
+			t.Fatalf("MatchStartEx %s Marshal did not panic", bad.name)
+		}
 	}
 }

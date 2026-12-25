@@ -415,3 +415,48 @@ func TestLobbyUxVectorsPresent(t *testing.T) {
 		}
 	}
 }
+
+func TestPromoPresentAndMatchStartExVectorsPresent(t *testing.T) {
+	raw, err := os.ReadFile(vectorPath)
+	if err != nil {
+		t.Fatalf("read vectors: %v", err)
+	}
+	var got []vecEntry
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("parse vectors: %v", err)
+	}
+	byName := map[string]vecEntry{}
+	for _, e := range got {
+		byName[e.Name] = e
+	}
+	if e, ok := byName["promo_present_claim"]; !ok {
+		t.Errorf("vector file missing %q", "promo_present_claim")
+	} else {
+		if e.Side != "tcp" || e.Type != TypePromoPresentClaim {
+			t.Errorf("promo_present_claim header = %s/%d, want tcp/%d", e.Side, e.Type, TypePromoPresentClaim)
+		}
+		b, err := hex.DecodeString(e.Hex)
+		if err != nil {
+			t.Fatalf("promo_present_claim bad hex: %v", err)
+		}
+		m, err := UnmarshalPromoPresentClaim(b)
+		if err != nil || m.Id == "" {
+			t.Errorf("promo_present_claim decoded %#v (%v)", m, err)
+		}
+	}
+	if e, ok := byName["match_start_ex"]; !ok {
+		t.Errorf("vector file missing %q", "match_start_ex")
+	} else {
+		if e.Side != "tcp" || e.Type != TypeMatchStartEx {
+			t.Errorf("match_start_ex header = %s/%d, want tcp/%d", e.Side, e.Type, TypeMatchStartEx)
+		}
+		b, err := hex.DecodeString(e.Hex)
+		if err != nil {
+			t.Fatalf("match_start_ex bad hex: %v", err)
+		}
+		m, err := UnmarshalMatchStartEx(b)
+		if err != nil || m.Flags != MatchStartFlagUnrankedAlpha {
+			t.Errorf("match_start_ex decoded %#v (%v), want Flags == %#x", m, err, MatchStartFlagUnrankedAlpha)
+		}
+	}
+}

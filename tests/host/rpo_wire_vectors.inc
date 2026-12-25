@@ -196,6 +196,10 @@ static const MessageVector kMessageVectors[] = {
         "0c686f6c696461792d323032360207",
         "{\"id\":\"holiday-2026\",\"stage\":2,\"lobby_id\":7}",
         ""},
+    {"promo_present_claim", "tcp", 63,
+        "0c686f6c696461792d323032361000a5a6a7a8a9aaabacadaeafb0b1b2b3b4",
+        "{\"id\":\"holiday-2026\",\"owned_z\":\"a5a6a7a8a9aaabacadaeafb0b1b2b3b4\"}",
+        ""},
     {"match_start", "tcp", 70,
         "c1c2c3c4c5c6c7c8040302010101030203020100000009000605040000000900010908070000000900",
         "{\"sid\":\"c1c2c3c4c5c6c7c8\",\"match_seq\":16909060,\"track\":1,\"mode\":1,\"rounds\":3,\"team_a\":[253327479"
@@ -340,6 +344,11 @@ static const MessageVector kMessageVectors[] = {
     {"room_rejoin", "tcp", 99,
         "e5e6e7e8e9eaebece6e7e8e9eaebecedeeeff0f1f2f3f4f5",
         "{\"sid\":\"e5e6e7e8e9eaebec\",\"token\":\"e6e7e8e9eaebecedeeeff0f1f2f3f4f5\"}",
+        ""},
+    {"match_start_ex", "tcp", 100,
+        "e7e8e9eaebecedee0807060500010301030201000000090001060504000000090001",
+        "{\"sid\":\"e7e8e9eaebecedee\",\"match_seq\":84281096,\"track\":0,\"mode\":1,\"rounds\":3,\"team_a\":[253327479"
+        "0461955],\"team_b\":[2533274790659334],\"flags\":1}",
         ""},
     {"udp_hello0", "udp", 1,
         "4434524d0101563412000000000000000000000000000000000000000000000000000000000000000000000000000000"

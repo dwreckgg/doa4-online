@@ -145,8 +145,8 @@ bool AllZero(const std::array<uint8_t, N>& a) {
   return acc == 0;
 }
 
-constexpr uint8_t kPromoFlagsMask =
-    kPromoFlagPopupPending | kPromoFlagLobbyPending | kPromoFlagLobbyFallbackPick;
+constexpr uint8_t kPromoFlagsMask = kPromoFlagPopupPending | kPromoFlagLobbyPending |
+                                    kPromoFlagLobbyFallbackPick | kPromoFlagPresentPending;
 
 bool IsPromoIdByte(uint8_t c) {
   return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
@@ -985,6 +985,19 @@ std::optional<PromoClaim> DecodePromoClaim(std::span<const uint8_t> b) {
   });
 }
 
+Bytes Encode(const PromoPresentClaim& m) {
+  Writer w;
+  WritePromoId(w, m.id);
+  w.blob16(m.owned_z, kMaxEconomyBlob);
+  return w.done();
+}
+std::optional<PromoPresentClaim> DecodePromoPresentClaim(std::span<const uint8_t> b) {
+  return DecodeWith<PromoPresentClaim>(b, [](Reader& r, PromoPresentClaim& m) {
+    m.id = ReadPromoId(r);
+    m.owned_z = r.blob16(kMaxEconomyBlob);
+  });
+}
+
 // ---- match attestation & economy (proto 3) ----
 Bytes Encode(const MatchStart& m) {
   Writer w;
@@ -1446,6 +1459,33 @@ std::optional<RoomRejoin> DecodeRoomRejoin(std::span<const uint8_t> b) {
   return DecodeWith<RoomRejoin>(b, [](Reader& r, RoomRejoin& m) {
     r.fixed(&m.sid);
     r.fixed(&m.token);
+  });
+}
+
+Bytes Encode(const MatchStartEx& m) {
+  if ((m.flags & ~kMatchStartFlagsMask) != 0) return {};
+  Writer w;
+  w.raw(m.sid);
+  w.u32(m.match_seq);
+  w.u8(m.track);
+  w.u8(m.mode);
+  w.u8(m.rounds);
+  WriteTeamXuids(w, m.team_a);
+  WriteTeamXuids(w, m.team_b);
+  w.u8(m.flags);
+  return w.done();
+}
+std::optional<MatchStartEx> DecodeMatchStartEx(std::span<const uint8_t> b) {
+  return DecodeWith<MatchStartEx>(b, [](Reader& r, MatchStartEx& m) {
+    r.fixed(&m.sid);
+    m.match_seq = r.u32();
+    m.track = r.u8();
+    m.mode = r.u8();
+    m.rounds = r.u8();
+    m.team_a = ReadTeamXuids(r);
+    m.team_b = ReadTeamXuids(r);
+    m.flags = r.u8();
+    if (r.ok && (m.flags & ~kMatchStartFlagsMask) != 0) r.fail();
   });
 }
 

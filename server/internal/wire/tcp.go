@@ -38,9 +38,10 @@ const (
 	TypeRoomGone      uint8 = 51
 	TypeReplaced      uint8 = 52
 	TypeMemberCatalog uint8 = 53
-	TypePromoList        uint8 = 60
-	TypePromos           uint8 = 61
-	TypePromoClaim       uint8 = 62
+	TypePromoList         uint8 = 60
+	TypePromos            uint8 = 61
+	TypePromoClaim        uint8 = 62
+	TypePromoPresentClaim uint8 = 63
 	TypeMatchStart       uint8 = 70
 	TypeMatchResult      uint8 = 71
 	TypeMatchSettled     uint8 = 72
@@ -70,6 +71,7 @@ const (
 	TypeRoomProbeGrant     uint8 = 97
 	TypeRoomJoinPing       uint8 = 98
 	TypeRoomRejoin         uint8 = 99
+	TypeMatchStartEx       uint8 = 100
 )
 
 // Member.Flags bits, connection types, and room reply statuses (proto 3 additive).
@@ -91,8 +93,9 @@ const (
 	PromoFlagPopupPending      uint8 = 1 << 0
 	PromoFlagLobbyPending      uint8 = 1 << 1
 	PromoFlagLobbyFallbackPick uint8 = 1 << 2
+	PromoFlagPresentPending    uint8 = 1 << 3
 
-	promoFlagsMask uint8 = PromoFlagPopupPending | PromoFlagLobbyPending | PromoFlagLobbyFallbackPick
+	promoFlagsMask uint8 = PromoFlagPopupPending | PromoFlagLobbyPending | PromoFlagLobbyFallbackPick | PromoFlagPresentPending
 
 	PromoStagePopup uint8 = 1
 	PromoStageLobby uint8 = 2
@@ -114,6 +117,9 @@ const (
 	EconomyFlagMigrated            uint8 = 1 << 0
 	EconomyFlagMigrationEligible   uint8 = 1 << 1
 	EconomyFlagForceClearNewBadges uint8 = 1 << 2
+
+	MatchStartFlagUnrankedAlpha uint8 = 1 << 0
+	matchStartFlagsMask         uint8 = MatchStartFlagUnrankedAlpha
 )
 
 // Friends, presence, invites, and room-lookup flags and enums (types 80..93).
@@ -1161,7 +1167,7 @@ func (m Promos) encode(w *wr) {
 	for _, it := range m.Items {
 		writePromoId(w, it.Id)
 		if it.Flags&^promoFlagsMask != 0 {
-			w.boundPanic("flags", "%#02x, allowed bits 0..2", it.Flags)
+			w.boundPanic("flags", "%#02x, allowed bits 0..3", it.Flags)
 		}
 		w.u8(it.Flags)
 		w.u32(it.ZackCash)
@@ -1193,7 +1199,7 @@ func UnmarshalPromos(b []byte) (Promos, error) {
 			it.Id = readPromoId(r)
 			it.Flags = r.u8()
 			if r.err == nil && it.Flags&^promoFlagsMask != 0 {
-				r.fail(ErrValue, "flags", "%#02x, allowed bits 0..2", it.Flags)
+				r.fail(ErrValue, "flags", "%#02x, allowed bits 0..3", it.Flags)
 			}
 			it.ZackCash = r.u32()
 			it.LobbyId = r.u8()
@@ -1240,6 +1246,28 @@ func UnmarshalPromoClaim(b []byte) (PromoClaim, error) {
 		if r.err == nil && m.LobbyId > MaxLobbyId {
 			r.fail(ErrValue, "lobby_id", "%d, at most %d", m.LobbyId, MaxLobbyId)
 		}
+		return
+	})
+}
+
+// PromoPresentClaim is PROMO_PRESENT_CLAIM (type 63): id | blob16(16384) owned_z.
+// Empty owned_z is allowed for silent claim when all avatars are already owned.
+type PromoPresentClaim struct {
+	Id     string `wire:"id"`
+	OwnedZ []byte `wire:"owned_z"`
+}
+
+func (m PromoPresentClaim) encode(w *wr) {
+	writePromoId(w, m.Id)
+	w.blob16("owned_z", m.OwnedZ, MaxEconomyBlob)
+}
+
+func (m PromoPresentClaim) Marshal() []byte { return encodeStrict(m) }
+
+func UnmarshalPromoPresentClaim(b []byte) (PromoPresentClaim, error) {
+	return decodeWith(b, func(r *rd) (m PromoPresentClaim) {
+		m.Id = readPromoId(r)
+		m.OwnedZ = r.blob16("owned_z", MaxEconomyBlob)
 		return
 	})
 }
@@ -2087,6 +2115,52 @@ func UnmarshalRoomRejoin(b []byte) (RoomRejoin, error) {
 	return decodeWith(b, func(r *rd) (m RoomRejoin) {
 		r.fixed(m.Sid[:])
 		r.fixed(m.Token[:])
+		return
+	})
+}
+
+// MatchStartEx is MATCH_START_EX (type 100): additive proto-3 match attestation
+// with trailing u8 flags (bit 0 = MatchStartFlagUnrankedAlpha).
+type MatchStartEx struct {
+	Sid      [8]byte  `wire:"sid"`
+	MatchSeq uint32   `wire:"match_seq"`
+	Track    uint8    `wire:"track"`
+	Mode     uint8    `wire:"mode"`
+	Rounds   uint8    `wire:"rounds"`
+	TeamA    []uint64 `wire:"team_a"`
+	TeamB    []uint64 `wire:"team_b"`
+	Flags    uint8    `wire:"flags"`
+}
+
+func (m MatchStartEx) encode(w *wr) {
+	w.raw(m.Sid[:])
+	w.u32(m.MatchSeq)
+	w.u8(m.Track)
+	w.u8(m.Mode)
+	w.u8(m.Rounds)
+	writeTeamXuids(w, "team_a", m.TeamA)
+	writeTeamXuids(w, "team_b", m.TeamB)
+	if m.Flags&^matchStartFlagsMask != 0 {
+		w.boundPanic("flags", "%#02x, allowed bit 0", m.Flags)
+	}
+	w.u8(m.Flags)
+}
+
+func (m MatchStartEx) Marshal() []byte { return encodeStrict(m) }
+
+func UnmarshalMatchStartEx(b []byte) (MatchStartEx, error) {
+	return decodeWith(b, func(r *rd) (m MatchStartEx) {
+		r.fixed(m.Sid[:])
+		m.MatchSeq = r.u32()
+		m.Track = r.u8()
+		m.Mode = r.u8()
+		m.Rounds = r.u8()
+		m.TeamA = readTeamXuids(r, "team_a")
+		m.TeamB = readTeamXuids(r, "team_b")
+		m.Flags = r.u8()
+		if r.err == nil && m.Flags&^matchStartFlagsMask != 0 {
+			r.fail(ErrValue, "flags", "%#02x, allowed bit 0", m.Flags)
+		}
 		return
 	})
 }

@@ -83,7 +83,7 @@ inline constexpr uint8_t kTypeHello = 1, kTypeChallenge = 2, kTypeRefuse = 3, kT
                          kTypeCatalogSet = 21, kTypeRoomClaim = 22, kTypeStatsWrite = 30, kTypeStatsRead = 31, kTypeStats = 32,
                          kTypeBoardRead = 33, kTypeBoard = 34, kTypeRttReport = 40, kTypePing = 41, kTypePong = 42,
                          kTypeMembers = 50, kTypeRoomGone = 51, kTypeReplaced = 52, kTypeMemberCatalog = 53,
-                         kTypePromoList = 60, kTypePromos = 61, kTypePromoClaim = 62,
+                         kTypePromoList = 60, kTypePromos = 61, kTypePromoClaim = 62, kTypePromoPresentClaim = 63,
                          kTypeMatchStart = 70, kTypeMatchResult = 71, kTypeMatchSettled = 72,
                          kTypeRoomBonusClaim = 73, kTypeEconomyGet = 74, kTypeEconomyState = 75,
                          kTypeEconomyMigrate = 76, kTypeEconomyBuy = 77, kTypeEconomyMilestone = 78,
@@ -94,7 +94,7 @@ inline constexpr uint8_t kTypeHello = 1, kTypeChallenge = 2, kTypeRefuse = 3, kT
                          kTypeRoomLookup = 89, kTypeRoomLookupResult = 90, kTypeFriendPresencePush = 91,
                          kTypeFriendEventPush = 92, kTypeFriendInvitePush = 93,
                          kTypeConnTypeSet = 94, kTypeRoomProbeReq = 96, kTypeRoomProbeGrant = 97,
-                         kTypeRoomJoinPing = 98, kTypeRoomRejoin = 99;
+                         kTypeRoomJoinPing = 98, kTypeRoomRejoin = 99, kTypeMatchStartEx = 100;
 // Member.Flags bits, connection types, and room reply statuses (proto 3 additive).
 inline constexpr uint8_t kMemberFlagHost = 1u << 0, kMemberFlagConnMask = 0x06u,
                          kMemberFlagConnShift = 1u;
@@ -102,7 +102,7 @@ inline constexpr uint8_t kConnUnknown = 0, kConnWired = 1, kConnWifi = 2;
 inline constexpr uint8_t kStatusFull = 4, kStatusPingTooHigh = 11, kStatusProbeRequired = 12;
 // Promo flags and claim stages.
 inline constexpr uint8_t kPromoFlagPopupPending = 1u << 0, kPromoFlagLobbyPending = 1u << 1,
-                         kPromoFlagLobbyFallbackPick = 1u << 2;
+                         kPromoFlagLobbyFallbackPick = 1u << 2, kPromoFlagPresentPending = 1u << 3;
 inline constexpr uint8_t kPromoStagePopup = 1, kPromoStageLobby = 2;
 // Match outcomes (MATCH_RESULT), settled statuses (MATCH_SETTLED), and economy flags (ECONOMY_STATE).
 inline constexpr uint8_t kMatchOutcomeTeamAWin = 1, kMatchOutcomeTeamBWin = 2, kMatchOutcomeDraw = 3,
@@ -111,6 +111,7 @@ inline constexpr uint8_t kMatchStatusSettled = 0, kMatchStatusConflict = 1, kMat
                          kMatchStatusForfeit = 3;
 inline constexpr uint8_t kEconomyFlagMigrated = 1u << 0, kEconomyFlagMigrationEligible = 1u << 1,
                          kEconomyFlagForceClearNewBadges = 1u << 2;
+inline constexpr uint8_t kMatchStartFlagUnrankedAlpha = 1u << 0, kMatchStartFlagsMask = 0x01u;
 // Friends, presence, invites, and room-lookup flags and enums (types 80..93).
 inline constexpr uint8_t kFriendFlagOnline = 1u << 0, kFriendFlagInRoom = 1u << 1, kFriendFlagInMatch = 1u << 2,
                          kFriendFlagSameBuild = 1u << 3, kFriendFlagInviteOnly = 1u << 4,
@@ -359,6 +360,11 @@ struct PromoClaim {  // 62
   uint8_t lobby_id = 0;
   bool operator==(const PromoClaim&) const = default;
 };
+struct PromoPresentClaim {  // 63
+  std::string id;
+  Bytes owned_z;  // blob16(16384); empty allowed for silent claim
+  bool operator==(const PromoPresentClaim&) const = default;
+};
 
 // ---- match attestation & economy (proto 3) ----
 struct MatchStart {  // 70
@@ -584,6 +590,17 @@ struct RoomRejoin {  // 99
   Token token{};
   bool operator==(const RoomRejoin&) const = default;
 };
+struct MatchStartEx {  // 100
+  Sid sid{};
+  uint32_t match_seq = 0;
+  uint8_t track = 0;
+  uint8_t mode = 0;
+  uint8_t rounds = 0;
+  std::vector<uint64_t> team_a;  // 1 to 2
+  std::vector<uint64_t> team_b;  // 1 to 2
+  uint8_t flags = 0;
+  bool operator==(const MatchStartEx&) const = default;
+};
 
 // ---- W2 room side (each encodes and decodes with its 6-byte header) ----
 struct Hello0 {  // 1, exactly 64 bytes, zero padding
@@ -682,6 +699,7 @@ Bytes Encode(const MemberCatalog&);
 Bytes Encode(const PromoList&);
 Bytes Encode(const Promos&);
 Bytes Encode(const PromoClaim&);
+Bytes Encode(const PromoPresentClaim&);
 Bytes Encode(const MatchStart&);
 Bytes Encode(const MatchResult&);
 Bytes Encode(const MatchSettled&);
@@ -711,6 +729,7 @@ Bytes Encode(const RoomProbeReq&);
 Bytes Encode(const RoomProbeGrant&);
 Bytes Encode(const RoomJoinPing&);
 Bytes Encode(const RoomRejoin&);
+Bytes Encode(const MatchStartEx&);
 Bytes Encode(const Hello0&);
 Bytes Encode(const Cookie&);
 Bytes Encode(const Hello1&);
@@ -757,6 +776,7 @@ std::optional<MemberCatalog> DecodeMemberCatalog(std::span<const uint8_t>);
 std::optional<PromoList> DecodePromoList(std::span<const uint8_t>);
 std::optional<Promos> DecodePromos(std::span<const uint8_t>);
 std::optional<PromoClaim> DecodePromoClaim(std::span<const uint8_t>);
+std::optional<PromoPresentClaim> DecodePromoPresentClaim(std::span<const uint8_t>);
 std::optional<MatchStart> DecodeMatchStart(std::span<const uint8_t>);
 std::optional<MatchResult> DecodeMatchResult(std::span<const uint8_t>);
 std::optional<MatchSettled> DecodeMatchSettled(std::span<const uint8_t>);
@@ -786,6 +806,7 @@ std::optional<RoomProbeReq> DecodeRoomProbeReq(std::span<const uint8_t>);
 std::optional<RoomProbeGrant> DecodeRoomProbeGrant(std::span<const uint8_t>);
 std::optional<RoomJoinPing> DecodeRoomJoinPing(std::span<const uint8_t>);
 std::optional<RoomRejoin> DecodeRoomRejoin(std::span<const uint8_t>);
+std::optional<MatchStartEx> DecodeMatchStartEx(std::span<const uint8_t>);
 std::optional<Hello0> DecodeHello0(std::span<const uint8_t>);
 std::optional<Cookie> DecodeCookie(std::span<const uint8_t>);
 std::optional<Hello1> DecodeHello1(std::span<const uint8_t>);
