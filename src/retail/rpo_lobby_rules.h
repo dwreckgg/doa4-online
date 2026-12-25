@@ -70,6 +70,7 @@ inline constexpr float kVirtualWidth = 1280.0f;
 inline constexpr float kVirtualHeight = 720.0f;
 inline constexpr float kCrownCenterX = 348.0f;  // 0x15C: exact horizontal center of crown holder nameplate & timer
 inline constexpr float kMaxBottomY = 590.0f;    // < 82% of 720p, clear of NetOverlay ready bar at 88% (633.6px)
+inline constexpr const char* kAlpha152IndicatorText = "Alpha-152: ON";
 
 struct Rules {
   uint8_t game_mode = 0;      // 0..5 (Winner-Stays..Kumite)
@@ -78,6 +79,7 @@ struct Rules {
   uint8_t rounds_max = 3;     // 2 when (mode != 2 && mode != 3 && battle_type == 1), else 3
   uint8_t life_gauge = 0;     // 0..4 (Smallest..Largest; fills life_gauge + 1 of 5 pips)
   uint8_t time_limit = 0;     // 0..5 (30, 40, 50, 60, 99, No Limit)
+  bool alpha152 = false;      // true when room has rpo_alpha152="1"
   bool operator==(const Rules&) const = default;
 };
 
@@ -120,6 +122,8 @@ struct RulesCardLayout {
   std::array<SpritePlacement, 5> life_pips{};
   TextPlacement time_label{};
   SpritePlacement timer_icon{};
+  bool show_alpha152 = false;
+  TextPlacement alpha152_text{};
   bool operator==(const RulesCardLayout&) const = default;
 };
 
@@ -137,7 +141,7 @@ uint32_t ClampLanguageIndex(bool profile_loaded, uint8_t lang_byte);
 bool IsWinStreakTextVisible(uint8_t game_mode, int16_t win_streak);
 
 // Computes compact native card coordinates in 1280x720 virtual space, centered under the crown holder on the left.
-RulesCardLayout ComputeRulesCardLayout(const Rules& rules, bool streak_text_visible = false);
+RulesCardLayout ComputeRulesCardLayout(const Rules& rules, bool streak_text_visible = false, bool alpha152 = false);
 
 // Returns the shifted Y anchor (for sub_823934A0 at x = 348) for the lobby countdown timer when the left-side
 // rules card is active, or std::nullopt when the mode's native timer position (Tournament / Team) stays untouched.

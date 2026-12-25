@@ -2741,6 +2741,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     SaveLanguageChoice();
     SaveAgeChoice();
     SaveCreateMaxPingChoice();
+    SaveAlphaNoticeSeen();
     PollUpdateNotice();
     PollOnlineNotice();
     PollRetailUpnp();
@@ -2906,6 +2907,21 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     }
     rex::cvar::SetFlagByName("online_create_max_ping", text);
     REXLOG_INFO("[doa4][RPO] saved online_create_max_ping = {}", text);
+  }
+
+  void SaveAlphaNoticeSeen() {
+    if (!doa4::rpo::max_ping_hooks::TakePendingAlphaNoticeSave()) return;
+    if (!doa4::language::SavesChoices(session_.has_value(), guest_touched_)) {
+      REXLOG_INFO("[doa4][RPO] online_alpha152_notice_seen true not saved (a session process never saves)");
+      return;
+    }
+    const std::string error = doa4::SaveTomlKey(ConfigPath(), "online_alpha152_notice_seen", "true");
+    if (!error.empty()) {
+      REXLOG_WARN("[doa4][RPO] online_alpha152_notice_seen true not saved: {}", error);
+      return;
+    }
+    rex::cvar::SetFlagByName("online_alpha152_notice_seen", "true");
+    REXLOG_INFO("[doa4][RPO] saved online_alpha152_notice_seen = true");
   }
 
   void PollExtrasRequest() {

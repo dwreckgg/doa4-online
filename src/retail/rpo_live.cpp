@@ -128,6 +128,7 @@ std::function<ConnType(uint32_t, uint16_t)>& ConnDetectSeamFn() {
   return *f;
 }
 std::atomic<uint16_t> g_create_max_ping{0};
+std::atomic<bool> g_create_alpha152{false};
 
 void ResetEconomyAndMatchState(Process& p) {
   {
@@ -826,6 +827,7 @@ void ResetForTest() {
   ResetEconomyAndMatchState(p);
   p.local_conn_type.store(wire::kConnUnknown, std::memory_order_relaxed);
   g_create_max_ping.store(0, std::memory_order_relaxed);
+  g_create_alpha152.store(false, std::memory_order_relaxed);
   p.log = nullptr;
   p.notices_asked.store(0);
   p.notices_taken.store(0);
@@ -1066,6 +1068,8 @@ struct Rooms {
   // Friends/presence: current room capacity (pub+priv or listed total) and active-match flag (ROOM_START/ROOM_END).
   uint32_t room_cap = 0;
   bool in_match = false;
+  // Alpha-152 room flag: true while hosting or a member of a room with rpo_alpha152="1".
+  bool current_room_alpha152 = false;
   // Feature 1: xuid -> ConnType decoded from the current room's MEMBERS flags bits 1..2.
   std::map<uint64_t, ConnType> member_conn_types;
   // One-shot reason of a refused join (TakeJoinRefusal).
@@ -1131,6 +1135,7 @@ void EndRoomLocked(Rooms& r, uint64_t sid) {
   r.joined.reset();  // Task 15
   r.room_cap = 0;
   r.in_match = false;
+  r.current_room_alpha152 = false;
   {
     std::lock_guard<std::mutex> l(g_peer_rb_mu);
     g_peer_rb_windows.clear();
@@ -1247,6 +1252,8 @@ void DrainPushesLocked(Rooms& r, Client& c, std::vector<std::string>& lines) {
     if (g.reason == 1 && r.sid != 0 && SidValue(g.sid) == r.sid && r.member && !r.hosting) {
       r.rejoin = true;
       r.rejoin_now = true;
+    } else if (g.reason != 1 && r.sid != 0 && SidValue(g.sid) == r.sid) {
+      r.current_room_alpha152 = false;
     }
   }
 }
@@ -1326,6 +1333,7 @@ void ResetRoomsForTest() {
   r.bad_catalog_logged.clear();
   r.room_cap = 0;
   r.in_match = false;
+  r.current_room_alpha152 = false;
   {
     std::lock_guard<std::mutex> gl(CG().mu);
     CG().ready.clear();
@@ -1349,12 +1357,22 @@ static uint16_t RoomMaxPingLocked(const Rooms& r, uint64_t sid) {
   return it != r.listed.end() ? it->second.room_max_ping_ms : uint16_t{0};
 }
 
+// Whether a room we are or were just in enables Alpha-152. The caller holds r.mu.
+static bool RoomAlpha152Locked(const Rooms& r, uint64_t sid) {
+  if (r.joined && r.joined->first == sid) return r.joined->second.alpha152;
+  if (r.hosting && r.sid == sid) return ReadRecordAlpha152(r.room.record);
+  if (r.sid == sid && r.current_room_alpha152) return true;
+  const auto it = r.listed.find(sid);
+  return it != r.listed.end() && it->second.alpha152;
+}
+
 uint32_t BeginCreate(uint64_t sid, const rp::meet::Record& record, std::span<const uint8_t> qos, uint8_t pub,
                      uint8_t priv) {
   Client* c = TheClient();
   if (!c || !CarrierRunning()) return 0;  // R91: no room without the carrier; R87: never success with no server
   rp::meet::Record rec = record;
   WriteRecordMaxPing(&rec, CreateMaxPing());
+  WriteRecordAlpha152(&rec, CreateAlpha152());
   wire::RoomCreate m;
   m.sid = SidBytes(sid);
   m.public_slots = pub;
@@ -1391,6 +1409,7 @@ uint32_t BeginCreate(uint64_t sid, const rp::meet::Record& record, std::span<con
     r.sid = sid;
     r.hosting = r.member = false;
     r.rejoin = r.rejoin_now = false;
+    r.current_room_alpha152 = false;
   }
   if (fire) RunRoomStartedHook();
   return t;
@@ -1400,13 +1419,14 @@ uint32_t BeginClaim(uint64_t sid, uint64_t fallback_sid, const rp::meet::Record&
                     std::span<const uint8_t> qos, uint8_t pub, uint8_t priv) {
   Client* c = TheClient();
   if (!c || !CarrierRunning() || sid == 0 || fallback_sid == 0) return 0;
-  // The room keeps the Max Ping its first host gave it. The server does that for a claim it grants; the fallback create and
-  // a re-create after a server restart carry only this record.
+  // The room keeps the Max Ping and Alpha-152 flag its first host gave it. The server does that for a claim it grants;
+  // the fallback create and a re-create after a server restart carry only this record.
   rp::meet::Record record = game_record;
   {
     Rooms& r = RM();
     std::lock_guard<std::mutex> l(r.mu);
     WriteRecordMaxPing(&record, RoomMaxPingLocked(r, sid));
+    WriteRecordAlpha152(&record, RoomAlpha152Locked(r, sid));
   }
   wire::RoomClaim m;
   m.sid = SidBytes(sid);
@@ -1535,6 +1555,7 @@ uint32_t BeginJoin(uint64_t sid) {
     r.sid = sid;
     r.hosting = r.member = false;
     r.rejoin = r.rejoin_now = false;
+    r.current_room_alpha152 = false;
   }
   if (fire) RunRoomStartedHook();
   return t;
@@ -1607,6 +1628,7 @@ uint32_t FinishCreate(uint32_t ticket) {
         r.joined.reset();
         r.room_cap = uint32_t(r.room.pub) + uint32_t(r.room.priv);
         r.in_match = false;
+        r.current_room_alpha152 = ReadRecordAlpha152(r.room.record);
         result = 0;
         GateOnLocked(r, "create ok", r.sid, true, lines);  // Task 21: the game hosts a DOA ONLINE room from here
       } else {
@@ -1672,6 +1694,7 @@ uint32_t FinishClaim(uint32_t ticket) {
       r.qos_sent = r.room.qos;
       r.joined.reset();
       r.room_cap = uint32_t(r.room.pub) + uint32_t(r.room.priv);
+      r.current_room_alpha152 = ReadRecordAlpha152(r.room.record);
       DrainPushesLocked(r, *c, lines);
       result = 0;
       GateOnLocked(r, fallback ? "create ok" : "claim ok", r.sid, true, lines);
@@ -1750,7 +1773,9 @@ std::vector<rp::meet::Entry> FinishSearch(uint32_t ticket, uint32_t* result) {
             const uint8_t listed_total =
                 e.total != 0 ? e.total : uint8_t(std::min<uint32_t>(pub_cap + priv_cap, 255u));
             const uint16_t max_ping = ReadRecordMaxPing(*rec);
-            r.listed[sid] = ListedRoom{e.host_number, e.host_rtt_ms, e.qos, listed_total, max_ping, max_ping};
+            const bool alpha152 = ReadRecordAlpha152(*rec);
+            r.listed[sid] = ListedRoom{e.host_number, e.host_rtt_ms, e.qos, listed_total, max_ping, max_ping, false,
+                                       alpha152};
           }
           r.counters.rooms_dropped += dropped;
           lines.push_back("rooms: search kept " + std::to_string(out.size()) + " dropped " + std::to_string(dropped) +
@@ -1828,9 +1853,11 @@ uint32_t FinishJoin(uint32_t ticket) {
         r.joined = std::make_pair(h.sid, lit->second);
         if (h.max_ping_ms != 0) r.joined->second.room_max_ping_ms = h.max_ping_ms;  // the probe grant's is the newer one
         r.room_cap = lit->second.total;
+        r.current_room_alpha152 = lit->second.alpha152;
       } else {
         r.joined.reset();
         r.room_cap = 0;
+        r.current_room_alpha152 = false;
       }
       r.in_match = false;
       joined_sid = h.sid;
@@ -3768,7 +3795,8 @@ void FinishFriendsJoinSuccess(FriendsRt& fr, uint64_t sid, uint64_t inviter_xuid
     const uint8_t cap = effective_cap != 0 ? effective_cap : room.total;
     const auto rec = wire::DecodeRecord(room.record);
     r.listed[sid] = ListedRoom{room.host_number, room.host_rtt_ms, room.qos, cap, max_ping_ms,
-                               rec ? ReadRecordMaxPing(*rec) : uint16_t{0}, invited};
+                               rec ? ReadRecordMaxPing(*rec) : uint16_t{0}, invited,
+                               rec && ReadRecordAlpha152(*rec)};
   }
   fr.store.ClearInvitesForSid(SidBytes(sid));
   fr.store.SetJoinBusy(false);
@@ -4498,6 +4526,23 @@ void SetCreateMaxPing(uint16_t ms) {
 }
 
 uint16_t CreateMaxPing() { return g_create_max_ping.load(std::memory_order_relaxed); }
+
+void SetCreateAlpha152(bool enabled) { g_create_alpha152.store(enabled, std::memory_order_relaxed); }
+
+bool CreateAlpha152() { return g_create_alpha152.load(std::memory_order_relaxed); }
+
+bool CurrentRoomAlpha152() {
+  Rooms& r = RM();
+  std::lock_guard<std::mutex> l(r.mu);
+  return r.sid != 0 && (r.hosting || r.member) && r.current_room_alpha152;
+}
+
+bool RoomHasAlpha152(uint64_t sid_be) {
+  Rooms& r = RM();
+  std::lock_guard<std::mutex> l(r.mu);
+  const auto it = r.listed.find(sid_be);
+  return it != r.listed.end() && it->second.alpha152;
+}
 
 std::optional<JoinRefusal> TakeJoinRefusal() {
   Rooms& r = RM();

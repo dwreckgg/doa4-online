@@ -277,6 +277,50 @@ void TestComputeRulesCardLayout() {
     Check(!lr::ComputeShiftedLobbyTimerY(1, false).has_value(), "tournament leaves native timer untouched");
     Check(!lr::ComputeShiftedLobbyTimerY(2, false).has_value(), "team battle leaves native timer untouched");
   }
+
+  // Alpha-152 indicator expands the card cleanly while respecting kMaxBottomY and timer clearance.
+  {
+    Check(std::string(lr::kAlpha152IndicatorText) == "Alpha-152: ON", "alpha152 indicator copy");
+    const lr::Rules base = lr::DecodeRoomRules(MakeBlock(0, 0, 2, 2, 4));
+    Check(!base.alpha152, "DecodeRoomRules leaves alpha152 false by default");
+    const auto lay_off = lr::ComputeRulesCardLayout(base, false, false);
+    Check(!lay_off.show_alpha152, "alpha152 hidden when disabled");
+
+    const auto lay_on = lr::ComputeRulesCardLayout(base, false, true);
+    CheckLayoutBounds(lay_on, "winner-stays default with alpha152");
+    Check(lay_on.show_alpha152, "alpha152 shown when enabled via parameter");
+    Check(lay_on.panel_h > lay_off.panel_h, "alpha152 expands card height");
+    Check(std::abs(lay_on.top - lay_off.top) < 0.01f, "alpha152 keeps card top anchored");
+    Check(lay_on.alpha152_text.y > lay_on.time_label.y && lay_on.alpha152_text.y < lay_on.bottom,
+          "alpha152 text sits below Round Time inside card");
+    Check(lay_on.alpha152_text.x >= lay_on.left &&
+              lay_on.alpha152_text.x + lay_on.alpha152_text.max_width <= lay_on.right,
+          "alpha152 text fits horizontally inside card");
+    const auto ws_timer = lr::ComputeShiftedLobbyTimerY(0, false);
+    Check(ws_timer.has_value() && (*ws_timer - 18) > static_cast<int>(lay_on.bottom),
+          "default alpha152 card clears shifted timer below");
+
+    // Streak-shifted card with Alpha-152 still clears win-streak above, shifted timer below, and kMaxBottomY.
+    lr::Rules streak_rules = base;
+    streak_rules.alpha152 = true;
+    const auto lay_streak = lr::ComputeRulesCardLayout(streak_rules, true);
+    CheckLayoutBounds(lay_streak, "winner-stays streak-shifted with rules.alpha152");
+    Check(lay_streak.show_alpha152, "rules.alpha152 enables indicator");
+    Check(lay_streak.top >= 285.0f, "streak-shifted alpha152 card clears win-streak text");
+    Check(lay_streak.bottom <= lr::kMaxBottomY, "streak-shifted alpha152 card respects kMaxBottomY");
+    const auto ws_streak_timer = lr::ComputeShiftedLobbyTimerY(0, true);
+    Check(ws_streak_timer.has_value() && (*ws_streak_timer - 18) > static_cast<int>(lay_streak.bottom) &&
+              (*ws_streak_timer + 45) < 590,
+          "streak-shifted alpha152 card clears timer and NetOverlay");
+
+    // Loser-Stays with Alpha-152 still clears shifted timer below.
+    const auto lay_ls = lr::ComputeRulesCardLayout(lr::DecodeRoomRules(MakeBlock(4, 0, 2, 2, 4)), false, true);
+    CheckLayoutBounds(lay_ls, "loser-stays with alpha152");
+    Check(lay_ls.show_alpha152, "loser-stays shows alpha152");
+    const auto ls_timer = lr::ComputeShiftedLobbyTimerY(4, false);
+    Check(ls_timer.has_value() && (*ls_timer - 18) > static_cast<int>(lay_ls.bottom),
+          "loser-stays alpha152 card clears shifted timer below");
+  }
 }
 
 }  // namespace

@@ -19,6 +19,9 @@ constexpr float kPanelCyBelowStreak = 370.0f;  // y = 294..446 (clear below nati
 constexpr float kPanelCyLoserStays = 236.0f;   // y = 160..312 (Loser-Stays nameplate is at bottom y = 598)
 constexpr float kPanelW = 416.0f;
 constexpr float kPanelH = 152.0f;
+constexpr float kAlphaExtraH = 28.0f;  // extra card height when "Alpha-152: ON" row is appended at the bottom
+constexpr float kAlphaRowStepY = 28.0f;
+constexpr float kAlphaTextMaxW = 240.0f;
 
 // Row Y offsets relative to panel_cy (matching original 456/490/522/554 around 502).
 constexpr float kRow0OffsetY = -46.0f;
@@ -107,7 +110,7 @@ std::optional<int16_t> ComputeShiftedLobbyTimerY(uint8_t game_mode, bool streak_
   return streak_text_visible ? kShiftedTimerYBelowStreak : kShiftedTimerYDefault;
 }
 
-RulesCardLayout ComputeRulesCardLayout(const Rules& rules, bool streak_text_visible) {
+RulesCardLayout ComputeRulesCardLayout(const Rules& rules, bool streak_text_visible, bool alpha152) {
   const uint8_t mode = std::min<uint8_t>(rules.game_mode, kMaxGameMode);
   const bool force_single = (mode == 2u || mode == 3u);
   const uint8_t battle = force_single ? uint8_t{0} : std::min<uint8_t>(rules.battle_type, kMaxBattleType);
@@ -116,28 +119,32 @@ RulesCardLayout ComputeRulesCardLayout(const Rules& rules, bool streak_text_visi
   const uint8_t life = std::min<uint8_t>(rules.life_gauge, kMaxLifeGauge);
   const uint8_t life_filled = static_cast<uint8_t>(life + 1u);
   const uint8_t time_idx = std::min<uint8_t>(rules.time_limit, kMaxTimeLimit);
+  const bool show_alpha = alpha152 || rules.alpha152;
 
-  float panel_cy = kPanelCyDefault;
+  float base_cy = kPanelCyDefault;
   if (mode == 4u) {
-    panel_cy = kPanelCyLoserStays;
+    base_cy = kPanelCyLoserStays;
   } else if (streak_text_visible && (mode == 0u || mode == 3u || mode == 5u)) {
-    panel_cy = kPanelCyBelowStreak;
+    base_cy = kPanelCyBelowStreak;
   }
 
-  const float row0_y = panel_cy + kRow0OffsetY;
-  const float row1_y = panel_cy + kRow1OffsetY;
-  const float row2_y = panel_cy + kRow2OffsetY;
-  const float row3_y = panel_cy + kRow3OffsetY;
+  const float row0_y = base_cy + kRow0OffsetY;
+  const float row1_y = base_cy + kRow1OffsetY;
+  const float row2_y = base_cy + kRow2OffsetY;
+  const float row3_y = base_cy + kRow3OffsetY;
+  const float extra_h = show_alpha ? kAlphaExtraH : 0.0f;
+  const float panel_h = kPanelH + extra_h;
+  const float panel_cy = base_cy + extra_h * 0.5f;
 
   RulesCardLayout lay;
   lay.panel_cx = kPanelCx;
   lay.panel_cy = panel_cy;
   lay.panel_w = kPanelW;
-  lay.panel_h = kPanelH;
+  lay.panel_h = panel_h;
   lay.left = kPanelCx - kPanelW * 0.5f;
   lay.right = kPanelCx + kPanelW * 0.5f;
-  lay.top = panel_cy - kPanelH * 0.5f;
-  lay.bottom = panel_cy + kPanelH * 0.5f;
+  lay.top = panel_cy - panel_h * 0.5f;
+  lay.bottom = panel_cy + panel_h * 0.5f;
 
   lay.mode_icon = {kModeSpriteIds[mode], kModeIconCx, row0_y, kModeIconScale};
   lay.mode_text = {kModeTextX, row0_y, kModeTextMaxW, kModeTextScale, 0x10u};
@@ -164,6 +171,11 @@ RulesCardLayout ComputeRulesCardLayout(const Rules& rules, bool streak_text_visi
 
   lay.time_label = {kLabelX, row3_y, kLabelMaxW, kLabelScale, 0x10u};
   lay.timer_icon = {kTimerSpriteIds[time_idx], kTimerIconCx, row3_y, kTimerIconScale};
+
+  if (show_alpha) {
+    lay.show_alpha152 = true;
+    lay.alpha152_text = {kLabelX, row3_y + kAlphaRowStepY, kAlphaTextMaxW, kLabelScale, 0x10u};
+  }
 
   return lay;
 }
