@@ -107,9 +107,9 @@ uint32_t TiledBlockIndex(uint32_t bx, uint32_t by, uint32_t bw);
 // thrown.
 std::optional<Bytes> MakeSpartan(std::span<const uint8_t> source, const SpartanRecipe& r, std::string* why);
 
-// The recipe table by slot name ("alpha_red", "alpha_blue", "alpha_lilac", "spartan_h3_pink", "spartan_h3_orchid",
-// "spartan_h2_orange", "spartan_h2_cyan"): MakeAlpha or MakeSpartan with that recipe. nullopt + *why for an unknown
-// name (names are matched exactly) or when the maker refuses the source.
+// The recipe table by slot name ("alpha_red", "alpha_blue", "alpha_lilac", "alpha_light_blue", "alpha_fallen_angel",
+// "spartan_h3_pink", "spartan_h3_orchid", "spartan_h2_orange", "spartan_h2_cyan"): MakeAlpha or MakeSpartan with that
+// recipe. nullopt + *why for an unknown name (names are matched exactly) or when the maker refuses the source.
 std::optional<Bytes> Make(std::string_view slot, std::span<const uint8_t> source, std::string* why);
 
 // The retail file each slot is made from: its global file number, its entry in chrthree.afs, and the size and

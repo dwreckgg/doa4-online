@@ -104,9 +104,10 @@ inline std::optional<costume_looks::Zoom> ZoomForAntlers(const Wardrobe& w, cons
 
 // ---- the loaded file ----
 
-// The address to announce a write to the game's memory by. What the 0xE0000000 view shows begins at physical 0x1000; the
-// announce of the SDK (KeyOfHostOffset) rounds that down to 0, though Windows maps it as it is, and so would save the
-// page before each page that is written. The 0xA0000000 view shows the same memory and has no such offset.
+// The address to announce a write to the game's memory by. What the 0xE0000000 view shows begins at physical 0x1000. On
+// Windows an SDK older than that of 0.4.47 rounds this down to 0 in its announce (KeyOfHostOffset), though Windows maps
+// it as it is, and so would save the page before each page that is written; from 0.4.47 on the SDK counts it in. The
+// 0xA0000000 view shows the same memory and has no such offset, so an address in it names the right page with both.
 constexpr uint32_t AnnouncedAt(uint32_t address) {
   return address < 0xE0000000 ? address : 0xA0000000 + ((address - 0xE0000000 + 0x1000) & 0x1FFFFFFF);
 }

@@ -72,7 +72,8 @@ State Snapshot();
 void Restore(const State& state);  // and every slot's picture is to be written again
 
 // The live state of a model slot, for a fighter who wears `costume` in the file `model`. It starts from zero when one
-// of them is not what it was at the last call, and its picture is then to be written again. Every step calls it.
+// of them is not what it was at the last call, and its picture is then to be written again. Every step in which she is
+// shown calls it; in the others the state stands still.
 SlotState& Enter(size_t model_slot, uint8_t costume, uint32_t model);
 
 // True once after a Restore, or after Enter started the slot from zero: the game's memory may then not hold what the
@@ -176,8 +177,9 @@ struct Blow {
   uint32_t life, damage;  // above 10000 her life is endless (Watch, training) and only the damage counts
   bool reeling, struck;   // in the reaction to a blow, and the step in which it landed
 };
-// Which of the presents still on her back the next blow may take. The game lets one go when the blow is at least as
-// strong as its strength, and only on a blow that knocks her down or staggers her.
+// Which of the presents still on her back the next blow may take. The game lets one go when the damage still to come
+// off her life is at least its strength, and only in a reaction that throws her into the air or goes on into another
+// move, as a fall does. A blow that only staggers her takes none.
 struct Release {
   bool write;        // false: the presents stay as they are
   uint32_t ready;    // the first so many of them may go

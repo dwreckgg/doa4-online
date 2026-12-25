@@ -322,7 +322,7 @@ Release StepPile(PileState& pile, const Blow& blow, uint32_t on_her_back) {
   if (blow.reeling && !blow.struck) return {false, 0, 0};
   const uint64_t lost = pile.lost, share = uint64_t{pile.full} * 35;  // share: of a hundred
   if (pile.full != 0 && !pile.same_blow) {
-    if (lost * 100 >= share) return {true, 2, 1};  // due: the next blow, whatever it is
+    if (lost * 100 >= share) return {true, 2, 1};  // due: the next blow that throws her, however weak
     if (pile.fallen == 0) return {true, 2, 30};    // the first goes a little sooner than the game's own hats
     if (lost * 200 >= share) return {true, 2, 40};  // half due: a strong one, as the game's hats need
   }

@@ -1417,8 +1417,9 @@ struct AllSwimsuits {
 };
 
 // All of them in one list through the program's own order, rows and file numbers; with the game's tables (g_image) through
-// Apply and the list of costumes that goes to the other PC in DOA ONLINE as well.
-static void TestBesideAllSwimsuits() {
+// Apply and the list of costumes that goes to the other PC in DOA ONLINE as well. image_follows: this call is without the
+// tables and a later one has them, so nothing is left out.
+static void TestBesideAllSwimsuits(bool image_follows = false) {
   World w;
   FakeGuest planted = PlantedGuest();
   const Status colours = Load(TestSlots(), w.colours, w.game, planted.guest);
@@ -1452,7 +1453,13 @@ static void TestBesideAllSwimsuits() {
   CHECK(of_suits.size() == 2 * 367);
   for (const SlotDef& d : Slots()) CHECK(!of_suits.contains(d.tpr_file));
 
-  if (!g_image) return;
+  if (!g_image) {
+    if (!image_follows) {
+      std::printf("SKIPPED (no game image): beside all swimsuits, the COS. numbers and the 32,768-byte limit of the list for "
+                  "the other PC\n");
+    }
+    return;
+  }
   FakeGuest g = ImageGuest();
   doa4::rpo::gate::RetailMax before;
   before.count = uint8_t(costumes::kCharCount);
@@ -1466,8 +1473,9 @@ static void TestBesideAllSwimsuits() {
   uint32_t alpha_cos = 2, spartan_cos = 8;
   for (const SlotDef& d : Slots()) CHECK(cos_of[std::string("colour ") + d.name] == (d.character == 16 ? alpha_cos++ : spartan_cos++));
   CHECK(alpha_cos == 13 && spartan_cos == 16);
-  // The list for the other PC, as the app makes it of the applied rows (dead_or_alive_4_app.h, LocalAppliedItem). Alpha is
-  // not in it; the game's own four additions are.
+  // The list for the other PC, as the app makes it of the applied rows (dead_or_alive_4_app.h, LocalAppliedItem), but
+  // without default_row: the app takes it from the outfit, here it stays 0, which is what these outfits have. It changes no
+  // size. Alpha is not in the list; the game's own four additions are.
   const std::vector<size_t> row_of = AppliedRows(rows, r.applied);
   std::vector<doa4::rpo::gate::LocalAppliedItem> items;
   for (size_t i = 0; i < r.applied.size() && i < row_of.size() && row_of[i] < layout.list.size(); ++i) {
@@ -4057,7 +4065,7 @@ int main() {
   TestLibraryEntriesNotUsable();
   TestLobbyOutcome();
   TestAppliedRows();
-  TestBesideAllSwimsuits();  // without the game's tables; once more with them below
+  TestBesideAllSwimsuits(image.has_value());  // without the game's tables; once more with them below
 
   if (image) {
     g_image = &*image;

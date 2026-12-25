@@ -262,10 +262,12 @@ inline void TrailAfter(const GuestBytes& g, uint32_t packed, std::array<TrailSta
 void NoteFighterRow(uint32_t player, const Saved& s);
 
 // ---- the hook thread check ----
-// The session's sync check hashes guest memory in the frame hook (np::OnFrame). The words the sites write (every caller of
-// CheckHookThread: the body and trail hooks, the select panel's pass, the teleport light, and the smoke, ribbon, nose and
-// outline hooks of doa4_costume_moves_hooks.cpp) are safe from it only while each site runs on the frame hook's thread:
-// then a write and its putting back happen between two hashes. So each site, at every call, compares its
+// The session's sync check hashes guest memory in the frame hook (np::OnFrame). The words that the body and trail hooks,
+// the select panel's pass, the teleport light, and the ribbon, nose and outline hooks of doa4_costume_moves_hooks.cpp
+// write are safe from it only while each site runs on the frame hook's thread: then a write and its putting back happen
+// between two hashes. The two smoke hooks there (MovePuff, MoveSheet) put nothing back. That is harmless: they write to
+// the smoke's sprite animations, which are in none of the regions that are compared, and in a private match they do
+// nothing. So each site (every caller of CheckHookThread), at every call, compares its
 // thread with the frame hook's and says so in the log: once that it is the same thread, and once, at whatever later
 // call it first happens, that it is not. Log only: the hook goes on either way.
 

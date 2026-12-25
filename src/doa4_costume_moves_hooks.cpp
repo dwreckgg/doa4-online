@@ -6,8 +6,9 @@
 //   sub_8234F538  sets her cloak (active camo) from a state byte her taunt sets. After it: the lights and the hat. A
 //                 costume with lights lights them up instead: the cloak's flag is taken back at once.
 //   sub_82337708  before it: Santa's presents. They are the game's own loose items (as Bass's hat is), objects of her file
-//                 drawn on a bone until a blow throws them off. The game would let all four go at once, so only the next
-//                 one or two are ever ready to go, and not before she has lost some more life.
+//                 drawn on a bone until a blow that throws her takes them off. The game would let all four go at once,
+//                 so only the next one or two are ever ready to go: the first two from the start, and once some have
+//                 gone, no more before she has lost some more life.
 // and on the draw side, which may run on the stage drawers' threads too:
 //   sub_8234F9A8  draws a fighter: a cloaked Spartan is skipped there, or drawn see-through. While it draws, that state
 //                 byte of a costume with lights reads 0.
