@@ -108,6 +108,12 @@ struct RuntimeState {
   uint64_t no_pred_async = 0;
   uint64_t no_pred_cut = 0;
   rb_core::LoadRefuser refuser;  // DOA4_RPO_SIM_REFUSE_LOADS
+  rb_core::SentInputs sent;
+  int scene_lead = 0;       // RoomSceneLead's state
+  uint32_t lead_used = 0;   // the lead of the last step (the log's line at a change)
+  uint32_t lead_lines = 0;  // such lines this match
+  uint64_t lead_match = 0;
+  uint32_t kept_inputs = 0;  // stores of the game that a sent input replaced, this match
 };
 
 RuntimeState& St() {
@@ -301,7 +307,9 @@ void DrainCarrierInputsLocked(RuntimeState& s, uint64_t match_id) {
   }
 }
 
-std::optional<uint32_t> MaxParticipantRttMs(const mt::NetmatchView& v, uint32_t local_idx) {
+// The largest ping to another fighter: the median, or with `p90` the one a waiting scene's delay goes by (rpo_delay_hooks.cpp
+// AutoPick; the median where there is none). Nothing when one of them has no ping.
+std::optional<uint32_t> MaxParticipantRttMs(const mt::NetmatchView& v, uint32_t local_idx, bool p90 = false) {
   const auto pings = doa4::rpo::live::RoomPings();
   uint32_t worst = 0;
   bool any_remote = false;
@@ -314,7 +322,7 @@ std::optional<uint32_t> MaxParticipantRttMs(const mt::NetmatchView& v, uint32_t 
     bool found = false;
     for (const auto& p : pings) {
       if (p.number == *num && p.ms) {
-        if (*p.ms > worst) worst = *p.ms;
+        worst = std::max(worst, p90 && p.delay_ms ? *p.delay_ms : *p.ms);
         found = true;
         break;
       }
@@ -788,7 +796,7 @@ FrameHeadAction OnFrameHead(::PPCContext& ctx, uint8_t* base) {
 }
 
 bool OnType9Receive(uint8_t* base, uint32_t pkt_addr, uint32_t from_addr) {
-  if (!Active() || pkt_addr == 0) return false;
+  if (pkt_addr == 0) return false;
   const uint64_t pkt_match = Load64(base, pkt_addr + 3u);
   const uint64_t sender = Load64(base, pkt_addr + 13u);
   const uint32_t raw_frame = Load32(base, pkt_addr + 21u);
@@ -797,6 +805,7 @@ bool OnType9Receive(uint8_t* base, uint32_t pkt_addr, uint32_t from_addr) {
 
   RuntimeState& s = St();
   if ((raw_frame & 0x80000000u) == 0u) {
+    if (!Active()) return false;
     // Plain type-9 input data frame: record into 128-tick history even if raw_frame < tick + 1.
     rb_core::InputBytes payload{};
     std::memcpy(payload.data(), base + pkt_addr + 25u, rb_core::kInputBytes);
@@ -811,12 +820,15 @@ bool OnType9Receive(uint8_t* base, uint32_t pkt_addr, uint32_t from_addr) {
     const uint32_t req_frame = raw_frame & 0x7FFFFFFFu;
     rb_core::InputBytes local_bytes{};
     bool hit = false;
-    uint64_t cur_match = 0;
+    bool ended = false;  // this copy has played its last tick of that match: the game's handler answers too
+    const uint32_t own_tick = Load32(base, kNetmatch + mt::kNmTick);
     {
       std::lock_guard<std::mutex> lk(s.mu);
-      if (s.eng.Active() && pkt_match == s.eng.MatchId()) {
-        cur_match = s.eng.MatchId();
+      if (Active() && s.eng.Active() && pkt_match == s.eng.MatchId()) {
         hit = s.eng.GetLocalInput(req_frame, &local_bytes);
+      } else if (const auto* sent = s.sent.AnswerAfterEnd(pkt_match, req_frame, own_tick)) {
+        local_bytes = *sent;
+        hit = ended = true;
       }
     }
     if (hit) {
@@ -830,34 +842,50 @@ bool OnType9Receive(uint8_t* base, uint32_t pkt_addr, uint32_t from_addr) {
         std::array<uint8_t, 53> reply{};
         PutBe16(reply.data() + 0, 51u);
         reply[2] = 9u;
-        PutBe64(reply.data() + 3, cur_match);
+        PutBe64(reply.data() + 3, pkt_match);
         PutBe16(reply.data() + 11, 0u);
         PutBe64(reply.data() + 13, local_xuid);
         PutBe32(reply.data() + 21, req_frame);
         std::memcpy(reply.data() + 25, local_bytes.data(), rb_core::kInputBytes);
         carrier->SendFromGame(*dest_num, reply);
-        return true;
+        if (!ended) return true;
+        static std::atomic<uint32_t> lines{0};  // the other copy's requests set the pace: a bounded number of lines
+        if (lines.fetch_add(1, std::memory_order_relaxed) < 64)
+          REXLOG_INFO("[doa4][RPO] rb lead: tick {} sent again after the end at {}", req_frame, own_tick);
       }
     }
   }
   return false;
 }
 
-void OnLocalInputStored(uint8_t* base) {
-  if (!Active()) return;
-  const mt::NetmatchView v = mt::ReadNetmatch(base + kNetmatch);
-  if (v.state != 3u) return;
-  const uint32_t send_tick = v.tick + v.delay;
+void OnLocalInputStored(uint8_t* base, uint64_t match_id, uint32_t send_tick) {
   RuntimeState& s = St();
-  std::lock_guard<std::mutex> lk(s.mu);
-  if (!s.eng.Active() || v.match_id != s.eng.MatchId()) return;
-  const uint32_t local_idx = s.eng.LocalIndex();
-  if (local_idx >= s.eng.MemberCount()) return;
-  const uint32_t slot = send_tick & 0x1Fu;
+  std::unique_lock<std::mutex> lk(s.mu);
+  const bool active = Active() && s.eng.Active() && match_id == s.eng.MatchId();
+  if (!active && match_id != s.sent.MatchId()) return;
+  uint32_t local_idx = 0;
+  if (active) {
+    local_idx = s.eng.LocalIndex();
+    if (local_idx >= s.eng.MemberCount()) return;
+  } else {
+    const uint64_t local_id = LocalId(base);
+    while (local_idx < mt::kNmMaxIds && Load64(base, kNetmatch + mt::kNmIds + 8u * local_idx) != local_id) ++local_idx;
+    if (local_id == 0 || local_idx >= mt::kNmMaxIds) return;
+  }
   rb_core::InputBytes packed{};
-  const uint32_t local_slot_addr = kInputRing + local_idx * kRingPlayerStride + slot * kRingSlotStride;
-  std::memcpy(packed.data(), base + local_slot_addr, rb_core::kInputBytes);
-  s.eng.RecordLocalInput(send_tick, packed);
+  const uint32_t at = kInputRing + local_idx * kRingPlayerStride + (send_tick & 0x1Fu) * kRingSlotStride;
+  std::memcpy(packed.data(), base + at, rb_core::kInputBytes);
+  const rb_core::InputBytes stands = s.sent.Keep(match_id, send_tick, packed);
+  if (active) s.eng.RecordLocalInput(send_tick, stands);
+  if (stands == packed) return;
+  DOA4_RB_ANNOUNCE(base + at, rb_core::kInputBytes);
+  std::memcpy(base + at, stands.data(), rb_core::kInputBytes);
+  const bool first = ++s.kept_inputs == 1;
+  lk.unlock();
+  if (first) {
+    REXLOG_INFO("[doa4][RPO] rb lead: tick {} is on its way already, its input stays (engine {})", send_tick,
+                active ? "on" : "off");
+  }
 }
 
 bool OnMatchStepPre(::PPCContext& ctx, uint8_t* base, bool fight, uint32_t pad_buttons, uint32_t pad_floats_addr,
@@ -915,10 +943,13 @@ bool OnMatchStepPre(::PPCContext& ctx, uint8_t* base, bool fight, uint32_t pad_b
   }
 
   const uint32_t send_tick = next_tick + v.delay;
+  const uint8_t fight_state = base[doa4::unlocked_fps::kFightStateAddr];
+  const uint8_t fight_phase = base[doa4::unlocked_fps::kFightPhaseAddr];
+  const bool fight_act = doa4::np::rules::RollbackFightActive(fight_state, fight_phase);
 
-  // Live fight pass: pre-send local input for next_tick + delay (if not already sent before a rollback),
-  // and record its exact 28 bytes into our 128-tick history.
-  bool already_sent = false;
+  // Live fight pass: pre-send local input for next_tick + delay (if not already sent before a rollback), and in the
+  // scenes that are not predicted for the ticks after it up to the scene lead, so those scenes do not wait on a delay
+  // picked for the fight. Each tick's exact 28 bytes go into our 128-tick history.
   uint32_t local_idx = 0;
   uint32_t members = 0;
   {
@@ -926,10 +957,39 @@ bool OnMatchStepPre(::PPCContext& ctx, uint8_t* base, bool fight, uint32_t pad_b
     if (!s.eng.Active() || v.match_id != s.eng.MatchId()) return false;
     local_idx = s.eng.LocalIndex();
     members = s.eng.MemberCount();
-    already_sent = send_tick <= s.eng.LocalSentMaxTick();
   }
+  const std::optional<uint32_t> scene_ping =
+      fight_act ? std::nullopt : MaxParticipantRttMs(v, local_idx, /*p90=*/true);
+  rb_core::SendSpan span;
+  std::optional<std::string> lead_line;
+  {
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (s.lead_match != v.match_id) {
+      s.lead_match = v.match_id;
+      s.scene_lead = 0;
+      s.lead_used = v.delay;
+      s.lead_lines = 0;
+      s.kept_inputs = 0;
+    }
+    // An engine that was reset inside the match does not know what this copy sent before: those ticks keep their bytes.
+    s.sent.GiveTo(s.eng, v.match_id, next_tick);
+    // A state that may still be undone does not say that the fight is over.
+    const bool hold = s.eng.HasUnconfirmed(v.tick) || s.eng.HasPendingMisprediction();
+    const uint32_t lead = static_cast<uint32_t>(doa4::np::rules::RoomSceneLead(
+        static_cast<int>(v.delay), fight_act || hold, scene_ping ? static_cast<int>(*scene_ping) : -1, &s.scene_lead));
+    span = rb_core::LocalSendSpan(next_tick, v.delay, lead, s.eng.LocalSentMaxTick());
+    if (lead != s.lead_used) {
+      if (++s.lead_lines <= 40) {
+        lead_line = "rb lead: tick=" + std::to_string(next_tick) + " " + std::to_string(s.lead_used) + " -> " +
+                    std::to_string(lead) + (fight_act ? " (fight" : hold ? " (unconfirmed" : " (scene") +
+                    ", ping=" + (scene_ping ? std::to_string(*scene_ping) : "-") + ")";
+      }
+      s.lead_used = lead;
+    }
+  }
+  if (lead_line) REXLOG_INFO("[doa4][RPO] {}", *lead_line);
 
-  if (!already_sent) {
+  if (!span.Empty()) {
     struct Restore {
       ::PPCContext& ctx;
       ::PPCContext saved;
@@ -941,23 +1001,26 @@ bool OnMatchStepPre(::PPCContext& ctx, uint8_t* base, bool fight, uint32_t pad_b
     } restore{ctx, ctx, ctx.fpscr.GetCSR()};
     const uint32_t saved_tick = Load32(base, kNetmatch + 64u);
     const uint32_t saved_written = Load32(base, kNetmatch + 60u);
-    Store32(base, kNetmatch + 64u, next_tick);
     Store32(base, kNetmatch + 60u, 0u);
-    ctx.r3.u64 = kNetmatch;
-    ctx.r4.u64 = pad_buttons;
-    ctx.r5.u64 = pad_floats_addr;
-    __imp__sub_8242F270(ctx, base);
-    // Read back the exact 28 bytes DOA4 packed for send_tick so our 128-tick store is bit-exact.
-    rb_core::InputBytes packed{};
-    const uint32_t local_slot_addr = kInputRing + local_idx * kRingPlayerStride + (send_tick & 0x1Fu) * kRingSlotStride;
-    std::memcpy(packed.data(), base + local_slot_addr, rb_core::kInputBytes);
-    {
-      std::lock_guard<std::mutex> lk(s.mu);
-      s.eng.RecordLocalInput(send_tick, packed);
+    for (uint32_t t = span.first; t <= span.last; ++t) {
+      Store32(base, kNetmatch + 64u, t - v.delay);  // both calls work on the block's tick + the match's delay
+      ctx.r3.u64 = kNetmatch;
+      ctx.r4.u64 = pad_buttons;
+      ctx.r5.u64 = pad_floats_addr;
+      __imp__sub_8242F270(ctx, base);
+      // Read back the exact 28 bytes DOA4 packed for t so our 128-tick store is bit-exact.
+      rb_core::InputBytes packed{};
+      const uint32_t local_slot_addr = kInputRing + local_idx * kRingPlayerStride + (t & 0x1Fu) * kRingSlotStride;
+      std::memcpy(packed.data(), base + local_slot_addr, rb_core::kInputBytes);
+      {
+        std::lock_guard<std::mutex> lk(s.mu);
+        s.eng.RecordLocalInput(t, packed);
+        s.sent.Note(v.match_id, t, packed);
+      }
+      ctx.r3.u64 = kNetmatch;
+      ctx.r4.u64 = t & 0x1Fu;
+      __imp__sub_8242F368(ctx, base);
     }
-    ctx.r3.u64 = kNetmatch;
-    ctx.r4.u64 = send_tick & 0x1Fu;
-    __imp__sub_8242F368(ctx, base);
     Store32(base, kNetmatch + 64u, saved_tick);
     Store32(base, kNetmatch + 60u, saved_written);
   }
@@ -995,9 +1058,6 @@ bool OnMatchStepPre(::PPCContext& ctx, uint8_t* base, bool fight, uint32_t pad_b
 
   // Determine whether speculative prediction is needed and allowed on this tick.
   // Skip CanRollbackToRpoCut (VirtualQuery syscalls) whenever all remote inputs for next_tick already arrived.
-  const uint8_t fight_state = base[doa4::unlocked_fps::kFightStateAddr];
-  const uint8_t fight_phase = base[doa4::unlocked_fps::kFightPhaseAddr];
-  const bool fight_act = doa4::np::rules::RollbackFightActive(fight_state, fight_phase);
   bool allow_predict = false;
   if (v.tick >= 10u && fight_act) {
     bool all_remote_real = false;

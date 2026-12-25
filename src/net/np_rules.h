@@ -212,6 +212,11 @@ int RbTargetFrameUs(float frames_ahead);
 // ~30 fps. Outside fights (and once all fight frames are confirmed), raise local delay to RTT-safe lockstep delay
 // [base_delay, 8] with 1-frame downward hysteresis in *cur_menu_delay; drop immediately back to base_delay in fights.
 uint8_t RollbackMenuDelay(uint8_t base_delay, bool fight_or_unconfirmed, float ping_ms, uint8_t* cur_menu_delay);
+// The same for a rollback match in a DOA ONLINE room: how many ticks ahead of the tick being played this copy sends its own
+// input. In the fight, and while a tick is unconfirmed: match_delay (0..10), and *cur = 0. Outside it at least what a
+// scene that waits for the other copies needs at this ping (RoomAutoDelay of the p90 ping, up to 10): up at once, down
+// only by more than one step. ping_ms < 0 (no measurement): *cur as it is, never below match_delay.
+int RoomSceneLead(int match_delay, bool fight_or_unconfirmed, int ping_ms, int* cur);
 
 // Rollback-mode Auto input delay from measured ping (RTT ms): accounts for ~15 ms lobby-to-fight RTT rise so both
 // fast and slower/Proton peers hold a locked 60 fps while still saving 1-3 frames vs lockstep

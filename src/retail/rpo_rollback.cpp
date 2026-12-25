@@ -65,6 +65,41 @@ int64_t AdvancePaceDeadlineUs(int64_t now_us, int target_us, int64_t* next_deadl
   return deadline > now_us ? (deadline - now_us) : 0;
 }
 
+SendSpan LocalSendSpan(uint32_t next_tick, uint32_t match_delay, uint32_t lead, uint32_t sent_max_tick) {
+  return {std::max(next_tick + match_delay, sent_max_tick + 1u), next_tick + std::max(match_delay, lead)};
+}
+
+void SentInputs::Note(uint64_t match_id, uint32_t tick, const InputBytes& bytes) {
+  if (match_id != match_id_) {
+    match_id_ = match_id;
+    max_tick_ = 0;
+    slots_ = {};
+  }
+  max_tick_ = std::max(max_tick_, tick);
+  slots_[tick % kTicks] = {true, tick, bytes};
+}
+
+const InputBytes* SentInputs::Find(uint64_t match_id, uint32_t tick) const {
+  const Slot& s = slots_[tick % kTicks];
+  return match_id == match_id_ && s.sent && s.tick == tick ? &s.bytes : nullptr;
+}
+
+InputBytes SentInputs::Keep(uint64_t match_id, uint32_t tick, const InputBytes& stored) const {
+  const InputBytes* sent = Find(match_id, tick);
+  return sent ? *sent : stored;
+}
+
+const InputBytes* SentInputs::AnswerAfterEnd(uint64_t match_id, uint32_t tick, uint32_t end_tick) const {
+  return tick <= end_tick ? Find(match_id, tick) : nullptr;
+}
+
+void SentInputs::GiveTo(RollbackEngine& eng, uint64_t match_id, uint32_t next_tick) const {
+  if (match_id != match_id_ || eng.LocalSentMaxTick() >= max_tick_) return;
+  for (uint32_t t = next_tick; t <= max_tick_; ++t) {
+    if (const InputBytes* sent = Find(match_id, t)) eng.RecordLocalInput(t, *sent);
+  }
+}
+
 int64_t ProactiveResendCooldownUs(uint32_t max_rtt_ms) {
   return std::max<int64_t>(60000, static_cast<int64_t>(max_rtt_ms) * 1250);
 }
