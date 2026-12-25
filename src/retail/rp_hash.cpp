@@ -131,7 +131,14 @@ bool Writer::WriteH(uint32_t frame, const Regions& r, const std::string& keys, s
 }
 
 namespace {
-// The three regions' bytes and hashes, as memory holds them now.
+// The wall contact word of a side record's copy: 1 for any address, 0 stays 0 (kWallContactOffset).
+void WallContactAsFlag(uint8_t* side) {
+  uint8_t* word = side + kWallContactOffset;
+  const bool set = (word[0] | word[1] | word[2] | word[3]) != 0;
+  std::memset(word, 0, 4);
+  word[3] = set ? 1 : 0;
+}
+// The three regions' bytes as memory holds them now, and their hashes.
 template <typename R>
 void ReadRegions(Memory& m, R* r, bool mask_model = false) {
   m.Read(kSide0, r->side0, kSideLength);
@@ -141,12 +148,15 @@ void ReadRegions(Memory& m, R* r, bool mask_model = false) {
   uint8_t s0[kSideLength], s1[kSideLength];
   std::memcpy(s0, r->side0, kSideLength);
   std::memcpy(s1, r->side1, kSideLength);
+  WallContactAsFlag(s0);
+  WallContactAsFlag(s1);
+  const uint64_t with_model[2] = {RegionHash(s0, kSideLength), RegionHash(s1, kSideLength)};
   s0[kModelOffset] = 0;
   s1[kModelOffset] = 0;
   r->bare[0] = RegionHash(s0, kSideLength);
   r->bare[1] = RegionHash(s1, kSideLength);
-  r->hash[0] = mask_model ? r->bare[0] : RegionHash(r->side0, kSideLength);
-  r->hash[1] = mask_model ? r->bare[1] : RegionHash(r->side1, kSideLength);
+  r->hash[0] = mask_model ? r->bare[0] : with_model[0];
+  r->hash[1] = mask_model ? r->bare[1] : with_model[1];
   r->hash[2] = RegionHash(gen.data(), gen.size());
   r->total = TotalHash(r->hash);
 }

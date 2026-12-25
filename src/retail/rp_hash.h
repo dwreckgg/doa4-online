@@ -70,7 +70,8 @@
 
 namespace doa4::rp::hash {
 
-// The regions, in the order of the `regions` line (each hashed on its own, plain bytes, XXH3_64bits).
+// The regions, in the order of the `regions` line (each hashed on its own, XXH3_64bits): plain bytes, but of a side
+// record's wall contact word only whether it is set.
 inline constexpr uint32_t kSide0 = 0x83033B40;     // side record 0 (stride 156, sub_823CCF10)
 inline constexpr uint32_t kSide1 = 0x83033BDC;     // side record 1
 inline constexpr uint32_t kSideLength = 0x78;
@@ -99,6 +100,9 @@ inline constexpr uint32_t kRoundTimer = 0x830AD024;
 inline constexpr uint32_t kRoundsToWin = 0x82FCC8E3;  // u8
 inline constexpr uint32_t kModelOffset = 2;           // u8 local model index in a side record (differs across peers under custom_sync)
 inline constexpr uint32_t kLifeOffset = 0x24;         // u16 in a side record
+// u32 in a side record: 0, or the address of the wall section the fighter touches, inside the loaded stage file. Two copies
+// can hold that file at different addresses. The game tests the word against 0 and hands it on, nothing else.
+inline constexpr uint32_t kWallContactOffset = 0x74;
 inline constexpr uint32_t kWonOffset = 3;             // u8 in a side record
 
 inline constexpr int kNotAfterLogLimit = 20;
@@ -123,8 +127,9 @@ class Sink {
   virtual void BetweenFlush() = 0;
 };
 
-// A confirmed fight frame, for the desync check. The local model index is left out of the side hashes always (not only
-// under custom_sync, as on the h line): it may differ between two copies that play the same fight.
+// A confirmed fight frame, for the desync check. The wall contact counts as set or not, as on the h line. The local model
+// index is left out of the side hashes always (not only under custom_sync, as on the h line): it may differ between two
+// copies that play the same fight.
 struct Row {
   uint64_t match_id = 0;  // netmatch +8
   uint32_t frame = 0;     // netmatch +64

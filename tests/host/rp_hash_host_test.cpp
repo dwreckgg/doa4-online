@@ -3,8 +3,8 @@
 //
 // The rules (task-8-build-brief.md part A, rules 1 to 10; the file's shape: rp-fight-hash-format.md section 1):
 //  1 the file is created at its first line, `regions side0 side1 gen` first, LF only, each line whole in one write;
-//  2 three regions hashed on their own (XXH3_64bits of the plain bytes, 16 lowercase hex), <total> over the three hashes
-//    as 8 big-endian bytes each;
+//  2 three regions hashed on their own (XXH3_64bits of the plain bytes, a side record's wall contact word as 0 or 1;
+//    16 lowercase hex), <total> over the three hashes as 8 big-endian bytes each;
 //  3 an h line from OnReseed only for generator 0x833F7600 and return address 0x82403F4C with the retail switch on and
 //    the equality control off, hashed before the original function; keys nm0, g1, g2, and on a match's first h line
 //    mode and seed;
@@ -148,8 +148,15 @@ std::string TotalOf(const std::vector<uint8_t>& s0, const std::vector<uint8_t>& 
   return Hex16(XXH3_64bits(buf, 24));
 }
 // The h line the test expects for the memory as it is now (no keys).
+// A side record's bytes as they are hashed: the word at +0x74 is 1 for any address, 0 for none.
+std::vector<uint8_t> SideBytes(const FakeMemory& m, uint32_t side) {
+  std::vector<uint8_t> v = m.Range(side, 0x78);
+  const bool wall = v[0x74] != 0 || v[0x75] != 0 || v[0x76] != 0 || v[0x77] != 0;
+  v[0x74] = v[0x75] = v[0x76] = 0, v[0x77] = wall;
+  return v;
+}
 std::string HHead(const FakeMemory& m, uint32_t match, uint32_t frame) {
-  const auto s0 = m.Range(kS0, 0x78), s1 = m.Range(kS1, 0x78), g = m.Range(kGen, 2504);
+  const auto s0 = SideBytes(m, kS0), s1 = SideBytes(m, kS1), g = m.Range(kGen, 2504);
   return "h " + std::to_string(match) + " " + std::to_string(frame) + " " + TotalOf(s0, s1, g) + " " + HashOf(s0) + " " +
          HashOf(s1) + " " + HashOf(g);
 }
@@ -490,14 +497,14 @@ void TestPoke() {
   h::Config c = Retail();
   c.poke_frame = 12;
   h::Writer w(c, &s);
-  const auto unpoked = m.Range(kS0, 0x78);
+  const auto unpoked = SideBytes(m, kS0);
   for (uint32_t f = 10; f <= 14; ++f) Frame(w, m, f);
   const Lines hl = Kind(s, "h");
   CHECK(hl.size() == 5);
   if (hl.size() == 5) {
     CHECK(Tok(hl[1], 4) == HashOf(unpoked) && Tok(hl[2], 4) == HashOf(unpoked));  // frame 12: the unpoked bytes
     CHECK(Tok(hl[3], 4) != HashOf(unpoked));                                         // frame 13 differs
-    CHECK(Tok(hl[3], 4) == HashOf(m.Range(kS0, 0x78)));
+    CHECK(Tok(hl[3], 4) == HashOf(SideBytes(m, kS0)));
     CHECK(Tok(hl[3], 5) == Tok(hl[2], 5));  // side1 untouched
   }
   CHECK(m.writes == 1 && m.written.size() == 1 && m.written[0].first == kS0 + 0x24 &&
@@ -931,6 +938,7 @@ constexpr uint32_t kFs = 0x830ACF85;  // the fight state byte (u8), from the for
 RefOut RefScript(bool diag) {
   FakeMemory m;
   SetFight(m, 0);
+  m.U32(kS0 + 0x74, 0), m.U32(kS1 + 0x74, 0);  // no wall contact
   m.U32(kNm, 0);
   m.U8(kFs, 1);
   FakeSink s;
@@ -995,15 +1003,15 @@ std::string Digest(const Lines& v) {
   return Hex16(XXH3_64bits(t.data(), t.size()));
 }
 void TestReference() {
-  // Taken from the unchanged code (port 0349c55, hash_2.log in np_runs/rp/t11/diag): line count, XXH3 of the file's lines
-  // and of the log lines as given (each followed by 0x1f), and the reads with diag off.
+  // Taken from the code before the wall contact rule (72b9a903): line count, XXH3 of the file's lines and of the log lines as
+  // given (each followed by 0x1f), and the reads with diag off. No wall contact here, so both rules hash the same bytes.
   struct Want {
     size_t lines;
     const char* file;
     const char* logs;
     int reads;
   };
-  const Want want[2] = {{41, "71fc08075dc546e4", "ea10ccd384a71611", 423}, {75, "445a0d02bd833967", "ea10ccd384a71611", 0}};
+  const Want want[2] = {{41, "80ff4e83b0c07b6c", "ea10ccd384a71611", 423}, {75, "0a8f3c9288a2258d", "ea10ccd384a71611", 0}};
   for (int diag = 0; diag < 2; ++diag) {
     const RefOut r = RefScript(diag != 0);
     CHECK(r.file.size() == want[diag].lines && Digest(r.file) == want[diag].file && Digest(r.logs) == want[diag].logs);
@@ -1623,6 +1631,63 @@ void TestMaskModel() {
   }
 }
 
+// The wall contact word (+0x74) is an address inside the loaded stage file, and two copies of one fight can hold that file at
+// different addresses (Windows against Linux on 2026-12-25: 0x124946FC and 0x11D946FC, everything else equal). The hashes say
+// only whether there is a contact; the raw line keeps the address.
+void TestWallContact() {
+  h::Config cfg;
+  cfg.retail = true;
+  cfg.diag = true;
+  struct Out {
+    std::string h, raw;
+    std::vector<h::Row> rows;
+  };
+  const auto run = [&cfg](uint32_t side, uint32_t wall, int flip, bool mask_model) {
+    FakeMemory m;
+    for (uint32_t i = 0; i < h::kSideLength; ++i) {
+      m.bytes[kS0 + i] = uint8_t(i + 10);
+      m.bytes[kS1 + i] = uint8_t(i + 80);
+    }
+    m.U32(kS0 + h::kWallContactOffset, 0);
+    m.U32(kS1 + h::kWallContactOffset, 0);
+    m.U32(side + h::kWallContactOffset, wall);
+    if (flip >= 0) m.bytes[side + uint32_t(flip)] ^= 1u;
+    m.U32(kNm + 64, 10);
+    FakeSink s;
+    Out o;
+    h::Writer w(cfg, &s);
+    w.SetRowSink([&o](const h::Row& r) { o.rows.push_back(r); });
+    w.OnReseed(kGen, 0x1111, kFight, m, 0, 0, mask_model);
+    CHECK(s.file.size() >= 3 && o.rows.size() == 1);
+    if (s.file.size() >= 3) o.h = s.file[1], o.raw = s.file[2];
+    if (o.rows.empty()) o.rows.emplace_back();
+    return o;
+  };
+  const auto same_row = [](const Out& a, const Out& b) {
+    return a.rows[0].side0 == b.rows[0].side0 && a.rows[0].side1 == b.rows[0].side1;
+  };
+  for (const uint32_t side : {kS0, kS1}) {
+    for (const bool mask_model : {false, true}) {
+      const Out a = run(side, 0x124946FC, -1, mask_model), b = run(side, 0x11D946FC, -1, mask_model);
+      CHECK_EQ_STR(a.h, b.h);
+      CHECK(same_row(a, b));
+      CHECK(a.raw != b.raw);  // the address stays readable in the diagnostics
+      // a contact against none is a difference, also when the address ends in a zero byte
+      for (const uint32_t wall : {0x124946FCu, 0x11D94600u, 0x12000000u}) {
+        const Out set = run(side, wall, -1, mask_model), none = run(side, 0, -1, mask_model);
+        CHECK(set.h != none.h);
+        CHECK(!same_row(set, none));
+      }
+      // the wall's kind (+0x6C) and angle (+0x70) are compared as they are, up to the byte before the address
+      for (const int byte : {0x6F, 0x70, 0x73}) {
+        const Out other = run(side, 0x11D946FC, byte, mask_model);
+        CHECK(a.h != other.h);
+        CHECK(!same_row(a, other));
+      }
+    }
+  }
+}
+
 void TestRollbackBuffering() {
   FakeMemory m;
   SetFight(m, 10);
@@ -1688,7 +1753,7 @@ void TestRollbackBuffering() {
 void SetMatchId(FakeMemory& m, uint32_t hi, uint32_t lo) { m.U32(kNm + 8, hi), m.U32(kNm + 12, lo); }
 // The row this memory gives, from the test's own ranges and hash: the sides without byte 2.
 bool IsRowOf(const h::Row& r, const FakeMemory& m, uint64_t id, uint32_t frame) {
-  auto s0 = m.Range(kS0, 0x78), s1 = m.Range(kS1, 0x78);
+  auto s0 = SideBytes(m, kS0), s1 = SideBytes(m, kS1);
   const auto g = m.Range(kGen, 2504);
   s0[2] = s1[2] = 0;
   return r.match_id == id && r.frame == frame && r.side0 == XXH3_64bits(s0.data(), s0.size()) &&
@@ -1844,6 +1909,7 @@ int main(int argc, char** argv) {
   TestBetweenClock();
   TestOnline();
   TestMaskModel();
+  TestWallContact();
   TestRollbackBuffering();
   TestRowsWithoutRollback();
   TestRowsUnderRollback();
