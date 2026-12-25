@@ -146,7 +146,7 @@ For unranked 2-player direct matches outside the public server (where **Alpha-15
 - **Live frame data display (`F2`):** Toggleable local-only HUD (**Off / Simple / Detailed**) with optional **3D fighter tint** showing real-time startup, frame advantage, move properties, and spacing in any mode ([details below](#live-frame-data-display)).
 - **Alternate stage tier starting points:** Press **Up/Down** on Stage Select to start directly on lower tiers: *Seaside Market – Beach*, *Ninja Hideout – Cavern*, and *Temple – Basement* (works offline and online, with dedicated lower-tier camera previews and Sparring reset support).
 - **Time Attack (Tag) — All Stages:** Choose between retail stages or all 16 stages when entering Tag Time Attack, complete with separate offline personal-best records and dedicated online World Ranking boards (toggle with **Y**).
-- **`RANDOM` costume slot & costume set filter:** Switch between **ALL**, **DOA2U**, **DOA3**, **DOA4**, **DOAX2**, and **CUSTOM** costume sets on Character Select (with per-character, per-set cursor memory). Inside a set the numbers start at COS. 1 again; the COS. numbers in this README are those of **ALL**. The **`RANDOM`** slot at the end of each list rolls from the active set (or all unlocked/installed costumes on **ALL**) and automatically re-rolls on offline Versus rematches.
+- **`RANDOM` costume slot & costume set filter:** Switch between **ALL**, **DOA2U**, **DOA3**, **DOA4**, **DOAX2**, and **CUSTOM** costume sets on Character Select (it remembers your place in each set until you move to another character). Inside a set the numbers start at COS. 1 again; the COS. numbers in this README are those of **ALL**. The **`RANDOM`** slot at the end of each list rolls from the active set (or all unlocked/installed costumes on **ALL**) and automatically re-rolls on offline Versus rematches.
 
 ### Live frame data display
 
@@ -213,7 +213,7 @@ Build the costumes of *Dead or Alive 3* (including hairstyle variants, shadows, 
 - **How to import:** Offered during first-run setup or anytime via **Esc -> Extras -> Import DOA3 (Japan) costumes...**. Runs in the background while you play; click **Restart now** when finished.
 - **Shared importer bundle:** Uses the same one-time `DOA2U-importer-<id>.zip` bundle as DOA2U (downloaded and SHA-256-verified automatically if you haven't already imported DOA2U).
 - **Time & space:** Cold import takes **~3 minutes** on a fast PC (longer on slower CPUs); warm re-imports finish in a few seconds. Output goes to `user/costumes/doa3`.
-- **Character Select filter:** Use **Left / Right** on the costume-set box in the upper right of the character portrait to switch between the sets **ALL**, **DOA2U**, **DOA3**, **DOA4**, **DOAX2**, and **CUSTOM**. **CUSTOM** holds Alpha-152's and Spartan-458's extra colours, the Christmas costumes, and costume packs of your own. The game remembers your last costume in each set for each character, and **RANDOM** picks from the set you are in.
+- **Character Select filter:** Use **Left / Right** on the costume-set box in the upper right of the character portrait to switch between the sets **ALL**, **DOA2U**, **DOA3**, **DOA4**, **DOAX2**, and **CUSTOM**. **CUSTOM** holds Alpha-152's and Spartan-458's extra colours, the Christmas costumes, and costume packs of your own. Until you move to another character, the game remembers the costume you were on in each set. **RANDOM** picks from the set you are in.
 
 ### Custom Costumes
 

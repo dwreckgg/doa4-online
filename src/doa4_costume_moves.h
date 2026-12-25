@@ -177,9 +177,10 @@ struct Blow {
   uint32_t life, damage;  // above 10000 her life is endless (Watch, training) and only the damage counts
   bool reeling, struck;   // in the reaction to a blow, and the step in which it landed
 };
-// Which of the presents still on her back the next blow may take. The game lets one go when the damage still to come
-// off her life is at least its strength, and only in a reaction that throws her into the air or goes on into another
-// move, as a fall does. A blow that only staggers her takes none.
+// Which of the presents still on her back the next blow may take. The game lets one go when the blow's damage,
+// together with the damage her life bar does not show yet (the earlier blows of a combo), is at least its strength, and
+// only in a reaction that throws her into the air or goes on into another move, as a fall does. A blow that only
+// staggers her takes none.
 struct Release {
   bool write;        // false: the presents stay as they are
   uint32_t ready;    // the first so many of them may go
