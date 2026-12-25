@@ -1,11 +1,12 @@
-# The costume library (offline games)
+# The costume library
 
 DOA4 Online can list extra costumes for a character, up to 255 in all, beside her own. They come from
 folders in the game's user data folder (the folder that holds your saves). Each folder is a *source*;
 a text file in it, `manifest.txt`, names the costumes and their files.
 
-The library is used in offline games only. An online session, a netplay recording and a replay keep the
-costumes of the normal release.
+The library works in offline games and in DOA ONLINE. In a room, a player who has the same costume sees it;
+everyone else sees the character's COS. 1. Alpha-152 cannot be used in a room, so her costumes are for
+offline games. A private match, and a recording or replay of one, does not read the folders under `costumes`.
 
 ## Where the files go
 
@@ -27,6 +28,7 @@ Sources are read in this order: `doax2_suits` first, then the folders under `cos
 (byte order, so `B` comes before `a`). Inside a source, costumes keep the manifest's order. A character's
 select list shows her own costumes, then the colour costumes, then the library costumes in that order.
 With the costume-set box on Character Select, the costumes of your own folders are in the **CUSTOM** set.
+Folders named `doa2u` and `doa3` are the exception: their costumes are in the **DOA2U** and **DOA3** sets.
 
 A folder under `costumes` with no `manifest.txt` is skipped (the log names it). The game reads the
 library once, at start: restart the game after changing it.

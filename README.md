@@ -92,7 +92,7 @@ All retail DOA ONLINE room modes are playable:
 
 - **Full retail unlocks in rooms:** Every retail fighter (except Alpha-152, who stays offline/private-only), retail costume, and retail stage is automatically unlocked inside DOA ONLINE rooms without modifying your local save.
 - **Custom costumes work online:** Across every room mode and for spectators, you can wear:
-  - **DOAX2 swimsuits** (all 58 suits)
+  - **DOAX2 swimsuits** (all 367 suits)
   - **DOA2U costumes** (including hairstyles, underwear variants, and accessories)
   - **DOA3 costumes** (including hairstyle variants)
   - **Spartan-458 Custom Costumes** (COS. 8–15, with the four Christmas costumes)
@@ -213,7 +213,7 @@ Build the costumes of *Dead or Alive 3* (including hairstyle variants, shadows, 
 - **How to import:** Offered during first-run setup or anytime via **Esc -> Extras -> Import DOA3 (Japan) costumes...**. Runs in the background while you play; click **Restart now** when finished.
 - **Shared importer bundle:** Uses the same one-time `DOA2U-importer-<id>.zip` bundle as DOA2U (downloaded and SHA-256-verified automatically if you haven't already imported DOA2U).
 - **Time & space:** Cold import takes **~3 minutes** on a fast PC (longer on slower CPUs); warm re-imports finish in a few seconds. Output goes to `user/costumes/doa3`.
-- **Character Select filter:** Use **Left / Right** on the costume-set box in the upper right of the character portrait to switch between **ALL**, **DOA2U**, **DOA3**, **DOA4**, **DOAX2**, and **CUSTOM** (Alpha-152's and Spartan-458's extra colours, the Christmas costumes, and costume packs of your own) sets, with cursor memory per character and set-scoped **RANDOM**.
+- **Character Select filter:** Use **Left / Right** on the costume-set box in the upper right of the character portrait to switch between the sets **ALL**, **DOA2U**, **DOA3**, **DOA4**, **DOAX2**, and **CUSTOM**. **CUSTOM** holds Alpha-152's and Spartan-458's extra colours, the Christmas costumes, and costume packs of your own. The game remembers your last costume in each set for each character, and **RANDOM** picks from the set you are in.
 
 ### Custom Costumes
 

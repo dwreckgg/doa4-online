@@ -9,7 +9,7 @@
   - In a DOA ONLINE room, a player who runs an older version, or who is missing the costume's file, sees Spartan-458's plain costume instead.
 
 ### Changed
-- **CUSTOM costume set:** Alpha-152's and Spartan-458's extra colours moved there from DOA4. The Christmas costumes are there too, and so are costume packs of your own (they were under DOAX2). Inside a set the numbers start at COS. 1 again; the numbers above are those of ALL.
+- **CUSTOM costume set:** Alpha-152's and Spartan-458's extra colours moved there from DOA4. The Christmas costumes are there too, and so are costume packs of your own (they were under DOAX2). Inside a set the numbers start at COS. 1 again; the numbers above are those of ALL. In ALL, your own packs for Alpha-152 and Spartan-458 now come after the Christmas costumes, so their COS. numbers are higher (by 6 for Alpha-152, by 4 for Spartan-458).
 
 ## 0.4.46 (2026-12-24)
 
