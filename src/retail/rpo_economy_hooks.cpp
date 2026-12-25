@@ -96,6 +96,7 @@
 #include "rpo_economy.h"
 #include "rpo_live.h"
 #include "rpo_max_ping_hooks.h"
+#include "rpo_promo_hooks.h"
 #include "rpo_promos.h"
 
 REX_EXTERN(__imp__sub_823E95E0);
@@ -359,6 +360,37 @@ void HandleMilestoneAfterRun(PPCContext& ctx, uint8_t* base, const ShopPurchaseS
 
   ApplyAuthoritativeStateToGuest(base, profile, *ack_state);
   TriggerProfileSave(ctx, base);
+}
+
+void HandlePromoPresentAfterRun(PPCContext& ctx, uint8_t* base, const ShopPurchaseSnapshot& snap,
+                                std::string_view present_id) {
+  if (!snap.valid) {
+    return;
+  }
+  const uint32_t profile = snap.profile;
+  // Immediately restore rewardedPlayTime so promo presents never consume normal playtime milestones.
+  StoreU64(base, profile + economy::kMilestoneOff, snap.milestone_sec);
+
+  std::vector<uint8_t> owned_z =
+      economy::CompressBlob(std::span<const uint8_t>(base + profile + economy::kOwnedOff, economy::kOwnedSize));
+  if (owned_z.empty()) {
+    RestoreShopSnapshot(base, snap);
+    OpenShopErrorModal(ctx, base, "Present could not be verified by the server.\nPlease try again later.",
+                       "The server could not confirm that gift right now.");
+    return;
+  }
+
+  const auto ack_state = live::SyncCompletePromoPresent(present_id, std::move(owned_z));
+  if (!ack_state) {
+    RestoreShopSnapshot(base, snap);
+    OpenShopErrorModal(ctx, base, "Present could not be verified by the server.\nPlease try again later.",
+                       "The server could not confirm that gift right now.");
+    return;
+  }
+
+  ApplyAuthoritativeStateToGuest(base, profile, *ack_state);
+  TriggerProfileSave(ctx, base);
+  promos::ClearActivePresentPromo();
 }
 
 }  // namespace
@@ -847,7 +879,7 @@ REX_HOOK_RAW(sub_824B0298) {
   MaybeSyncEconomyLifecycle(ctx, base);
 }
 
-// 4. Zack Shop playtime milestone gift (sub_824ECDF0).
+// 4. Zack Shop playtime milestone gift & promo avatar present (sub_824ECDF0).
 REX_HOOK_RAW(sub_824ECDF0) {
   if (!doa4::rpo::live::Online()) {
     __imp__sub_824ECDF0(ctx, base);
@@ -855,8 +887,13 @@ REX_HOOK_RAW(sub_824ECDF0) {
   }
 
   using namespace doa4::rpo::economy_hooks;
+  const std::string present_id = doa4::rpo::promos::ActivePresentPromoId();
   const ShopPurchaseSnapshot snap = BeginShopSnapshot(ctx, base, false);
   __imp__sub_824ECDF0(ctx, base);
+  if (!present_id.empty()) {
+    HandlePromoPresentAfterRun(ctx, base, snap, present_id);
+    return;
+  }
   HandleMilestoneAfterRun(ctx, base, snap);
 }
 

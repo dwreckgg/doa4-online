@@ -345,6 +345,16 @@ class FakeServer {
     }
     return out;
   }
+  std::vector<wire::PromoPresentClaim> promo_present_claims() const {
+    std::lock_guard<std::mutex> l(mu_);
+    std::vector<wire::PromoPresentClaim> out;
+    for (const auto& r : got_) {
+      if (r.type == wire::kTypePromoPresentClaim) {
+        if (auto c = wire::DecodePromoPresentClaim(r.body)) out.push_back(std::move(*c));
+      }
+    }
+    return out;
+  }
 
   // ---- Task 14 (additive, PR-G3): room scripting, any thread. Only the default answer path (no handler set) reads
   // it, and with nothing scripted that path is DefaultReply as before. The statuses a test scripts are the Go server's:
@@ -461,6 +471,7 @@ class FakeServer {
       case wire::kTypeCatalogSet:
       case wire::kTypeStatsWrite:
       case wire::kTypePromoClaim:
+      case wire::kTypePromoPresentClaim:
       case wire::kTypeMatchStart:
       case wire::kTypeMatchResult:
       case wire::kTypeRoomBonusClaim:
@@ -901,6 +912,23 @@ class FakeServer {
         std::vector<Reply> out = {{wire::kTypeAck, wire::Encode(wire::Ack{r.seq, 0})}};
         if (push) out.push_back({wire::kTypeEconomyState, wire::Encode(push_st)});
         return out;
+      }
+      if (r.type == wire::kTypePromoPresentClaim) {
+        auto c = wire::DecodePromoPresentClaim(r.body);
+        if (!c) return {{wire::kTypeAck, wire::Encode(wire::Ack{r.seq, 2})}};
+        wire::EconomyState push_st;
+        {
+          std::lock_guard<std::mutex> l(mu_);
+          if (!c->owned_z.empty()) {
+            o_.economy_state.owned_z = c->owned_z;
+          }
+          push_st = o_.economy_state;
+          push_st.req = 0;
+        }
+        return {
+            {wire::kTypeAck, wire::Encode(wire::Ack{r.seq, 0})},
+            {wire::kTypeEconomyState, wire::Encode(push_st)},
+        };
       }
       if (r.type == wire::kTypeEconomyGet) {
         wire::EconomyState st;

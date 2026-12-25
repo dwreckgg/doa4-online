@@ -2457,6 +2457,82 @@ void PromoClaimLobbyAndSync() {
   p.client.Stop();
 }
 
+// Task 5: SendPromoPresentClaim round-trips against FakeServer (ACK 0 + pushed ECONOMY_STATE, silent empty owned_z,
+// ACK 2 refusal, invalid body rejection, and immediate wake on TCP disconnect).
+void PromoPresentClaimRoundTrip() {
+  FakeServer::Options o = FakeOpts();
+  o.economy_state.zack_cash = 42000;
+  Pair p(o);
+  std::mutex emu;
+  std::vector<wire::EconomyState> seen;
+  CHECK(p.Up([&](ClientConfig* cfg) {
+    cfg->reconnect_ms = {100, 100, 100, 100};
+    cfg->on_economy_state = [&](const wire::EconomyState& st) {
+      std::lock_guard<std::mutex> l(emu);
+      seen.push_back(st);
+    };
+  }));
+  CHECK(WaitFor([&] {
+    std::lock_guard<std::mutex> l(emu);
+    return seen.size() == 1;
+  }, 1500));
+
+  // 1. ACK 0 + pushed ECONOMY_STATE with updated owned_z.
+  wire::PromoPresentClaim req;
+  req.id = "holiday-gift-2026";
+  req.owned_z = {0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01};
+  CHECK(p.client.SendPromoPresentClaim(req));
+  CHECK(WaitFor([&] {
+    std::lock_guard<std::mutex> l(emu);
+    return seen.size() == 2;
+  }, 1500));
+  {
+    const auto claims = p.fake.promo_present_claims();
+    CHECK(claims.size() == 1 && claims[0].id == "holiday-gift-2026" && claims[0].owned_z == req.owned_z);
+    std::lock_guard<std::mutex> l(emu);
+    CHECK(seen[1].req == 0 && seen[1].owned_z == req.owned_z);
+  }
+
+  // 2. Silent claim (empty owned_z) also succeeds and receives pushed ECONOMY_STATE.
+  CHECK(p.client.SendPromoPresentClaim(wire::PromoPresentClaim{"holiday-gift-2026", {}}));
+  CHECK(WaitFor([&] {
+    std::lock_guard<std::mutex> l(emu);
+    return seen.size() == 3;
+  }, 1500));
+  {
+    const auto claims = p.fake.promo_present_claims();
+    CHECK(claims.size() == 2 && claims[1].id == "holiday-gift-2026" && claims[1].owned_z.empty());
+  }
+
+  // 3. Refusal (ACK 2) returns false and does NOT push ECONOMY_STATE.
+  p.fake.AckNext(wire::kTypePromoPresentClaim, 2);
+  CHECK(!p.client.SendPromoPresentClaim(req, std::chrono::milliseconds(1500)));
+  Sleep(50);
+  {
+    std::lock_guard<std::mutex> l(emu);
+    CHECK(seen.size() == 3);
+  }
+
+  // 4. Invalid empty id is rejected locally and bumps encode_failures.
+  const uint32_t ef0 = p.client.counters().encode_failures;
+  CHECK(!p.client.SendPromoPresentClaim(wire::PromoPresentClaim{"", {}}, std::chrono::milliseconds(500)));
+  CHECK(p.client.counters().encode_failures == ef0 + 1);
+
+  // 5. TCP disconnect wakes and fails SendPromoPresentClaim immediately.
+  p.fake.HoldReplies(wire::kTypeAck);
+  bool drop_res = true;
+  auto t0 = Clock::now();
+  std::thread th([&] {
+    drop_res = p.client.SendPromoPresentClaim(req, std::chrono::milliseconds(3000));
+  });
+  CHECK(WaitFor([&] { return p.fake.held_count(wire::kTypeAck) == 1; }, 1500));
+  p.fake.CloseConn();
+  th.join();
+  CHECK(!drop_res && MsSince(t0) < 1500);
+  p.fake.ReleaseReplies(wire::kTypeAck);
+  p.client.Stop();
+}
+
 void RoomClaimSubmitAndBadBody() {
   Pair p;
   CHECK(p.Up());
@@ -2855,6 +2931,7 @@ int main() {
   SyncEconomyBuyAndMilestone();
   MatchAttestationAndSettled();
   PromoClaimLobbyAndSync();
+  PromoPresentClaimRoundTrip();
   RoomClaimSubmitAndBadBody();
   FriendsSyncSentOnSigninAndReconnect();
   FriendsRequestsAndUnsolicitedPushes();

@@ -242,6 +242,9 @@ class Client {
   void SendPromoClaim(std::string_view id, uint8_t stage, uint8_t lobby_id = 0);
   bool SyncPromoClaim(std::string_view id, uint8_t stage, uint8_t lobby_id,
                       std::chrono::milliseconds timeout = std::chrono::milliseconds(3000));
+  bool SendPromoPresentClaim(const wire::PromoPresentClaim& msg,
+                             std::chrono::milliseconds timeout = std::chrono::milliseconds(3000));
+  bool PostPromoPresentClaim(const wire::PromoPresentClaim& msg);
   // Match attestation and server-authoritative economy (kProto = 3).
   bool SendMatchStart(const wire::MatchStart& msg);
   bool SendMatchResult(const wire::MatchResult& msg);

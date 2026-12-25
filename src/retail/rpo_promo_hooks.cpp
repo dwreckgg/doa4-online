@@ -57,6 +57,8 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include <rex/memory.h>
 #include <rex/ppc/context.h>
@@ -66,6 +68,7 @@
 #include "../doa4_ta_tag_all.h"
 #include "../doa4_unlocks.h"
 #include "../rollback/rb_announce.h"
+#include "rpo_costume_gate.h"
 #include "rpo_economy_hooks.h"
 #include "rpo_live.h"
 #include "rpo_promos.h"
@@ -75,10 +78,12 @@ REX_EXTERN(__imp__sub_823EA018);
 REX_EXTERN(__imp__sub_824A6BC8);
 REX_EXTERN(__imp__sub_824C0548);
 REX_EXTERN(__imp__sub_824C0D18);
+REX_EXTERN(__imp__sub_824C4F60);
 REX_EXTERN(__imp__sub_824E9ED0);
 REX_EXTERN(__imp__sub_824EA010);
 REX_EXTERN(__imp__sub_824EC100);
 REX_EXTERN(__imp__sub_824EC208);
+REX_EXTERN(__imp__sub_824EC540);
 }
 
 namespace {
@@ -99,16 +104,27 @@ constexpr uint32_t kOnlinePhaseAddr = 0x833FDB40u;       // DAT_833fdb40
 constexpr uint32_t kSaveNeededAddr = 0x833FE288u;        // DAT_833fe288
 constexpr uint32_t kSaveAvailAddr = 0x830ADB04u;         // DAT_830adb04
 
-// Zack Shop state & Nikki dialogue (sub_824C0548 / sub_824E9ED0 / sub_824EA010 / sub_824EC100 / sub_824EC208).
-constexpr uint32_t kShopModeAddr = 0x830FE3D0u;          // DAT_830fe3d0 (0=normal, 1=free lobby pick)
+// Zack Shop state & Nikki dialogue (sub_824C0548 / sub_824C4F60 / sub_824E9ED0 / sub_824EA010 / sub_824EC100 /
+// sub_824EC208 / sub_824EC540).
+constexpr uint32_t kShopModeAddr = 0x830FE3D0u;          // DAT_830fe3d0 (0=normal, 1=free lobby pick, 2=present)
 constexpr uint32_t kShopModeCopyAddr = 0x8341F758u;      // DAT_8341f758 (copy written by sub_824E9858)
 constexpr uint32_t kNikkiMsgIdAddr = 0x8341F78Cu;        // DAT_8341f78c
 constexpr uint32_t kNikkiIntroTimerAddr = 0x8341F9A0u;   // DAT_8341f9a0
 constexpr uint32_t kNikkiIntroFlagAddr = 0x8341F9A4u;    // DAT_8341f9a4
 
+// Zack Shop present reward screen globals (item_BuildRewardChoiceSet / sub_824C4F60).
+constexpr uint32_t kRewardReadyAddr = 0x830FBF34u;       // u32 BE: 1 = open present screen, 0 = none
+constexpr uint32_t kRewardHoursAddr = 0x830FBF38u;       // u32 BE: milestone hours (0 for promo present)
+constexpr uint32_t kRewardKindsAddr = 0x830FBF3Cu;       // u8[3]: chosen 3 reward kinds
+constexpr uint32_t kRewardIdsAddr = 0x830FBF40u;         // u16 BE[3]: chosen 3 reward ids
+constexpr uint32_t kRewardNamesAddr = 0x830FBF48u;       // u16 BE[3][0x40] (stride 0x80) display names
+constexpr uint32_t kShopScratchPtrAddr = 0x830FC148u;    // u32 BE: shop bump-allocator scratch pointer
+
 struct ActivePopup {
   bool open = false;
   std::string promo_id;
+  std::vector<std::string> pages;
+  size_t page_index = 0;
 };
 
 struct ShopPromoHookState {
@@ -116,6 +132,8 @@ struct ShopPromoHookState {
   std::string nikki_page2;
   std::string fallback_promo_id;
   bool grant_prompt_active = false;
+  std::string present_promo_id;
+  std::string present_nikki_text;
 };
 
 void PlayShopCue(PPCContext& ctx, uint8_t* base, uint32_t cue_id) {
@@ -142,6 +160,8 @@ ActivePopup g_popup;
 ShopPromoHookState g_shop;
 
 using doa4::rpo::economy_hooks::CloseNativeModal;
+using doa4::rpo::economy_hooks::LoadU8;
+using doa4::rpo::economy_hooks::LoadU16;
 using doa4::rpo::economy_hooks::LoadU32;
 using doa4::rpo::economy_hooks::LoadU64;
 using doa4::rpo::economy_hooks::PollButtonA;
@@ -161,6 +181,17 @@ void ResetHookState() {
     g_shop = {};
   }
   doa4::rpo::economy_hooks::ResetHookState();
+}
+
+std::string ActivePresentPromoId() {
+  std::lock_guard<std::mutex> lock(g_mu);
+  return g_shop.present_promo_id;
+}
+
+void ClearActivePresentPromo() {
+  std::lock_guard<std::mutex> lock(g_mu);
+  g_shop.present_promo_id.clear();
+  g_shop.present_nikki_text.clear();
 }
 
 }  // namespace doa4::rpo::promos
@@ -231,26 +262,43 @@ REX_HOOK_RAW(sub_824A6BC8) {
       __imp__sub_824A6BC8(ctx, base);
       return;
     }
-    ShowNativeModal(ctx, base, promo->popup_text);
+    auto pages = doa4::rpo::promos::SplitPopupPages(promo->popup_text);
+    if (pages.empty()) {
+      doa4::rpo::live::CompletePromoPopup(promo->id);
+      return;
+    }
+    ShowNativeModal(ctx, base, pages[0]);
     {
       std::lock_guard<std::mutex> lock(g_mu);
       g_popup.open = true;
       g_popup.promo_id = promo->id;
+      g_popup.pages = std::move(pages);
+      g_popup.page_index = 0;
     }
     return;
   }
 
   if (PollButtonA(ctx, base)) {
-    CloseNativeModal(ctx, base);
+    std::string next_page;
     std::string claimed_id;
     {
       std::lock_guard<std::mutex> lock(g_mu);
-      claimed_id = std::move(g_popup.promo_id);
-      g_popup = {};
+      ++g_popup.page_index;
+      if (g_popup.page_index < g_popup.pages.size()) {
+        next_page = g_popup.pages[g_popup.page_index];
+      } else {
+        claimed_id = std::move(g_popup.promo_id);
+        g_popup = {};
+      }
     }
-    if (!claimed_id.empty()) {
-      // Server confirms PROMO_CLAIM and pushes authoritative ECONOMY_STATE{req:0} with granted Zack Cash.
-      doa4::rpo::live::CompletePromoPopup(claimed_id);
+    if (!next_page.empty()) {
+      ShowNativeModal(ctx, base, next_page);
+    } else {
+      CloseNativeModal(ctx, base);
+      if (!claimed_id.empty()) {
+        // Server confirms PROMO_CLAIM and pushes authoritative ECONOMY_STATE{req:0} with granted Zack Cash.
+        doa4::rpo::live::CompletePromoPopup(claimed_id);
+      }
     }
   }
 }
@@ -327,9 +375,156 @@ REX_HOOK_RAW(sub_824C0548) {
       doa4::rpo::live::CompletePromoLobby(dec.promo_id);
       break;
     }
+    case ShopAction::kAvatarPresent:
     case ShopAction::kDeferStarter:
     case ShopAction::kNone:
       break;
+  }
+}
+
+// 3a2. Zack Shop reward choice builder (sub_824C4F60 / item_BuildRewardChoiceSet):
+// Normal playtime milestones (DAT_830FBF34 != 0 after __imp__sub_824C4F60) take strict priority.
+// Otherwise, if a kAvatarPresent promo is pending, populates the 3 present cards exclusively from
+// unowned avatars (sub_824C56D0 with price cap 0xFFFFFFFF -> kinds 0x0B + avatarType).
+REX_HOOK_RAW(sub_824C4F60) {
+  __imp__sub_824C4F60(ctx, base);
+  if (!doa4::rpo::live::Online() || doa4::rpo::live::IsEconomyMigrationPending()) {
+    return;
+  }
+  if (LoadU32(base, kRewardReadyAddr) != 0u) {
+    return;
+  }
+  const uint32_t profile = LoadU32(base, kProfilePtrAddr);
+  if (profile == 0u) {
+    return;
+  }
+  const uint32_t owned_mask = LoadU32(base, profile + kProfileLobbiesOff);
+  const auto dec = doa4::rpo::live::DecideShopPromo(owned_mask);
+  if (dec.action != doa4::rpo::promos::ShopAction::kAvatarPresent) {
+    return;
+  }
+
+  const uint32_t scratch_ptr = LoadU32(base, kShopScratchPtrAddr);
+  if (scratch_ptr == 0u) {
+    return;
+  }
+
+  // Rebuild owned bit tables before scanning unowned avatar rows.
+  {
+    const uint32_t host_csr = ctx.fpscr.GetCSR();
+    PPCContext saved = ctx;
+    ctx.r3.u64 = 0u;
+    ctx.r4.u64 = 0u;
+    ctx.r5.u64 = 0u;
+    ctx.lr = 0;
+    sub_824C1F50(ctx, base);
+    ctx = saved;
+    ctx.fpscr.SetCSR(host_csr);
+  }
+
+  uint32_t count = 0u;
+  {
+    const uint32_t host_csr = ctx.fpscr.GetCSR();
+    PPCContext saved = ctx;
+    ctx.r3.u64 = scratch_ptr;
+    ctx.r4.u64 = 0xFFFFFFFFu;
+    ctx.lr = 0;
+    sub_824C56D0(ctx, base);
+    count = ctx.r3.u32;
+    ctx = saved;
+    ctx.fpscr.SetCSR(host_csr);
+  }
+
+  if (count == 0u) {
+    doa4::rpo::live::CompletePromoPresentSilent(dec.promo_id);
+    StoreU32(base, kRewardReadyAddr, 0u);
+    ctx.r3.u64 = 0u;
+    return;
+  }
+
+  auto read_entry = [base, scratch_ptr](uint32_t idx) -> std::pair<uint8_t, uint16_t> {
+    const uint32_t addr = scratch_ptr + idx * 4u;
+    return {LoadU8(base, addr), LoadU16(base, addr + 2u)};
+  };
+  auto write_entry = [base, scratch_ptr](uint32_t idx, uint8_t kind, uint16_t id) {
+    const uint32_t addr = scratch_ptr + idx * 4u;
+    rex::memory::store<uint8_t>(base + addr, kind);
+    rex::memory::store_and_swap<uint16_t>(base + addr + 2u, id);
+  };
+  auto write_slot = [base](uint32_t slot, uint8_t kind, uint16_t id) {
+    rex::memory::store<uint8_t>(base + kRewardKindsAddr + slot, kind);
+    rex::memory::store_and_swap<uint16_t>(base + kRewardIdsAddr + slot * 2u, id);
+  };
+
+  if (count == 1u) {
+    const auto [kind, id] = read_entry(0u);
+    write_slot(0u, kind, id);
+    write_slot(1u, kind, id);
+    write_slot(2u, kind, id);
+  } else if (count == 2u) {
+    const uint32_t idx = doa4::rpo::gate::HostDraw31() & 1u;
+    const auto [k0, id0] = read_entry(idx);
+    const auto [k1, id1] = read_entry(1u - idx);
+    write_slot(0u, k0, id0);
+    write_slot(1u, k0, id0);
+    write_slot(2u, k1, id1);
+  } else {
+    uint32_t remaining = count;
+    for (uint32_t slot = 0u; slot < 3u; ++slot) {
+      const uint32_t pick = doa4::rpo::gate::HostDraw31() % remaining;
+      const auto [kind, id] = read_entry(pick);
+      write_slot(slot, kind, id);
+      const uint32_t last = remaining - 1u;
+      if (pick != last) {
+        const auto [lk, lid] = read_entry(last);
+        write_entry(pick, lk, lid);
+      }
+      --remaining;
+    }
+  }
+
+  for (uint32_t slot = 0u; slot < 3u; ++slot) {
+    const uint8_t kind = LoadU8(base, kRewardKindsAddr + slot);
+    const uint16_t id = LoadU16(base, kRewardIdsAddr + slot * 2u);
+    const uint32_t dst_addr = kRewardNamesAddr + slot * 0x80u;
+    const uint32_t host_csr = ctx.fpscr.GetCSR();
+    PPCContext saved = ctx;
+    ctx.r3.u64 = static_cast<uint16_t>(static_cast<uint32_t>(kind) - 0x0Bu);
+    ctx.r4.u64 = static_cast<uint32_t>(id);
+    ctx.r5.u64 = dst_addr;
+    ctx.r6.u64 = 0x40u;
+    ctx.lr = 0;
+    sub_8249A5D0(ctx, base);
+    ctx = saved;
+    ctx.fpscr.SetCSR(host_csr);
+  }
+
+  StoreU32(base, kRewardHoursAddr, 0u);
+  StoreU32(base, kRewardReadyAddr, 1u);
+  {
+    std::lock_guard<std::mutex> lock(g_mu);
+    g_shop.present_promo_id = dec.promo_id;
+    g_shop.present_nikki_text = dec.nikki_text;
+  }
+  ctx.r3.u64 = 1u;
+}
+
+// 3a3. Zack Shop present screen Nikki greeting (sub_824EC540 / item_ShopEnterMessage3E0State):
+// Replaces the milestone-hours greeting with the active promo present's Nikki text when present.
+REX_HOOK_RAW(sub_824EC540) {
+  __imp__sub_824EC540(ctx, base);
+  if (!doa4::rpo::live::Online()) {
+    return;
+  }
+  std::string nikki_text;
+  {
+    std::lock_guard<std::mutex> lock(g_mu);
+    if (!g_shop.present_promo_id.empty()) {
+      nikki_text = g_shop.present_nikki_text;
+    }
+  }
+  if (!nikki_text.empty()) {
+    WriteNikkiText(base, nikki_text);
   }
 }
 

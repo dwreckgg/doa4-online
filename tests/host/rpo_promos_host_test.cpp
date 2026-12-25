@@ -337,6 +337,114 @@ static void Utf8ToUtf16BeRows() {
   }
 }
 
+static void SplitPopupPagesRows() {
+  // 3-page holiday message splits into exact 3 strings (preserving single '\n' inside pages).
+  {
+    const std::string holiday =
+        "Happy Holidays from the DoA4 Online team!\nLine two of page 1.\n\n"
+        "You received 30,000 Zack Cash!\n\n"
+        "Visit Zack's Shop for a free avatar present!";
+    const auto pages = pm::SplitPopupPages(holiday);
+    CHECK(pages.size() == 3);
+    if (pages.size() == 3) {
+      CHECK(pages[0] == "Happy Holidays from the DoA4 Online team!\nLine two of page 1.");
+      CHECK(pages[1] == "You received 30,000 Zack Cash!");
+      CHECK(pages[2] == "Visit Zack's Shop for a free avatar present!");
+    }
+  }
+
+  // Single-page text without "\n\n" returns 1 string.
+  {
+    const auto pages = pm::SplitPopupPages("Single page\nwith newline");
+    CHECK(pages.size() == 1 && pages[0] == "Single page\nwith newline");
+  }
+
+  // Empty text returns empty vector.
+  {
+    CHECK(pm::SplitPopupPages("").empty());
+    CHECK(pm::SplitPopupPages("\n\n").empty());
+    CHECK(pm::SplitPopupPages("\n\n\n\n").empty());
+  }
+
+  // Consecutive "\n\n\n\n" and leading/trailing separators skip empty segments.
+  {
+    const auto pages = pm::SplitPopupPages("\n\nFirst\n\n\n\nSecond\n\n");
+    CHECK(pages.size() == 2);
+    if (pages.size() == 2) {
+      CHECK(pages[0] == "First");
+      CHECK(pages[1] == "Second");
+    }
+  }
+}
+
+static void DecideShopActionAvatarPresentRows() {
+  // 1. Waits while popup_pending is set; once popup is claimed, returns kAvatarPresent with nikki_grant_text.
+  {
+    pm::PromoState st;
+    wire::Promos msg;
+    msg.items.push_back(MakePromo("holiday-gift-2026",
+                                  wire::kPromoFlagPopupPending | wire::kPromoFlagPresentPending, 0, 30000,
+                                  "Page 1\n\nPage 2\n\nPage 3",
+                                  "Happy Holidays from the DoA4 Online team!\nPick a present to open!", ""));
+    st.ApplyServerPromos(msg);
+    CHECK(st.DecideShopAction(1u << 1).action == pm::ShopAction::kNone);
+
+    st.MarkPopupClaimed("holiday-gift-2026");
+
+    // owned_lobby_mask == 0 (or non-lobby bits only) -> kDeferStarter.
+    auto defer0 = st.DecideShopAction(0u);
+    CHECK(defer0.action == pm::ShopAction::kDeferStarter && defer0.promo_id == "holiday-gift-2026" &&
+          defer0.lobby_id == 0u && defer0.nikki_text.empty());
+    CHECK(st.DecideShopAction(0xFFFFF801u).action == pm::ShopAction::kDeferStarter);
+
+    // Owns at least one lobby -> kAvatarPresent with nikki_grant_text.
+    auto d1 = st.DecideShopAction(1u << 1);
+    CHECK(d1.action == pm::ShopAction::kAvatarPresent);
+    CHECK(d1.promo_id == "holiday-gift-2026");
+    CHECK(d1.lobby_id == 0u);
+    CHECK(d1.nikki_text == "Happy Holidays from the DoA4 Online team!\nPick a present to open!");
+
+    // Calling again without MarkPresentClaimed still returns kAvatarPresent.
+    auto d2 = st.DecideShopAction(pm::kAllLobbiesMask);
+    CHECK(d2.action == pm::ShopAction::kAvatarPresent && d2.promo_id == "holiday-gift-2026");
+
+    // MarkPresentClaimed clears it and survives a fresh ApplyServerPromos snapshot.
+    st.MarkPresentClaimed("holiday-gift-2026");
+    CHECK(st.DecideShopAction(1u << 1).action == pm::ShopAction::kNone);
+    st.ApplyServerPromos(msg);
+    CHECK(!st.NextPendingPopup().has_value());
+    CHECK(st.DecideShopAction(1u << 1).action == pm::ShopAction::kNone);
+
+    // Reset() clears session claim memory.
+    st.Reset();
+    st.ApplyServerPromos(msg);
+    CHECK(st.NextPendingPopup().has_value() && st.NextPendingPopup()->id == "holiday-gift-2026");
+  }
+
+  // 2. Lobby promo beats avatar present when both are pending, even if avatar present appears earlier in items.
+  {
+    pm::PromoState st;
+    wire::Promos msg;
+    msg.items.push_back(MakePromo("holiday-gift-2026", wire::kPromoFlagPresentPending, 0, 0, "",
+                                  "Pick a present!", ""));
+    msg.items.push_back(MakePromo("holiday-2026", wire::kPromoFlagLobbyPending, 8, 0, "",
+                                  "Winter Wonderland!", "Pick a lobby!"));
+    st.ApplyServerPromos(msg);
+
+    auto first = st.DecideShopAction(1u << 1);
+    CHECK(first.action == pm::ShopAction::kGrantLobby);
+    CHECK(first.promo_id == "holiday-2026");
+    CHECK(first.lobby_id == 8u);
+
+    // Once lobby promo is claimed, avatar present becomes active next.
+    st.MarkLobbyClaimed("holiday-2026");
+    auto second = st.DecideShopAction(1u << 1);
+    CHECK(second.action == pm::ShopAction::kAvatarPresent);
+    CHECK(second.promo_id == "holiday-gift-2026");
+    CHECK(second.nikki_text == "Pick a present!");
+  }
+}
+
 int main() {
   Constants();
   ScaleOnlineCashRows();
@@ -345,6 +453,8 @@ int main() {
   LocallyClaimedSurvivesReconnectSnapshot();
   DecideShopActionRows();
   Utf8ToUtf16BeRows();
+  SplitPopupPagesRows();
+  DecideShopActionAvatarPresentRows();
   std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);
   return g_failures ? 1 : 0;
 }

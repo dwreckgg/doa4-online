@@ -756,6 +756,8 @@ void CompletePromoPopup(const std::string& id);
 promos::ShopDecision DecideShopPromo(uint32_t owned_lobby_mask);
 void CompletePromoLobby(std::string_view promo_id, uint8_t lobby_id = 0);
 bool SyncCompletePromoLobby(std::string_view promo_id, uint8_t picked_lobby_id);
+std::optional<economy::State> SyncCompletePromoPresent(std::string_view promo_id, std::vector<uint8_t> owned_z);
+void CompletePromoPresentSilent(std::string_view promo_id);
 
 // Server-authoritative economy & match attestation (kProto = 3).
 struct EconomySnapshot {

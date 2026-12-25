@@ -2,6 +2,8 @@
 // identity and the wire.
 #include "rpo_live.h"
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <deque>
 #include <fstream>
@@ -105,6 +107,7 @@ struct Process {
   promos::PromoState promos;
   // Server-authoritative economy state from ECONOMY_STATE replies/pushes (leaf mutex).
   std::mutex economy_mu;
+  std::condition_variable economy_cv;
   std::optional<economy::State> economy;
   uint64_t economy_revision = 0;
   uint64_t hydrated_revision = 0;
@@ -532,10 +535,13 @@ StartReport AtPostSetup(const rp::Switch& sw, const std::filesystem::path& user_
       return;
     }
     Process& proc = P();
-    std::lock_guard<std::mutex> l(proc.economy_mu);
-    proc.economy = std::move(*parsed);
-    ++proc.economy_revision;
-    proc.migration_in_flight = false;
+    {
+      std::lock_guard<std::mutex> l(proc.economy_mu);
+      proc.economy = std::move(*parsed);
+      ++proc.economy_revision;
+      proc.migration_in_flight = false;
+    }
+    proc.economy_cv.notify_all();
   };
   config.on_match_settled = [](const wire::MatchSettled& ms) {
     Process& proc = P();
@@ -3430,6 +3436,48 @@ bool SyncCompletePromoLobby(std::string_view promo_id, uint8_t picked_lobby_id) 
     p.promos.MarkLobbyClaimed(std::string(promo_id));
   }
   return true;
+}
+
+std::optional<economy::State> SyncCompletePromoPresent(std::string_view promo_id, std::vector<uint8_t> owned_z) {
+  if (!Online()) return std::nullopt;
+  Process& p = P();
+  Client* c = p.client;
+  if (!c) return std::nullopt;
+  uint64_t rev_before = 0;
+  {
+    std::lock_guard<std::mutex> l(p.economy_mu);
+    rev_before = p.economy_revision;
+  }
+  wire::PromoPresentClaim msg;
+  msg.id = std::string(promo_id);
+  msg.owned_z = owned_z;
+  if (!c->SendPromoPresentClaim(msg)) return std::nullopt;
+  {
+    std::lock_guard<std::mutex> l(p.promos_mu);
+    p.promos.MarkPresentClaimed(promo_id);
+  }
+  std::unique_lock<std::mutex> l(p.economy_mu);
+  p.economy_cv.wait_for(l, std::chrono::milliseconds(1000),
+                        [&] { return p.economy_revision != rev_before && p.economy.has_value(); });
+  if (!p.economy) return std::nullopt;
+  if (p.economy_revision == rev_before && !owned_z.empty()) {
+    if (auto decoded = economy::DecompressBlobExact(owned_z, economy::kOwnedSize)) {
+      p.economy->owned = std::move(*decoded);
+    }
+  }
+  return p.economy;
+}
+
+void CompletePromoPresentSilent(std::string_view promo_id) {
+  Process& p = P();
+  {
+    std::lock_guard<std::mutex> l(p.promos_mu);
+    p.promos.MarkPresentClaimed(promo_id);
+  }
+  Client* c = Started() ? p.client : nullptr;
+  if (c) {
+    c->PostPromoPresentClaim(wire::PromoPresentClaim{std::string(promo_id), {}});
+  }
 }
 
 std::optional<economy::State> CurrentEconomy() {
