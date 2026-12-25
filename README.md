@@ -90,7 +90,7 @@ All retail DOA ONLINE room modes are playable:
 
 ### Costumes & stages online
 
-- **Full retail unlocks in rooms:** Every retail fighter (except Alpha-152, who stays offline/private-only), retail costume, and retail stage is automatically unlocked inside DOA ONLINE rooms without modifying your local save.
+- **Full retail unlocks in rooms:** Every retail fighter (Alpha-152 only in lobbies created with **Alpha-152: Yes**), retail costume, and retail stage is automatically unlocked inside DOA ONLINE rooms without modifying your local save.
 - **Custom costumes work online:** Across every room mode and for spectators, you can wear:
   - **DOAX2 swimsuits** (all 367 suits)
   - **DOA2U costumes** (including hairstyles, underwear variants, and accessories)
@@ -108,7 +108,7 @@ All retail DOA ONLINE room modes are playable:
 
 ### Ranks & leaderboards
 
-- Every match in a public DOA ONLINE lobby is **ranked** (separate Single and Tag GP tracks).
+- Every match in a public DOA ONLINE lobby is **ranked** (separate Single and Tag GP tracks), except matches with **Alpha-152** in them: those give Zack Cash but no GP, win streak, or leaderboard entry.
 - **World Ranking** boards sync automatically, including **Time Attack**, **Survival**, **Time Attack Tag — All Stages**, **World Strength**, and **World Popularity**.
 
 ### Input delay & ping
@@ -221,7 +221,7 @@ Alpha-152 and Spartan-458 include extra colour variants and ten Christmas costum
 
 **Extra colours**
 
-- **Alpha-152** *(requires **Alpha-152 playable** in Extras; offline & private matches only)*: COS. 2 red, COS. 3 blue, COS. 4 lilac, COS. 5 light blue, COS. 6 dark purple (with matching teleport glow).
+- **Alpha-152** *(requires **Alpha-152 playable** in Extras; offline & private matches only, DOA ONLINE lobbies use her original costume)*: COS. 2 red, COS. 3 blue, COS. 4 lilac, COS. 5 light blue, COS. 6 dark purple (with matching teleport glow).
 - **Spartan-458** *(works offline, in DOA ONLINE, and in private matches)*: COS. 8 Halo 3 pink, COS. 9 Halo 3 orchid, COS. 10 Halo 2 orange, COS. 11 Halo 2 cyan.
 
 **Christmas costumes**
@@ -390,7 +390,6 @@ Native Linux x86-64 builds (`DOA4-alpha-v...-Linux-x64.tar.gz`) ship with every 
 ## Roadmap
 
 Planned (no dates):
-- **Alpha-152 playable in DOA ONLINE lobby matches**.
 - **Jukebox mode** and **song import from other DOA games**.
 
 ---

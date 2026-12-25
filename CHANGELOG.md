@@ -7,6 +7,10 @@
   - **Spartan-458 (offline and DOA ONLINE):** COS. 12 Santa (a hat that swings, and presents that get knocked off), COS. 13 Christmas Tree (her taunt switches the lights on), COS. 14 Ugly Sweater, COS. 15 Nutcracker.
   - **Alpha-152 (offline, with Alpha-152 playable in Extras):** COS. 7 Santa, COS. 8 Candy Cane, COS. 9 Evergreen, COS. 10 Snow Queen, COS. 11 Tree Lights (changes colour), COS. 12 Rudolph.
   - In a DOA ONLINE room, a player who is missing the costume's file sees Spartan-458's plain costume instead.
+- **Alpha-152 in DOA ONLINE lobbies:** **Create Lobby** has a new option, **Alpha-152** (Yes / No, off by default). In such a lobby everyone can pick her, in her original costume, also without the Extras switch.
+  - A match with Alpha-152 in it is unranked: no grade points, win streak or leaderboard entry. You still earn Zack Cash as normal. Matches without her in the same lobby count as always.
+  - The rules card in the lobby shows **Alpha-152: ON**. Quick Match never puts you into one of these lobbies.
+- **Holiday gift (DOA ONLINE, for 48 hours):** Sign in during the event for 30,000 Zack Cash, then visit Zack's Shop and open a present with an avatar you do not have yet.
 
 ### Changed
 - **0 frames of input delay on more connections (online rollback):** With Auto delay, rollback fights now use **0 frames** on a steady ping up to about 30 ms (was about 16 ms). In our test matches a correction went back 2 frames at most and the fight kept 60 FPS.
@@ -17,6 +21,10 @@
 - **False "This match is out of sync" notice (DOA ONLINE rooms):** It could appear when a fighter touched a wall although both games agreed, seen between a Windows and a Linux player. The check now ignores where the stage lies in memory.
 - **120 / 240 FPS:** The game no longer crashes at the end of closing it.
 - **DOA2U and DOA3 outfits online (Windows):** After a rollback correction parts of the outfit could be drawn wrong for a frame or two.
+- **Zack's Shop:** With imported costumes installed, the shop kept offering costumes for characters who already had all of theirs. They now show as sold out, and playtime gifts no longer offer them.
+
+### Improved
+- **Performance:** Rebuilt Windows and Linux performance optimization profiles (PGO) for `0.4.47`.
 
 ## 0.4.46 (2026-12-24)
 

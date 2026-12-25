@@ -5,8 +5,8 @@ folders in the game's user data folder (the folder that holds your saves). Each 
 a text file in it, `manifest.txt`, names the costumes and their files.
 
 The library works in offline games and in DOA ONLINE. In a room, a player who has the same costume sees it;
-everyone else sees the character's COS. 1. Alpha-152 cannot be used in a room, so her costumes are for
-offline games. A private match does not read the folders under `costumes`. Neither does a netplay recording
+everyone else sees the character's COS. 1. In a room Alpha-152 always wears her original costume, so her
+costumes are for offline games. A private match does not read the folders under `costumes`. Neither does a netplay recording
 (`DOA4_NP`) or its replay, also one made offline.
 
 ## Where the files go
