@@ -225,8 +225,8 @@ int RoomSceneLead(int match_delay, bool fight_or_unconfirmed, int ping_ms, int* 
 int RollbackDelayFromRtt(int rtt_ms);
 // The largest ping for 0 frames. The intro, the breaks and the winner scene no longer set it: each copy sends further
 // ahead there (RoomSceneLead; RollbackMenuDelay in a direct match). What is left is how far back a correction goes in the
-// fight. Matches on 2026-12-25 at 0 frames, 60 in the fight in all of them: 2 frames at most at 16, 20, 24 and 28 ms of
-// ping, 3 at 32 ms (1 frame at most with a delay of 1 at 24 ms).
+// fight. Matches on 2026-12-25 at 0 frames: 60 in the fight and 2 frames at most at 16, 20, 24 and 28 ms of ping; 3 frames
+// at 32 ms, and 59 to 60, beside a build on the same PC (1 frame at most with a delay of 1 at 24 ms).
 inline constexpr int kRollbackZeroDelayMaxMs = 30;
 // The same from a median and a p90 ping: 0 frames only when the p90 is inside the limit too (a negative one is not).
 int RollbackDelayFromPing(int median_ms, int p90_ms);
