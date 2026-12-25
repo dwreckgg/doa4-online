@@ -1333,3 +1333,94 @@ func TestUnrankedAlphaMixedRoomBonuses(t *testing.T) {
 		t.Fatalf("Survival ClaimRoomBonus after reset err = %v, want ErrBonusIneligible", err)
 	}
 }
+
+func TestUnrankedAlphaUnratedLimitsStillTaintAndReset(t *testing.T) {
+	clk := newClock()
+	tbl := New(clk.now)
+	snaps := snapStore{
+		1: {Xuid: 1, Gp: 10_000},
+		2: {Xuid: 2, Gp: 10_000},
+		3: {Xuid: 3, Gp: 10_000},
+		4: {Xuid: 4, Gp: 10_000},
+	}
+	members := makeRoomMembers(1, 2, 3, 4)
+
+	play := func(sid [8]byte, seq uint32, mode uint8, a, b uint64, alpha bool, dur time.Duration, outcome uint8) *Settlement {
+		t.Helper()
+		if _, err := tbl.StartWithFlags(sid, seq, a, 1, mode, 2, []uint64{a}, []uint64{b}, alpha, members, snaps.snap); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := tbl.StartWithFlags(sid, seq, b, 1, mode, 2, []uint64{a}, []uint64{b}, alpha, members, snaps.snap); err != nil || !ok {
+			t.Fatalf("confirm %d: (%v, %v)", seq, ok, err)
+		}
+		clk.advance(dur)
+		if _, _, err := tbl.Report(sid, seq, a, outcome); err != nil {
+			t.Fatal(err)
+		}
+		s, _, err := tbl.Report(sid, seq, b, outcome)
+		if err != nil || s == nil {
+			t.Fatalf("settle %d: (%v, %v)", seq, s, err)
+		}
+		return s
+	}
+
+	// 1. ModeTeam: tooFast Alpha-152 bout must still taint the Team Battle run.
+	tbl.SetLimits(limits.MatchLimits{MinDuration: 10 * time.Second})
+	sidTeam := [8]byte{80}
+	sFast := play(sidTeam, 1, ModeTeam, 1, 3, true, 3*time.Second, wire.MatchOutcomeTeamAWin)
+	if sFast.Unrated != UnratedTooFast || findChange(t, sFast, 1).CashBase != 0 {
+		t.Fatalf("tooFast team alpha = %+v, want UnratedTooFast and CashBase=0", sFast)
+	}
+	// Clean bout won by Team B would otherwise let Team B claim the Team Battle bonus.
+	play(sidTeam, 2, ModeTeam, 1, 3, false, 15*time.Second, wire.MatchOutcomeTeamBWin)
+	for _, claimant := range []uint64{3, 1} {
+		if _, err := tbl.ClaimRoomBonus(sidTeam, claimant, 1, ModeTeam, 2, snaps.snap); !errors.Is(err, ErrBonusIneligible) {
+			t.Fatalf("tooFast-tainted Team Battle ClaimRoomBonus(%d) err = %v, want ErrBonusIneligible", claimant, err)
+		}
+	}
+	// Next clean Team Battle succeeds.
+	play(sidTeam, 3, ModeTeam, 1, 3, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	if _, err := tbl.ClaimRoomBonus(sidTeam, 1, 1, ModeTeam, 2, snaps.snap); err != nil {
+		t.Fatalf("next clean Team Battle after tooFast taint failed: %v", err)
+	}
+
+	// 2. ModeTournament: PairPerHour-limited Alpha-152 bout must still taint the Tournament run.
+	tbl.SetLimits(limits.MatchLimits{MinDuration: 10 * time.Second, PairPerHour: 1})
+	sidTourney := [8]byte{81}
+	tbl.RecordRoomPeak(sidTourney, 4)
+	// First bout (3 vs 4) consumes the pair quota in this hour (non-Alpha warm-up in another sid).
+	play([8]byte{89}, 1, ModeSingle, 3, 4, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	// Now in sidTourney: P1 wins clean semi, P3 beats P4 with Alpha hitting PairPerHour, P1 wins clean final.
+	play(sidTourney, 1, ModeTournament, 1, 2, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	sPair := play(sidTourney, 2, ModeTournament, 3, 4, true, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	if sPair.Unrated != UnratedPairLimit || findChange(t, sPair, 3).CashBase != 0 {
+		t.Fatalf("pair-limited tourney alpha = %+v, want UnratedPairLimit and CashBase=0", sPair)
+	}
+	play(sidTourney, 3, ModeTournament, 1, 3, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	if _, err := tbl.ClaimRoomBonus(sidTourney, 1, 1, ModeTournament, 2, snaps.snap); !errors.Is(err, ErrBonusIneligible) {
+		t.Fatalf("pair-limited-tainted Tournament ClaimRoomBonus err = %v, want ErrBonusIneligible", err)
+	}
+	// Advance past the 1h pair window; next clean Tournament succeeds.
+	clk.advance(2 * time.Hour)
+	play(sidTourney, 4, ModeTournament, 1, 2, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	play(sidTourney, 5, ModeTournament, 1, 3, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	if _, err := tbl.ClaimRoomBonus(sidTourney, 1, 1, ModeTournament, 2, snaps.snap); err != nil {
+		t.Fatalf("next clean Tournament after pair-limit taint failed: %v", err)
+	}
+
+	// 3. ModeSurvival: tooFast loss to Alpha-152 must still reset loser's survivalWins to 0.
+	tbl.SetLimits(limits.MatchLimits{MinDuration: 10 * time.Second})
+	sidSurv := [8]byte{82}
+	play(sidSurv, 1, ModeSurvival, 1, 2, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	play(sidSurv, 2, ModeSurvival, 1, 2, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	// Player 1 loses quickly to Alpha-152 (< MinDuration).
+	sSurvFast := play(sidSurv, 3, ModeSurvival, 1, 2, true, 2*time.Second, wire.MatchOutcomeTeamBWin)
+	if sSurvFast.Unrated != UnratedTooFast || findChange(t, sSurvFast, 2).CashBase != 0 {
+		t.Fatalf("tooFast survival alpha = %+v, want UnratedTooFast and CashBase=0", sSurvFast)
+	}
+	// Player 1's next clean Survival win must start at survRound=1 (+110 GP), not survRound=3 (+130 GP).
+	sSurvNext := play(sidSurv, 4, ModeSurvival, 1, 2, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	if c := findChange(t, sSurvNext, 1); c.GpDelta != 110 {
+		t.Fatalf("Survival win after tooFast Alpha loss GpDelta = %d, want 110 (reset survivalWins)", c.GpDelta)
+	}
+}

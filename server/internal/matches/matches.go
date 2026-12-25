@@ -1271,6 +1271,9 @@ func (t *Table) settleNormalLocked(m *activeMatch, outcome uint8) Settlement {
 		unrated = UnratedPairLimit
 	}
 	if unrated != "" {
+		if m.unrankedAlpha {
+			t.recordRoomWinLocked(m, t.ensureRoomRunLocked(m.sid), outcome == wire.MatchOutcomeTeamAWin)
+		}
 		s := t.settleNoOpLocked(m, wire.MatchStatusTimeout)
 		s.Unrated = unrated
 		return s
