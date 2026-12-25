@@ -79,6 +79,7 @@ var (
 	ErrCorrupt         = errors.New("store: players.json cannot be used")
 	ErrEconomyNotReady = errors.New("store: player economy not migrated")
 	ErrFull            = errors.New("store: player limit reached")
+	ErrInvalidEconomy  = errors.New("store: invalid economy update")
 	ErrName            = errors.New("store: name empty or longer than 15 bytes")
 	ErrNameTaken       = errors.New("store: gamertag already taken")
 	ErrNotFound        = errors.New("store: player not found")
@@ -1566,6 +1567,74 @@ func (s *Store) ClaimPromoWithEconomy(number uint32, claimKey string, grantCash 
 		if nextOwnedB64 != "" {
 			r.Economy.OwnedZ = nextOwnedB64
 		}
+	}
+
+	if err := s.save(); err != nil {
+		r.ClaimedPromos = oldPromos
+		r.Economy = oldEcon
+		return wire.EconomyState{}, false, err
+	}
+	st, err := s.economyStateLocked(r)
+	if err != nil {
+		return wire.EconomyState{}, false, err
+	}
+	return st, true, nil
+}
+
+// ClaimPromoPresent idempotently records claimKey and (when ownedZ is non-empty)
+// validates and commits an avatar-only owned-bitset diff atomically in one save,
+// returning (state, newlyClaimed, err).
+func (s *Store) ClaimPromoPresent(number uint32, claimKey string, ownedZ []byte) (wire.EconomyState, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return wire.EconomyState{}, false, ErrClosed
+	}
+	if claimKey == "" {
+		return wire.EconomyState{}, false, ErrPromoKey
+	}
+	r := s.player(number)
+	if r == nil {
+		return wire.EconomyState{}, false, ErrNotFound
+	}
+	if slices.Contains(r.ClaimedPromos, claimKey) {
+		st, err := s.economyStateLocked(r)
+		return st, false, err
+	}
+	if r.Economy == nil {
+		return wire.EconomyState{}, false, ErrEconomyNotReady
+	}
+
+	var nextOwnedB64 string
+	if len(ownedZ) > 0 {
+		if len(ownedZ) > wire.MaxEconomyBlob {
+			return wire.EconomyState{}, false, fmt.Errorf("%w: compressed blob %d bytes exceeds %d", ErrInvalidEconomy, len(ownedZ), wire.MaxEconomyBlob)
+		}
+		_, oldOwned, err := decodeEconomyBlob(r.Economy.OwnedZ, economy.OwnedSize)
+		if err != nil {
+			return wire.EconomyState{}, false, err
+		}
+		newOwned, err := economy.DecompressExact(ownedZ, economy.OwnedSize)
+		if err != nil {
+			return wire.EconomyState{}, false, fmt.Errorf("%w: %v", ErrInvalidEconomy, err)
+		}
+		if err := economy.ValidateAvatarPresent(oldOwned, newOwned); err != nil {
+			return wire.EconomyState{}, false, fmt.Errorf("%w: %v", ErrInvalidEconomy, err)
+		}
+		nextOwnedB64 = base64.StdEncoding.EncodeToString(ownedZ)
+	}
+
+	oldPromos := r.ClaimedPromos
+	oldEcon := cloneEcon(r.Economy)
+
+	nextPromos := make([]string, len(oldPromos)+1)
+	copy(nextPromos, oldPromos)
+	nextPromos[len(oldPromos)] = claimKey
+	r.ClaimedPromos = nextPromos
+
+	if nextOwnedB64 != "" {
+		r.Economy.OwnedZ = nextOwnedB64
+		r.Economy.ForceClearNewBadges = false
 	}
 
 	if err := s.save(); err != nil {

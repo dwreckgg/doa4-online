@@ -1198,6 +1198,8 @@ func parseRequest(f wire.Frame) error {
 		_, err = wire.UnmarshalPromoList(f.Body)
 	case wire.TypePromoClaim:
 		_, err = wire.UnmarshalPromoClaim(f.Body)
+	case wire.TypePromoPresentClaim:
+		_, err = wire.UnmarshalPromoPresentClaim(f.Body)
 	case wire.TypeMatchStart:
 		_, err = wire.UnmarshalMatchStart(f.Body)
 	case wire.TypeMatchResult:
@@ -1644,7 +1646,7 @@ func (s *Server) dispatch(c *conn, f wire.Frame) bool {
 			s.log.Error("promo list", err)
 			return false
 		}
-		resp := s.promos.ActiveForPlayer(s.now(), claimed)
+		resp := s.promos.ActiveForPlayerForBuild(s.now(), claimed, pre0447(c.sess.BuildId))
 		if s.st.CashBonusExcluded(n) {
 			resp.ZackCashPct = wire.MinZackCashPct
 		}
@@ -1686,6 +1688,45 @@ func (s *Server) dispatch(c *conn, f wire.Frame) bool {
 		if err != nil {
 			s.log.Count("promo_write_errors", 1)
 			s.log.Error("promo claim write", err)
+			return false
+		}
+		if !s.ack(c, f.Seq, StatusOk) {
+			return false
+		}
+		econState.Req = 0
+		return s.reply(c, wire.TypeEconomyState, econState)
+
+	case wire.TypePromoPresentClaim:
+		m, err := wire.UnmarshalPromoPresentClaim(f.Body)
+		if !s.okBody(err) {
+			return false
+		}
+		if s.promos == nil {
+			return s.ack(c, f.Seq, StatusInvalid)
+		}
+		claimed, err := s.st.ClaimedPromos(n)
+		if err != nil {
+			s.log.Count("promo_read_errors", 1)
+			s.log.Error("promo present claim read", err)
+			return false
+		}
+		key, ok := s.promos.ValidatePresentClaim(s.now(), m.Id, claimed)
+		if !ok {
+			return s.ack(c, f.Seq, StatusInvalid)
+		}
+		if err := s.flushPlaytime(c); err != nil {
+			s.log.Count("promo_write_errors", 1)
+			s.log.Error("promo present claim playtime", err)
+			return false
+		}
+		econState, _, err := s.st.ClaimPromoPresent(n, key, m.OwnedZ)
+		if errors.Is(err, store.ErrEconomyNotReady) || errors.Is(err, store.ErrInvalidEconomy) {
+			s.log.Count("promo_present_refused", 1)
+			return s.ack(c, f.Seq, StatusInvalid)
+		}
+		if err != nil {
+			s.log.Count("promo_write_errors", 1)
+			s.log.Error("promo present claim write", err)
 			return false
 		}
 		if !s.ack(c, f.Seq, StatusOk) {
@@ -1888,6 +1929,23 @@ func lowerMiddleMedian(samples []uint32) uint32 {
 	cp := slices.Clone(samples)
 	slices.Sort(cp)
 	return cp[(len(cp)-1)/2]
+}
+
+// pre0447 reports a released client up to 0.4.46: it does not understand
+// PromoFlagPresentPending (0x08) or multi-page holiday prompts, so
+// AvatarPresent promos are withheld from it. Non-release dev builds count as
+// newer and return false.
+func pre0447(build string) bool {
+	parts := strings.Split(build, ".")
+	v := make([]uint64, len(parts))
+	for i, p := range parts {
+		n, err := strconv.ParseUint(p, 10, 32)
+		if err != nil {
+			return false
+		}
+		v[i] = n
+	}
+	return len(v) == 3 && slices.Compare(v, []uint64{0, 4, 46}) <= 0
 }
 
 func (s *Server) okBody(err error) bool {

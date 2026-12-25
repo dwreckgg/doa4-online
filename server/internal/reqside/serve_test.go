@@ -4344,6 +4344,177 @@ func TestRoomJoinPingBypassTOCTOURace(t *testing.T) {
 	}
 }
 
+func TestHolidayPresentPromoAndPre0447Filter(t *testing.T) {
+	// Direct unit check on pre0447 build parsing.
+	for _, tc := range []struct {
+		build string
+		want  bool
+	}{
+		{"0.4.45", true},
+		{"0.4.46", true},
+		{"0.4.47", false},
+		{"0.5.0", false},
+		{"1.0.0", false},
+		{"m1-test", false},
+		{"dev", false},
+		{"0.4", false},
+		{"0.4.46.1", false},
+		{"", false},
+	} {
+		if got := pre0447(tc.build); got != tc.want {
+			t.Errorf("pre0447(%q) = %v, want %v", tc.build, got, tc.want)
+		}
+	}
+
+	eng, err := promos.New(200, nil, []promos.Promo{
+		{
+			Id:                "holiday-2026",
+			StartsAt:          "2026-11-24T00:00:00Z",
+			EndsAt:            "2026-11-26T00:00:00Z",
+			ZackCash:          10000,
+			LobbyId:           8,
+			LobbyFallbackPick: true,
+			PopupText:         "Holiday 10k",
+			NikkiGrantText:    "Grant WW",
+			NikkiPickText:     "Pick lobby",
+		},
+		{
+			Id:               "holiday-gift-2026",
+			StartsAt:         "2026-11-24T00:00:00Z",
+			EndsAt:           "2026-11-26T00:00:00Z",
+			ZackCash:         30000,
+			AvatarPresent:    true,
+			PopupText:        "Holiday 30k + present!",
+			NikkiPresentText: "Pick a present to open!",
+		},
+	})
+	if err != nil {
+		t.Fatalf("promos.New: %v", err)
+	}
+
+	se := newServeEnv(t, func(c *ServeConfig) {
+		c.Promos = eng
+		c.Handshake.Builds = []Build{
+			{Id: buildServed},
+			{Id: "0.4.46"},
+			{Id: "0.4.47"},
+		}
+	})
+
+	// 1. PROMO_LIST for 0.4.46 omits holiday-gift-2026 completely.
+	c46 := se.signIn("OLD46", 0x31, signOpt{build: "0.4.46"})
+	c46.send(wire.TypePromoList, nil)
+	p46, err := wire.UnmarshalPromos(c46.expect(wire.TypePromos).Body)
+	if err != nil || len(p46.Items) != 1 || p46.Items[0].Id != "holiday-2026" {
+		t.Fatalf("0.4.46 PROMO_LIST = (%+v, %v), want only holiday-2026", p46, err)
+	}
+
+	// 2. PROMO_LIST for dev build (m1-test) returns both promos.
+	cDev := se.signIn("DEVBLD", 0x32, signOpt{build: buildServed})
+	cDev.send(wire.TypePromoList, nil)
+	pDev, err := wire.UnmarshalPromos(cDev.expect(wire.TypePromos).Body)
+	if err != nil || len(pDev.Items) != 2 || pDev.Items[1].Id != "holiday-gift-2026" {
+		t.Fatalf("dev PROMO_LIST = (%+v, %v), want 2 promos", pDev, err)
+	}
+
+	// 3. PROMO_LIST for 0.4.47 returns both promos with PromoFlagPresentPending and NikkiPresentText.
+	c47 := se.signIn("NEW47", 0x33, signOpt{build: "0.4.47"})
+	c47.send(wire.TypePromoList, nil)
+	p47, err := wire.UnmarshalPromos(c47.expect(wire.TypePromos).Body)
+	if err != nil || len(p47.Items) != 2 {
+		t.Fatalf("0.4.47 PROMO_LIST = (%+v, %v), want 2 promos", p47, err)
+	}
+	gift := p47.Items[1]
+	wantFlags := wire.PromoFlagPopupPending | wire.PromoFlagPresentPending
+	if gift.Id != "holiday-gift-2026" || gift.Flags != wantFlags || gift.ZackCash != 30000 ||
+		gift.NikkiGrantText != "Pick a present to open!" {
+		t.Fatalf("0.4.47 holiday-gift-2026 item = %+v", gift)
+	}
+
+	// 4. PROMO_CLAIM(popup) credits +30,000 Zack Cash (10,000 default -> 40,000) and pushes ECONOMY_STATE{Req: 0}.
+	seq := c47.send(wire.TypePromoClaim, wire.PromoClaim{Id: "holiday-gift-2026", Stage: wire.PromoStagePopup}.Marshal())
+	if stCode := ack(t, c47.next(), seq); stCode != StatusOk {
+		t.Fatalf("PROMO_CLAIM popup status = %d, want %d", stCode, StatusOk)
+	}
+	esPopup, err := wire.UnmarshalEconomyState(c47.expect(wire.TypeEconomyState).Body)
+	if err != nil || esPopup.Req != 0 || esPopup.ZackCash != economy.DefaultNewCash+30000 {
+		t.Fatalf("popup push ECONOMY_STATE = (%+v, %v), want Req=0 ZackCash=%d", esPopup, err, economy.DefaultNewCash+30000)
+	}
+
+	// 5. PROMO_PRESENT_CLAIM with non-avatar diff (lobby bit) is refused with StatusInvalid.
+	ownedBase, err := economy.DecompressExact(esPopup.OwnedZ, economy.OwnedSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badLobby, err := economy.GrantLobbyBit(ownedBase, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badLobby[0x0050] |= 0x01
+	badLobbyZ, err := economy.Compress(badLobby)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq = c47.send(wire.TypePromoPresentClaim, wire.PromoPresentClaim{Id: "holiday-gift-2026", OwnedZ: badLobbyZ}.Marshal())
+	if stCode := ack(t, c47.next(), seq); stCode != StatusInvalid {
+		t.Fatalf("invalid PROMO_PRESENT_CLAIM status = %d, want %d", stCode, StatusInvalid)
+	}
+
+	// 6. PROMO_PRESENT_CLAIM with valid avatar diff commits OwnedZ, flushes playtime, ACKs StatusOk, pushes ECONOMY_STATE{Req: 0}.
+	se.advance(20 * time.Second)
+	goodOwned := append([]byte(nil), ownedBase...)
+	goodOwned[0x0003] |= 1 << 2 // human avatar bit
+	goodOwned[0x0060] |= 0x01   // variant bit
+	goodOwned[0x1022] |= 0x03   // starter clothing bits
+	goodZ, err := economy.Compress(goodOwned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq = c47.send(wire.TypePromoPresentClaim, wire.PromoPresentClaim{Id: "holiday-gift-2026", OwnedZ: goodZ}.Marshal())
+	if stCode := ack(t, c47.next(), seq); stCode != StatusOk {
+		t.Fatalf("valid PROMO_PRESENT_CLAIM status = %d, want %d", stCode, StatusOk)
+	}
+	esPresent, err := wire.UnmarshalEconomyState(c47.expect(wire.TypeEconomyState).Body)
+	if err != nil || esPresent.Req != 0 || esPresent.PlaytimeSec != 20 {
+		t.Fatalf("present push ECONOMY_STATE = (%+v, %v), want Req=0 PlaytimeSec=20", esPresent, err)
+	}
+	gotOwned, err := economy.DecompressExact(esPresent.OwnedZ, economy.OwnedSize)
+	if err != nil || !bytes.Equal(gotOwned, goodOwned) {
+		t.Fatalf("committed OwnedZ mismatch (err=%v)", err)
+	}
+
+	// Subsequent PROMO_LIST omits holiday-gift-2026 (both stages claimed).
+	c47.send(wire.TypePromoList, nil)
+	p47After, err := wire.UnmarshalPromos(c47.expect(wire.TypePromos).Body)
+	if err != nil || len(p47After.Items) != 1 || p47After.Items[0].Id != "holiday-2026" {
+		t.Fatalf("0.4.47 PROMO_LIST after claims = (%+v, %v), want only holiday-2026", p47After, err)
+	}
+
+	// 7. Silent claim (empty OwnedZ) succeeds without changing OwnedZ.
+	seq = cDev.send(wire.TypePromoPresentClaim, wire.PromoPresentClaim{Id: "holiday-gift-2026", OwnedZ: nil}.Marshal())
+	if stCode := ack(t, cDev.next(), seq); stCode != StatusOk {
+		t.Fatalf("silent PROMO_PRESENT_CLAIM status = %d, want %d", stCode, StatusOk)
+	}
+	esSilent, err := wire.UnmarshalEconomyState(cDev.expect(wire.TypeEconomyState).Body)
+	if err != nil || esSilent.Req != 0 {
+		t.Fatalf("silent present push ECONOMY_STATE = (%+v, %v)", esSilent, err)
+	}
+	silentOwned, err := economy.DecompressExact(esSilent.OwnedZ, economy.OwnedSize)
+	if err != nil || !bytes.Equal(silentOwned, economy.DefaultOwned()) {
+		t.Fatalf("silent present altered OwnedZ (err=%v)", err)
+	}
+
+	// 8. Non-present promo ID (holiday-2026) and unknown promo ID refused with StatusInvalid.
+	seq = cDev.send(wire.TypePromoPresentClaim, wire.PromoPresentClaim{Id: "holiday-2026", OwnedZ: nil}.Marshal())
+	if stCode := ack(t, cDev.next(), seq); stCode != StatusInvalid {
+		t.Fatalf("non-present promo PROMO_PRESENT_CLAIM status = %d, want %d", stCode, StatusInvalid)
+	}
+	seq = cDev.send(wire.TypePromoPresentClaim, wire.PromoPresentClaim{Id: "unknown-promo", OwnedZ: nil}.Marshal())
+	if stCode := ack(t, cDev.next(), seq); stCode != StatusInvalid {
+		t.Fatalf("unknown promo PROMO_PRESENT_CLAIM status = %d, want %d", stCode, StatusInvalid)
+	}
+}
+
 func hexEncode(b []byte) string {
 	const hexDigits = "0123456789abcdef"
 	out := make([]byte, len(b)*2)

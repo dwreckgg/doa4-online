@@ -29,6 +29,8 @@ const (
 	DefaultNewCash = 10_000
 	// MaxBuyNewBits bounds the newly set bits allowed in a single buy or milestone claim.
 	MaxBuyNewBits = 32
+	// MaxAvatarPresentNewBits bounds the newly set bits allowed in a single avatar present claim.
+	MaxAvatarPresentNewBits = 64
 	// MaxMigrationPlaytimeSec caps migrated online playtime (50 hours).
 	MaxMigrationPlaytimeSec = 180_000
 	// MaxMigrationCashCap caps migrated Zack Cash for pre-rollout accounts.
@@ -225,4 +227,53 @@ func ValidateMilestone(oldOwned, newOwned []byte, playtimeSec, milestoneSec uint
 		return 0, fmt.Errorf("economy: no milestone eligible at playtime %d (last %d)", playtimeSec, milestoneSec)
 	}
 	return nextMilestone, nil
+}
+
+// ValidateAvatarPresent validates an avatar-present promo owned-bitset diff.
+// Only avatarTypeBits (0x0000..0x001F), variantBits (0x0020..0x101F), and
+// starter human clothing bits (0x1022..0x1023, only when at least one human
+// avatar type bit 2..5 in the first BE uint32 is newly set) may gain bits.
+// Lobby bits (0x2020..0x203F), TV flags (0x2040..0x2043), and all other
+// itemBits must remain unchanged, no bits may be cleared, at least one avatar
+// or variant bit must be newly set, and total newly set bits must be at most
+// MaxAvatarPresentNewBits (64).
+func ValidateAvatarPresent(oldOwned, newOwned []byte) error {
+	if len(oldOwned) != OwnedSize {
+		return fmt.Errorf("economy: oldOwned length %d, want %d", len(oldOwned), OwnedSize)
+	}
+	if len(newOwned) != OwnedSize {
+		return fmt.Errorf("economy: newOwned length %d, want %d", len(newOwned), OwnedSize)
+	}
+	newHumanType := (newOwned[0x0003]&^oldOwned[0x0003])&0x3C != 0
+	avatarAdded := 0
+	totalAdded := 0
+	for i := 0; i < OwnedSize; i++ {
+		if oldOwned[i]&^newOwned[i] != 0 {
+			return fmt.Errorf("economy: owned bit cleared at offset %#04x", i)
+		}
+		addedByte := newOwned[i] &^ oldOwned[i]
+		if addedByte == 0 {
+			continue
+		}
+		n := bits.OnesCount8(addedByte)
+		switch {
+		case i < 0x1020:
+			avatarAdded += n
+			totalAdded += n
+		case i == 0x1022 || i == 0x1023:
+			if !newHumanType {
+				return fmt.Errorf("economy: starter item bit at offset %#04x requires a newly unlocked human avatar", i)
+			}
+			totalAdded += n
+		default:
+			return fmt.Errorf("economy: forbidden owned bit set at offset %#04x", i)
+		}
+	}
+	if avatarAdded == 0 {
+		return fmt.Errorf("economy: avatar present must unlock at least one avatar or variant bit")
+	}
+	if totalAdded > MaxAvatarPresentNewBits {
+		return fmt.Errorf("economy: %d newly set bits exceeds max %d", totalAdded, MaxAvatarPresentNewBits)
+	}
+	return nil
 }

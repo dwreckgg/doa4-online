@@ -555,3 +555,122 @@ func TestValidateMilestone(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateAvatarPresent(t *testing.T) {
+	if MaxAvatarPresentNewBits != 64 {
+		t.Fatalf("MaxAvatarPresentNewBits = %d, want 64", MaxAvatarPresentNewBits)
+	}
+	base := DefaultOwned()
+
+	t.Run("normal avatar type and variant bits pass", func(t *testing.T) {
+		next := append([]byte(nil), base...)
+		next[0x0002] |= 0x01 // non-human avatar type bit 8
+		next[0x0050] |= 0x0F // 4 variant bits
+		if err := ValidateAvatarPresent(base, next); err != nil {
+			t.Fatalf("ValidateAvatarPresent normal avatar+variants: %v", err)
+		}
+	})
+
+	t.Run("variant bits only pass", func(t *testing.T) {
+		next := setBits(base, 0x0020, 64)
+		if err := ValidateAvatarPresent(base, next); err != nil {
+			t.Fatalf("ValidateAvatarPresent 64 variant bits: %v", err)
+		}
+	})
+
+	t.Run("first human avatar bit 2..5 with starter clothing bits passes", func(t *testing.T) {
+		for _, bit := range []uint8{2, 3, 4, 5} {
+			next := append([]byte(nil), base...)
+			next[0x0003] |= 1 << bit // BE u32 bits 2..5
+			next[0x0060] |= 0x01     // variant bit
+			next[0x1022] |= 0xFF     // starter human clothing bits (8 bits)
+			next[0x1023] |= 0xFF     // starter human clothing bits (8 bits)
+			if err := ValidateAvatarPresent(base, next); err != nil {
+				t.Fatalf("ValidateAvatarPresent human bit %d + starter clothing: %v", bit, err)
+			}
+		}
+	})
+
+	t.Run("starter clothing bits without new human avatar bit rejected", func(t *testing.T) {
+		// Non-human avatar bit set + starter clothing -> reject
+		next := append([]byte(nil), base...)
+		next[0x0002] |= 0x01
+		next[0x1023] |= 0x01
+		if err := ValidateAvatarPresent(base, next); err == nil {
+			t.Fatal("ValidateAvatarPresent accepted starter clothing without human bit 2..5")
+		}
+
+		// Human avatar bit ALREADY owned in oldOwned -> starter clothing not newly unlocked -> reject
+		alreadyHuman := append([]byte(nil), base...)
+		alreadyHuman[0x0003] |= 1 << 2
+		next2 := append([]byte(nil), alreadyHuman...)
+		next2[0x0060] |= 0x01
+		next2[0x1022] |= 0x01
+		if err := ValidateAvatarPresent(alreadyHuman, next2); err == nil {
+			t.Fatal("ValidateAvatarPresent accepted starter clothing when human bit was already owned")
+		}
+	})
+
+	t.Run("non-starter item bits rejected even with human avatar bit", func(t *testing.T) {
+		for _, off := range []int{0x1020, 0x1021, 0x1024, 0x1500, 0x201F} {
+			next := append([]byte(nil), base...)
+			next[0x0003] |= 1 << 2
+			next[off] |= 0x01
+			if err := ValidateAvatarPresent(base, next); err == nil {
+				t.Fatalf("ValidateAvatarPresent accepted item byte %#04x", off)
+			}
+		}
+	})
+
+	t.Run("lobby bits and TV bytes rejected", func(t *testing.T) {
+		lobbyNext, err := GrantLobbyBit(base, 8)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lobbyNext[0x0050] |= 0x01
+		if err := ValidateAvatarPresent(base, lobbyNext); err == nil {
+			t.Fatal("ValidateAvatarPresent accepted lobby bit")
+		}
+
+		for _, off := range []int{0x2020, 0x203F, 0x2040, 0x2041, 0x2043} {
+			next := append([]byte(nil), base...)
+			next[0x0050] |= 0x01
+			next[off] |= 0x02
+			if err := ValidateAvatarPresent(base, next); err == nil {
+				t.Fatalf("ValidateAvatarPresent accepted byte %#04x", off)
+			}
+		}
+	})
+
+	t.Run("cleared bit rejected", func(t *testing.T) {
+		next := append([]byte(nil), base...)
+		next[0x0000] &^= 0x04
+		next[0x0050] |= 0x01
+		if err := ValidateAvatarPresent(base, next); err == nil {
+			t.Fatal("ValidateAvatarPresent accepted cleared bit")
+		}
+	})
+
+	t.Run("identical owned rejected", func(t *testing.T) {
+		if err := ValidateAvatarPresent(base, DefaultOwned()); err == nil {
+			t.Fatal("ValidateAvatarPresent accepted identical owned")
+		}
+	})
+
+	t.Run("over 64 newly set bits rejected", func(t *testing.T) {
+		next := setBits(base, 0x0020, 65)
+		if err := ValidateAvatarPresent(base, next); err == nil {
+			t.Fatal("ValidateAvatarPresent accepted 65 new bits")
+		}
+	})
+
+	t.Run("wrong slice lengths rejected", func(t *testing.T) {
+		next := setBits(base, 0x0020, 1)
+		if err := ValidateAvatarPresent(base[:OwnedSize-1], next); err == nil {
+			t.Fatal("ValidateAvatarPresent accepted short oldOwned")
+		}
+		if err := ValidateAvatarPresent(base, next[:OwnedSize-1]); err == nil {
+			t.Fatal("ValidateAvatarPresent accepted short newOwned")
+		}
+	})
+}

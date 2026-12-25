@@ -18,7 +18,10 @@ type CashEvent struct {
 	ZackCashPct int    `json:"zack_cash_pct"`
 }
 
-// Promo is a timed promotional grant (Zack Cash pop-up and/or free Zack Shop lobby).
+// PromoStagePresent is the claim stage for an avatar-present shop gift.
+const PromoStagePresent uint8 = 3
+
+// Promo is a timed promotional grant (Zack Cash pop-up and/or free Zack Shop lobby or avatar present).
 type Promo struct {
 	Id                string `json:"id"`
 	StartsAt          string `json:"starts_at"`
@@ -26,9 +29,11 @@ type Promo struct {
 	ZackCash          uint32 `json:"zack_cash"`
 	LobbyId           uint8  `json:"lobby_id"`
 	LobbyFallbackPick bool   `json:"lobby_fallback_pick"`
+	AvatarPresent     bool   `json:"avatar_present,omitempty"`
 	PopupText         string `json:"popup_text"`
 	NikkiGrantText    string `json:"nikki_grant_text"`
 	NikkiPickText     string `json:"nikki_pick_text"`
+	NikkiPresentText  string `json:"nikki_present_text,omitempty"`
 }
 
 type compiledEvent struct {
@@ -40,10 +45,11 @@ type compiledEvent struct {
 
 type compiledPromo struct {
 	Promo
-	starts   time.Time
-	ends     time.Time
-	hasPopup bool
-	hasLobby bool
+	starts     time.Time
+	ends       time.Time
+	hasPopup   bool
+	hasLobby   bool
+	hasPresent bool
 }
 
 // Engine evaluates active cash events and per-player promotional grants.
@@ -61,6 +67,8 @@ func ClaimKey(id string, stage uint8) string {
 		return id + ":popup"
 	case wire.PromoStageLobby:
 		return id + ":lobby"
+	case PromoStagePresent:
+		return id + ":present"
 	default:
 		return ""
 	}
@@ -161,6 +169,9 @@ func New(basePct int, events []CashEvent, list []Promo) (*Engine, error) {
 		if p.LobbyId > wire.MaxLobbyId {
 			return nil, fmt.Errorf("promos[%d] (%s): lobby_id %d exceeds max %d", i, p.Id, p.LobbyId, wire.MaxLobbyId)
 		}
+		if p.LobbyId > 0 && p.AvatarPresent {
+			return nil, fmt.Errorf("promos[%d] (%s): cannot combine lobby_id and avatar_present", i, p.Id)
+		}
 		if err := validateText("popup_text", p.PopupText); err != nil {
 			return nil, fmt.Errorf("promos[%d] (%s): %w", i, p.Id, err)
 		}
@@ -170,14 +181,18 @@ func New(basePct int, events []CashEvent, list []Promo) (*Engine, error) {
 		if err := validateText("nikki_pick_text", p.NikkiPickText); err != nil {
 			return nil, fmt.Errorf("promos[%d] (%s): %w", i, p.Id, err)
 		}
+		if err := validateText("nikki_present_text", p.NikkiPresentText); err != nil {
+			return nil, fmt.Errorf("promos[%d] (%s): %w", i, p.Id, err)
+		}
 
 		byId[p.Id] = len(compiledPromos)
 		compiledPromos = append(compiledPromos, compiledPromo{
-			Promo:    p,
-			starts:   starts,
-			ends:     ends,
-			hasPopup: p.ZackCash > 0 || p.PopupText != "",
-			hasLobby: p.LobbyId > 0,
+			Promo:      p,
+			starts:     starts,
+			ends:       ends,
+			hasPopup:   p.ZackCash > 0 || p.PopupText != "",
+			hasLobby:   p.LobbyId > 0,
+			hasPresent: p.AvatarPresent,
 		})
 	}
 
@@ -202,6 +217,13 @@ func (e *Engine) EffectiveCashPct(now time.Time) uint16 {
 
 // ActiveForPlayer builds the PROMOS payload for a player given their claimed stage keys.
 func (e *Engine) ActiveForPlayer(now time.Time, claimed []string) wire.Promos {
+	return e.ActiveForPlayerForBuild(now, claimed, false)
+}
+
+// ActiveForPlayerForBuild builds the PROMOS payload for a player given their
+// claimed stage keys and whether the client is a pre-0.4.47 build (which cannot
+// handle PromoFlagPresentPending or multi-page holiday prompts).
+func (e *Engine) ActiveForPlayerForBuild(now time.Time, claimed []string, pre0447 bool) wire.Promos {
 	out := wire.Promos{
 		ZackCashPct: e.EffectiveCashPct(now),
 	}
@@ -214,16 +236,21 @@ func (e *Engine) ActiveForPlayer(now time.Time, claimed []string) wire.Promos {
 		if len(out.Items) == wire.MaxPromos {
 			break
 		}
+		if pre0447 && p.hasPresent {
+			continue
+		}
 		popupClaimed := claimedSet[ClaimKey(p.Id, wire.PromoStagePopup)]
 		lobbyClaimed := claimedSet[ClaimKey(p.Id, wire.PromoStageLobby)]
+		presentClaimed := claimedSet[ClaimKey(p.Id, PromoStagePresent)]
 		popupPending := p.hasPopup && !popupClaimed
 		lobbyPending := p.hasLobby && !lobbyClaimed
+		presentPending := p.hasPresent && !presentClaimed
 
 		active := !now.Before(p.starts) && now.Before(p.ends)
 		expired := !now.Before(p.ends)
 
-		eligible := (active && (popupPending || lobbyPending)) ||
-			(expired && p.hasPopup && popupClaimed && lobbyPending)
+		eligible := (active && (popupPending || lobbyPending || presentPending)) ||
+			(expired && p.hasPopup && popupClaimed && (lobbyPending || presentPending))
 		if !eligible {
 			continue
 		}
@@ -238,6 +265,14 @@ func (e *Engine) ActiveForPlayer(now time.Time, claimed []string) wire.Promos {
 		if p.LobbyFallbackPick {
 			flags |= wire.PromoFlagLobbyFallbackPick
 		}
+		if presentPending {
+			flags |= wire.PromoFlagPresentPending
+		}
+
+		nikkiGrantText := p.NikkiGrantText
+		if p.hasPresent {
+			nikkiGrantText = p.NikkiPresentText
+		}
 
 		out.Items = append(out.Items, wire.PromoItem{
 			Id:             p.Id,
@@ -245,11 +280,40 @@ func (e *Engine) ActiveForPlayer(now time.Time, claimed []string) wire.Promos {
 			ZackCash:       p.ZackCash,
 			LobbyId:        p.LobbyId,
 			PopupText:      p.PopupText,
-			NikkiGrantText: p.NikkiGrantText,
+			NikkiGrantText: nikkiGrantText,
 			NikkiPickText:  p.NikkiPickText,
 		})
 	}
 	return out
+}
+
+// ValidatePresentClaim checks whether a player may claim (or idempotently re-claim)
+// the avatar-present stage of promo id at now.
+func (e *Engine) ValidatePresentClaim(now time.Time, id string, claimed []string) (claimKey string, ok bool) {
+	if e == nil {
+		return "", false
+	}
+	idx, found := e.byId[id]
+	if !found {
+		return "", false
+	}
+	p := &e.promos[idx]
+	if !p.hasPresent {
+		return "", false
+	}
+	key := ClaimKey(id, PromoStagePresent)
+	if slices.Contains(claimed, key) {
+		return key, true
+	}
+	active := !now.Before(p.starts) && now.Before(p.ends)
+	if active {
+		return key, true
+	}
+	expired := !now.Before(p.ends)
+	if expired && p.hasPopup && slices.Contains(claimed, ClaimKey(id, wire.PromoStagePopup)) {
+		return key, true
+	}
+	return "", false
 }
 
 // ValidateClaim checks whether a player may claim (or idempotently re-claim) a promo stage at now.
@@ -305,6 +369,9 @@ func (e *Engine) ActiveClaimKeys(now time.Time) []string {
 			}
 			if p.hasLobby {
 				keys = append(keys, ClaimKey(p.Id, wire.PromoStageLobby))
+			}
+			if p.hasPresent {
+				keys = append(keys, ClaimKey(p.Id, PromoStagePresent))
 			}
 		}
 	}
