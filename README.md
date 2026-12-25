@@ -113,7 +113,7 @@ All retail DOA ONLINE room modes are playable:
 
 ### Input delay & ping
 
-- **Input delay (Esc -> Online):** Choose **Auto** (recommended) or **Manual** (**1–8 frames**). In DOA ONLINE rooms, **Auto** automatically tunes for rollback when rollback is active (**0 frames** only on a steady ping up to about **16 ms**, **1 frame** or more above it), and uses jitter-aware p90 RTT tracking (**1–10 frames**, down to **1 frame** on low-ping `<= 25 ms` links) in delay-based matches.
+- **Input delay (Esc -> Online):** Choose **Auto** (recommended) or **Manual** (**1–8 frames**). In DOA ONLINE rooms, **Auto** automatically tunes for rollback when rollback is active (**0 frames** only on a steady ping up to about **30 ms**, **1 frame** or more above it), and uses jitter-aware p90 RTT tracking (**1–10 frames**, down to **1 frame** on low-ping `<= 25 ms` links) in delay-based matches.
   - When the room host fights on Manual, their delay is used; when the host spectates, Auto is used unless all active fighters set a lower Manual delay.
 - **Live ping & rollback readout:** **Esc -> Online -> Current Connections** lists each room member's live ping and Auto delay. Toggle the compact in-match HUD with **F9** (shows Ping, Input Delay, and a live `Rollback X/8f` readout when rollback is active).
 

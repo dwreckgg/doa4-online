@@ -9,7 +9,14 @@
   - In a DOA ONLINE room, a player who runs an older version, or who is missing the costume's file, sees Spartan-458's plain costume instead.
 
 ### Changed
+- **0 frames of input delay on more connections (online rollback):** With Auto delay, rollback fights now use **0 frames** on a steady ping up to about 30 ms (was about 16 ms). In our test matches a correction went back 2 frames at most and the fight kept 60 FPS.
+- **Smoother intros, breaks and winner scenes in DOA ONLINE rooms:** Outside the fight your game now sends its inputs further ahead, so these scenes no longer slow down when the delay is low for the ping. The delay in the fight stays the same.
 - **CUSTOM costume set:** Alpha-152's and Spartan-458's extra colours moved there from DOA4. The Christmas costumes are there too, and so are costume packs of your own (they were under DOAX2). Inside a set the numbers start at COS. 1 again; the numbers above are those of ALL. In ALL, your own packs for Alpha-152 and Spartan-458 now come after the Christmas costumes, so their COS. numbers are higher (by 6 for Alpha-152, by 4 for Spartan-458).
+
+### Fixed
+- **False "This match is out of sync" notice (DOA ONLINE rooms):** It could appear when a fighter touched a wall although both games agreed, seen between a Windows and a Linux player. The check now ignores where the stage lies in memory.
+- **120 / 240 FPS:** The game no longer crashes at the end of closing it.
+- **DOA2U and DOA3 outfits online (Windows):** After a rollback correction parts of the outfit could be drawn wrong for a frame or two.
 
 ## 0.4.46 (2026-12-24)
 

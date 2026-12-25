@@ -220,14 +220,14 @@ int RoomSceneLead(int match_delay, bool fight_or_unconfirmed, int ping_ms, int* 
 
 // Rollback-mode Auto input delay from measured ping (RTT ms): accounts for ~15 ms lobby-to-fight RTT rise so both
 // fast and slower/Proton peers hold a locked 60 fps while still saving 1-3 frames vs lockstep
-// (0f <=16 ms, 1f <=55 ms, 2f <=100 ms, 3f <=155 ms, 4f <=180 ms, 5f <=215 ms, 6f <=250 ms, 7f >250 ms; 2f when
+// (0f <=30 ms, 1f <=55 ms, 2f <=100 ms, 3f <=155 ms, 4f <=180 ms, 5f <=215 ms, 6f <=250 ms, 7f >250 ms; 2f when
 // unmeasured).
 int RollbackDelayFromRtt(int rtt_ms);
-// The largest ping for 0 frames. Only the fight itself is predicted: in the intro, between the rounds and in the winner
-// scene each tick waits for the input the other copy took for the same tick, one way of the ping plus what the two
-// copies' frames are apart. Whole matches on 2026-12-23 held 60 at a measured 17 ms, with up to 12.6 ms of waiting in
-// the 16.7 ms of a tick, and fell to 40-57 at 21 ms.
-inline constexpr int kRollbackZeroDelayMaxMs = 16;
+// The largest ping for 0 frames. The intro, the breaks and the winner scene no longer set it: each copy sends further
+// ahead there (RoomSceneLead; RollbackMenuDelay in a direct match). What is left is how far back a correction goes in the
+// fight. Matches on 2026-12-25 at 0 frames, 60 in the fight in all of them: 2 frames at most at 16, 20, 24 and 28 ms of
+// ping, 3 at 32 ms (1 frame at most with a delay of 1 at 24 ms).
+inline constexpr int kRollbackZeroDelayMaxMs = 30;
 // The same from a median and a p90 ping: 0 frames only when the p90 is inside the limit too (a negative one is not).
 int RollbackDelayFromPing(int median_ms, int p90_ms);
 

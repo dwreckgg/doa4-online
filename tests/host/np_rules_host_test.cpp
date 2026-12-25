@@ -2140,11 +2140,10 @@ static void TestRollbackHelpers() {
   Group("RollbackDelayFromRtt: RTT breakpoints and unmeasured default");
   CHECK(rules::RollbackDelayFromRtt(-1) == 2);
   CHECK(rules::RollbackDelayFromRtt(0) == 0);
-  // 0 frames only up to 16 ms: outside the fight nothing is predicted, so every tick waits for the other copy's input.
-  // Measured 2026-12-23, whole matches: 60 at 16 ms, 40 to 57 in the intro and between the rounds at 20 ms.
+  // 0 frames up to 30 ms: a correction then goes back 2 frames at most (np_rules.h has the measurements).
   CHECK(rules::RollbackDelayFromRtt(16) == 0);
-  CHECK(rules::RollbackDelayFromRtt(17) == 1);
-  CHECK(rules::RollbackDelayFromRtt(30) == 1);
+  CHECK(rules::RollbackDelayFromRtt(17) == 0);
+  CHECK(rules::RollbackDelayFromRtt(30) == 0);
   CHECK(rules::RollbackDelayFromRtt(31) == 1);
   CHECK(rules::RollbackDelayFromRtt(40) == 1);
   CHECK(rules::RollbackDelayFromRtt(55) == 1);
@@ -2167,10 +2166,11 @@ static void TestRollbackHelpers() {
 
   Group("RollbackDelayFromPing: the median picks the delay, 0 frames also needs the p90 inside the limit");
   CHECK(rules::RollbackDelayFromPing(10, 12) == 0);
-  CHECK(rules::RollbackDelayFromPing(10, 16) == 0);
-  CHECK(rules::RollbackDelayFromPing(10, 17) == 1);   // NOT the median alone: one ping in ten would stall a tick
+  CHECK(rules::RollbackDelayFromPing(10, 30) == 0);
+  CHECK(rules::RollbackDelayFromPing(30, 30) == 0);
+  CHECK(rules::RollbackDelayFromPing(10, 31) == 1);   // NOT the median alone: one ping in ten would go back further
   CHECK(rules::RollbackDelayFromPing(10, 400) == 1);  // one frame more, not the p90's own delay
-  CHECK(rules::RollbackDelayFromPing(17, 17) == 1);
+  CHECK(rules::RollbackDelayFromPing(31, 31) == 1);
   CHECK(rules::RollbackDelayFromPing(60, 200) == 2);  // above 0 frames the median alone decides, as before
   CHECK(rules::RollbackDelayFromPing(-1, 10) == 2);   // unmeasured
   CHECK(rules::RollbackDelayFromPing(10, -1) == 1);   // no p90: 0 frames is not proven
