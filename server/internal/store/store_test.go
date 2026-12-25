@@ -2693,3 +2693,138 @@ func TestPrivacyPersistence(t *testing.T) {
 		t.Fatalf("FriendsOf privacy after reopen = (%+v, %v), want (%+v, true)", priv, ok, want)
 	}
 }
+
+func TestClaimPromoPresent(t *testing.T) {
+	dir := t.TempDir()
+	s := mustOpen(t, dir)
+	defer s.Close()
+	p := signIn(t, s, kA, "KASUMI")
+	pSilent := signIn(t, s, kB, "AYANE")
+
+	// 1. Invalid lobby bit diff rejected with ErrInvalidEconomy without mutating state.
+	badOwned, err := economy.GrantLobbyBit(economy.DefaultOwned(), 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badOwned[0x0050] |= 0x01
+	badZ := mustCompress(t, badOwned)
+	if _, _, err := s.ClaimPromoPresent(p.Number, "holiday-gift-2026:present", badZ); !errors.Is(err, ErrInvalidEconomy) {
+		t.Fatalf("ClaimPromoPresent(lobby bit) = %v, want ErrInvalidEconomy", err)
+	}
+	if claimed, _ := s.ClaimedPromos(p.Number); len(claimed) != 0 {
+		t.Fatalf("failed ClaimPromoPresent recorded claim: %v", claimed)
+	}
+
+	// Corrupt zlib and oversize blob rejected with ErrInvalidEconomy.
+	if _, _, err := s.ClaimPromoPresent(p.Number, "holiday-gift-2026:present", []byte("not-zlib")); !errors.Is(err, ErrInvalidEconomy) {
+		t.Fatalf("ClaimPromoPresent(bad zlib) = %v, want ErrInvalidEconomy", err)
+	}
+	if _, _, err := s.ClaimPromoPresent(p.Number, "holiday-gift-2026:present", make([]byte, wire.MaxEconomyBlob+1)); !errors.Is(err, ErrInvalidEconomy) {
+		t.Fatalf("ClaimPromoPresent(oversize) = %v, want ErrInvalidEconomy", err)
+	}
+
+	// 2. Valid avatar diff commits OwnedZ + claimKey atomically.
+	goodOwned := economy.DefaultOwned()
+	goodOwned[0x0003] |= 1 << 2 // first human avatar bit
+	goodOwned[0x0060] |= 0x01   // variant bit
+	goodOwned[0x1022] |= 0x0F   // starter clothing bits
+	goodZ := mustCompress(t, goodOwned)
+
+	st, newlyClaimed, err := s.ClaimPromoPresent(p.Number, "holiday-gift-2026:present", goodZ)
+	if err != nil || !newlyClaimed {
+		t.Fatalf("ClaimPromoPresent(valid) = (newly=%v, err=%v), want (true, nil)", newlyClaimed, err)
+	}
+	gotOwned := mustDecompress(t, st.OwnedZ, economy.OwnedSize)
+	if !bytes.Equal(gotOwned, goodOwned) {
+		t.Fatal("ClaimPromoPresent returned OwnedZ does not match committed diff")
+	}
+
+	// 3. Idempotent re-claim does not touch disk or re-validate.
+	tmp := filepath.Join(dir, "players.json.tmp")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st2, newlyClaimed2, err := s.ClaimPromoPresent(p.Number, "holiday-gift-2026:present", badZ)
+	if err != nil || newlyClaimed2 {
+		t.Fatalf("repeat ClaimPromoPresent = (newly=%v, err=%v), want (false, nil)", newlyClaimed2, err)
+	}
+	if !bytes.Equal(mustDecompress(t, st2.OwnedZ, economy.OwnedSize), goodOwned) {
+		t.Fatal("repeat ClaimPromoPresent mutated OwnedZ")
+	}
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Silent claim (empty ownedZ) records claimKey without mutating OwnedZ.
+	origSilent, err := s.GetEconomy(pSilent.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Verify save failure rolls back both ClaimedPromos and Economy.OwnedZ.
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ClaimPromoPresent(pSilent.Number, "holiday-gift-2026:present", goodZ); err == nil {
+		t.Fatal("ClaimPromoPresent succeeded despite players.json.tmp directory")
+	}
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, _ := s.ClaimedPromos(pSilent.Number); len(claimed) != 0 {
+		t.Fatalf("rollback failed: ClaimedPromos = %v, want empty", claimed)
+	}
+	afterRollback, err := s.GetEconomy(pSilent.Number)
+	if err != nil || !bytes.Equal(afterRollback.OwnedZ, origSilent.OwnedZ) {
+		t.Fatalf("rollback failed: OwnedZ mutated (err=%v)", err)
+	}
+
+	stSilent, newlySilent, err := s.ClaimPromoPresent(pSilent.Number, "holiday-gift-2026:present", nil)
+	if err != nil || !newlySilent {
+		t.Fatalf("silent ClaimPromoPresent = (newly=%v, err=%v), want (true, nil)", newlySilent, err)
+	}
+	if !bytes.Equal(stSilent.OwnedZ, origSilent.OwnedZ) {
+		t.Fatal("silent ClaimPromoPresent altered OwnedZ")
+	}
+	if claimed, _ := s.ClaimedPromos(pSilent.Number); !reflect.DeepEqual(claimed, []string{"holiday-gift-2026:present"}) {
+		t.Fatalf("silent ClaimedPromos = %v", claimed)
+	}
+
+	// 5. Errors: empty key, unknown player.
+	if _, _, err := s.ClaimPromoPresent(p.Number, "", nil); !errors.Is(err, ErrPromoKey) {
+		t.Fatalf("ClaimPromoPresent(empty key) = %v, want ErrPromoKey", err)
+	}
+	if _, _, err := s.ClaimPromoPresent(999, "holiday-gift-2026:present", nil); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ClaimPromoPresent(unknown) = %v, want ErrNotFound", err)
+	}
+
+	// 6. Unready economy (pre-rollout nil Economy) rejected with ErrEconomyNotReady.
+	dirLegacy := t.TempDir()
+	writeJSON(t, filepath.Join(dirLegacy, "players.json"), map[string]any{
+		"last_number": 1,
+		"keys":        map[string]any{hexOf(kA): 1},
+		"players": map[string]any{
+			"1": map[string]any{
+				"number": 1,
+				"xuid":   XuidBase + 1,
+				"name":   "LEGACY",
+			},
+		},
+	})
+	sLegacy := mustOpen(t, dirLegacy)
+	defer sLegacy.Close()
+	if _, _, err := sLegacy.ClaimPromoPresent(1, "holiday-gift-2026:present", goodZ); !errors.Is(err, ErrEconomyNotReady) {
+		t.Fatalf("ClaimPromoPresent(nil economy) = %v, want ErrEconomyNotReady", err)
+	}
+	if _, _, err := sLegacy.ClaimPromoPresent(1, "holiday-gift-2026:present", nil); !errors.Is(err, ErrEconomyNotReady) {
+		t.Fatalf("ClaimPromoPresent(nil economy, silent) = %v, want ErrEconomyNotReady", err)
+	}
+	if claimed, _ := sLegacy.ClaimedPromos(1); len(claimed) != 0 {
+		t.Fatalf("nil-economy ClaimPromoPresent recorded claim: %v", claimed)
+	}
+
+	// 7. Closed store returns ErrClosed.
+	sLegacy.Close()
+	if _, _, err := sLegacy.ClaimPromoPresent(1, "holiday-gift-2026:present", nil); !errors.Is(err, ErrClosed) {
+		t.Fatalf("ClaimPromoPresent(closed) = %v, want ErrClosed", err)
+	}
+}

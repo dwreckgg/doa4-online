@@ -39,6 +39,24 @@ uint64_t AddZackCashClamped(uint64_t current, uint32_t add) {
   return current + static_cast<uint64_t>(add);
 }
 
+std::vector<std::string> SplitPopupPages(std::string_view text) {
+  std::vector<std::string> pages;
+  size_t pos = 0;
+  while (pos <= text.size()) {
+    const size_t sep = text.find("\n\n", pos);
+    const std::string_view part =
+        (sep == std::string_view::npos) ? text.substr(pos) : text.substr(pos, sep - pos);
+    if (!part.empty()) {
+      pages.emplace_back(part);
+    }
+    if (sep == std::string_view::npos) {
+      break;
+    }
+    pos = sep + 2;
+  }
+  return pages;
+}
+
 std::vector<uint16_t> Utf8ToUtf16Be(std::string_view utf8, size_t max_chars) {
   std::vector<uint16_t> out;
   out.reserve(std::min(utf8.size(), max_chars) + 1);
@@ -144,6 +162,9 @@ void PromoState::ApplyServerPromos(const wire::Promos& msg) {
     if (IsClaimed(item.id, wire::kPromoStageLobby)) {
       item.flags = static_cast<uint8_t>(item.flags & ~wire::kPromoFlagLobbyPending);
     }
+    if (IsClaimed(item.id, kPromoStagePresent)) {
+      item.flags = static_cast<uint8_t>(item.flags & ~wire::kPromoFlagPresentPending);
+    }
   }
 }
 
@@ -181,24 +202,35 @@ ShopDecision PromoState::DecideShopAction(uint32_t owned_lobby_mask) const {
       break;
     }
   }
-  if (!chosen) {
-    return {};
-  }
-
-  const uint32_t owned = owned_lobby_mask & kAllLobbiesMask;
-  if (owned == 0u) {
-    return ShopDecision{ShopAction::kDeferStarter, chosen->id, chosen->lobby_id, {}};
-  }
-  if ((owned & (1u << chosen->lobby_id)) == 0u) {
-    return ShopDecision{ShopAction::kGrantLobby, chosen->id, chosen->lobby_id, chosen->nikki_grant_text};
-  }
-  if (owned == kAllLobbiesMask) {
+  if (chosen) {
+    const uint32_t owned = owned_lobby_mask & kAllLobbiesMask;
+    if (owned == 0u) {
+      return ShopDecision{ShopAction::kDeferStarter, chosen->id, chosen->lobby_id, {}};
+    }
+    if ((owned & (1u << chosen->lobby_id)) == 0u) {
+      return ShopDecision{ShopAction::kGrantLobby, chosen->id, chosen->lobby_id, chosen->nikki_grant_text};
+    }
+    if (owned == kAllLobbiesMask) {
+      return ShopDecision{ShopAction::kSilentClaimAllOwned, chosen->id, chosen->lobby_id, {}};
+    }
+    if ((chosen->flags & wire::kPromoFlagLobbyFallbackPick) != 0u) {
+      return ShopDecision{ShopAction::kFreeFallbackPick, chosen->id, chosen->lobby_id, chosen->nikki_pick_text};
+    }
     return ShopDecision{ShopAction::kSilentClaimAllOwned, chosen->id, chosen->lobby_id, {}};
   }
-  if ((chosen->flags & wire::kPromoFlagLobbyFallbackPick) != 0u) {
-    return ShopDecision{ShopAction::kFreeFallbackPick, chosen->id, chosen->lobby_id, chosen->nikki_pick_text};
+
+  for (const wire::PromoItem& item : promos_) {
+    const bool present_pending = (item.flags & wire::kPromoFlagPresentPending) != 0u;
+    const bool popup_pending = (item.flags & wire::kPromoFlagPopupPending) != 0u;
+    if (present_pending && !popup_pending) {
+      const uint32_t owned = owned_lobby_mask & kAllLobbiesMask;
+      if (owned == 0u) {
+        return ShopDecision{ShopAction::kDeferStarter, item.id, 0u, {}};
+      }
+      return ShopDecision{ShopAction::kAvatarPresent, item.id, 0u, item.nikki_grant_text};
+    }
   }
-  return ShopDecision{ShopAction::kSilentClaimAllOwned, chosen->id, chosen->lobby_id, {}};
+  return {};
 }
 
 void PromoState::MarkLobbyClaimed(std::string_view id) {
@@ -206,6 +238,15 @@ void PromoState::MarkLobbyClaimed(std::string_view id) {
   for (wire::PromoItem& item : promos_) {
     if (item.id == id) {
       item.flags = static_cast<uint8_t>(item.flags & ~wire::kPromoFlagLobbyPending);
+    }
+  }
+}
+
+void PromoState::MarkPresentClaimed(std::string_view id) {
+  RecordClaimed(id, kPromoStagePresent);
+  for (wire::PromoItem& item : promos_) {
+    if (item.id == id) {
+      item.flags = static_cast<uint8_t>(item.flags & ~wire::kPromoFlagPresentPending);
     }
   }
 }

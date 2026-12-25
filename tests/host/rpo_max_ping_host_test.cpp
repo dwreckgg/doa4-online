@@ -28,12 +28,17 @@ using doa4::rp::meet::Record;
 using doa4::rpo::CreateLobbyMaxPingMenuState;
 using doa4::rpo::CreateLobbyMaxPingStepResult;
 using doa4::rpo::EncodeUtf16BeNullTerminated;
+using doa4::rpo::FormatAlpha152Label;
 using doa4::rpo::FormatMaxPingLabel;
 using doa4::rpo::FormatJoinRefusalUtf16Be;
 using doa4::rpo::FormatPingRefusalMessage;
 using doa4::rpo::FormatPingRefusalUtf16Be;
 using doa4::rpo::IsAllowedMaxPing;
 using doa4::rpo::kAllowedMaxPings;
+using doa4::rpo::kCreateAlpha152FirstTimeNotice;
+using doa4::rpo::kCreateAlpha152HelpText;
+using doa4::rpo::kCreateAlpha152Label;
+using doa4::rpo::kCreateAlpha152RowIndex;
 using doa4::rpo::kCreateFocusMoveSfxId;
 using doa4::rpo::kCreateLobbyPageAddr;
 using doa4::rpo::kCreateMaxPingHelpText;
@@ -43,13 +48,16 @@ using doa4::rpo::kCreateMaxPingSfxId;
 using doa4::rpo::kJoinNoticePageAddr;
 using doa4::rpo::kJoinSearchLostNoticePageAddr;
 using doa4::rpo::kLrApplyMessageToWidgets;
+using doa4::rpo::kRecordKeyAlpha152;
 using doa4::rpo::kRecordKeyMaxPing;
 using doa4::rpo::PreJoinProbePlanner;
 using doa4::rpo::PreJoinProbeResult;
+using doa4::rpo::ReadRecordAlpha152;
 using doa4::rpo::ReadRecordMaxPing;
 using doa4::rpo::SanitizeMaxPing;
 using doa4::rpo::ShouldSwapJoinRefusalDialog;
 using doa4::rpo::StepMaxPing;
+using doa4::rpo::WriteRecordAlpha152;
 using doa4::rpo::WriteRecordMaxPing;
 
 void TestAllowedAndSanitize() {
@@ -152,6 +160,25 @@ void TestRecordCodec() {
 
   // Null pointer safety.
   WriteRecordMaxPing(nullptr, 100);
+
+  // Alpha-152 record codec & formatting.
+  CHECK(std::string(kRecordKeyAlpha152) == "rpo_alpha152");
+  CHECK(FormatAlpha152Label(false) == "No");
+  CHECK(FormatAlpha152Label(true) == "Yes");
+  Record arec;
+  CHECK(!ReadRecordAlpha152(arec));
+  WriteRecordAlpha152(&arec, true);
+  CHECK(arec.count(kRecordKeyAlpha152) == 1);
+  CHECK(arec[kRecordKeyAlpha152] == "1");
+  CHECK(ReadRecordAlpha152(arec));
+  WriteRecordAlpha152(&arec, false);
+  CHECK(arec.find(kRecordKeyAlpha152) == arec.end());
+  CHECK(!ReadRecordAlpha152(arec));
+  for (const char* bad : {"", "0", "2", "true", "yes", "01", "1 ", " 1"}) {
+    arec[kRecordKeyAlpha152] = bad;
+    CHECK(!ReadRecordAlpha152(arec));
+  }
+  WriteRecordAlpha152(nullptr, true);
 }
 
 void TestPreJoinProbeScheduleAndEarlyDirect() {
@@ -359,23 +386,38 @@ std::string DecodeUtf16BeAscii(const std::vector<uint8_t>& bytes) {
 
 void TestCreateLobbyMaxPingMenuState() {
   CHECK(kCreateMaxPingRowIndex == 16);
+  CHECK(kCreateAlpha152RowIndex == 17);
   CHECK(kCreateMaxPingSfxId == 0xBCu);
   CHECK(kCreateFocusMoveSfxId == 9u);
   CHECK(std::string(kCreateMaxPingLabel) == "Max Ping");
   CHECK(std::string(kCreateMaxPingHelpText) == "Set the maximum ping allowed to join this lobby.");
+  CHECK(std::string(kCreateAlpha152Label) == "Alpha-152");
+  CHECK(std::string(kCreateAlpha152HelpText) ==
+        "Allow Alpha-152 in character select (matches with her are unranked).");
+  CHECK(std::string(kCreateAlpha152FirstTimeNotice) ==
+        "Matches in this lobby where Alpha-152 is picked are unranked and will not count for grade points or "
+        "leaderboard stats.\nYou will still earn Zack Cash as normal.");
 
   CreateLobbyMaxPingMenuState menu;
   CHECK(!menu.open());
   CHECK(!menu.row_16_focused());
+  CHECK(!menu.row_17_focused());
+  CHECK(!menu.alpha152_enabled());
+  CHECK(!menu.confirmed_alpha152());
+  CHECK(menu.alpha152_label() == "No");
   CHECK(!menu.HandleInput(15, false, true, false, false, false, false).handled);
 
-  // Open sanitizes invalid initial value to 0 ("Off").
+  // Open sanitizes invalid initial value to 0 ("Off") and always resets Alpha-152 to No (false).
   menu.Open(75);
   CHECK(menu.open());
   CHECK(!menu.row_16_focused());
+  CHECK(!menu.row_17_focused());
   CHECK(menu.value_ms() == 0);
   CHECK(menu.confirmed_ms() == 0);
   CHECK(menu.value_label() == "Off");
+  CHECK(!menu.alpha152_enabled());
+  CHECK(!menu.confirmed_alpha152());
+  CHECK(menu.alpha152_label() == "No");
 
   // Unrelated native rows & directions pass through untouched.
   CHECK(!menu.HandleInput(7, false, true, false, false, false, false).handled);
@@ -422,33 +464,75 @@ void TestCreateLobbyMaxPingMenuState() {
   CHECK(r.handled && r.exited_to_flag && !r.exited_to_create && r.sfx_id == kCreateFocusMoveSfxId);
   CHECK(!menu.row_16_focused());
 
-  // 15 + Down -> 16, then 16 + Down -> 0 (Create).
+  // 15 + Down -> 16, then 16 + Down -> 17 (Alpha-152), then 17 + Down -> 0 (Create).
   r = menu.HandleInput(15, false, true, false, false, false, false);
-  CHECK(r.handled && r.entered_row_16 && menu.row_16_focused());
+  CHECK(r.handled && r.entered_row_16 && !r.entered_row_17 && menu.row_16_focused() && !menu.row_17_focused());
+  r = menu.HandleInput(15, false, true, false, false, false, false);
+  CHECK(r.handled && r.entered_row_17 && !r.exited_to_create && !r.exited_to_flag && r.sfx_id == kCreateFocusMoveSfxId);
+  CHECK(!menu.row_16_focused() && menu.row_17_focused());
+
+  // Idle frame stays on row 17 without SFX.
+  r = menu.HandleInput(15, false, false, false, false, false, false);
+  CHECK(r.handled && !r.entered_row_17 && !r.alpha152_changed && r.sfx_id == 0 && menu.row_17_focused());
+
+  // Left, Right, and A toggle Alpha-152 No <-> Yes with SFX 0xBC.
+  r = menu.HandleInput(15, false, false, false, true, false, false);
+  CHECK(r.handled && r.alpha152_changed && r.alpha152_enabled && r.sfx_id == 0xBCu);
+  CHECK(menu.alpha152_enabled() && menu.alpha152_label() == "Yes");
+  r = menu.HandleInput(15, false, false, true, false, false, false);
+  CHECK(r.handled && r.alpha152_changed && !r.alpha152_enabled && r.sfx_id == 0xBCu);
+  CHECK(!menu.alpha152_enabled() && menu.alpha152_label() == "No");
+  r = menu.HandleInput(15, false, false, false, false, true, false);
+  CHECK(r.handled && r.alpha152_changed && r.alpha152_enabled && r.sfx_id == 0xBCu);
+  CHECK(menu.alpha152_enabled() && menu.alpha152_label() == "Yes");
+
+  // 17 + Up -> 16 (Max Ping), then 16 + Down -> 17 (Alpha-152), then 17 + Down -> 0 (Create).
+  r = menu.HandleInput(15, true, false, false, false, false, false);
+  CHECK(r.handled && r.entered_row_16 && !r.entered_row_17 && r.sfx_id == kCreateFocusMoveSfxId);
+  CHECK(menu.row_16_focused() && !menu.row_17_focused());
+  r = menu.HandleInput(15, false, true, false, false, false, false);
+  CHECK(r.handled && r.entered_row_17 && menu.row_17_focused());
   r = menu.HandleInput(15, false, true, false, false, false, false);
   CHECK(r.handled && r.exited_to_create && !r.exited_to_flag && r.sfx_id == kCreateFocusMoveSfxId);
-  CHECK(!menu.row_16_focused());
+  CHECK(!menu.row_16_focused() && !menu.row_17_focused());
 
-  // 0 (Create) + Up -> 16 (Max Ping).
+  // 0 (Create) + Up -> 17 (Alpha-152).
   r = menu.HandleInput(0, true, false, false, false, false, false);
-  CHECK(r.handled && r.entered_row_16 && menu.row_16_focused());
+  CHECK(r.handled && r.entered_row_17 && !r.entered_row_16 && r.sfx_id == kCreateFocusMoveSfxId);
+  CHECK(menu.row_17_focused() && !menu.row_16_focused());
 
-  // Confirm commits value; reopening starts at confirmed value.
+  // Confirm commits both Max Ping and Alpha-152; reopening keeps Max Ping but ALWAYS resets Alpha-152 to No!
   CHECK(menu.Confirm() == 50);
   CHECK(!menu.open());
-  CHECK(!menu.row_16_focused());
+  CHECK(!menu.row_16_focused() && !menu.row_17_focused());
   CHECK(menu.confirmed_ms() == 50);
+  CHECK(menu.confirmed_alpha152());
 
   menu.Open(50);
+  CHECK(!menu.alpha152_enabled());
+  CHECK(!menu.confirmed_alpha152());
+  CHECK(menu.alpha152_label() == "No");
+  CHECK(menu.HandleInput(0, true, false, false, false, false, false).entered_row_17);
+  CHECK(menu.HandleInput(0, false, false, false, true, false, false).alpha152_enabled);
   CHECK(menu.HandleInput(0, true, false, false, false, false, false).entered_row_16);
   CHECK(menu.HandleInput(0, false, false, false, true, false, false).value_ms == 100);
-  // Cancel via B reverts uncommitted value back to 50 ms.
+  // Cancel via B reverts uncommitted Max Ping (back to 50 ms) and Alpha-152 (back to false).
   r = menu.HandleInput(0, false, false, false, false, false, true);
-  CHECK(r.handled && r.cancelled && r.value_ms == 50);
+  CHECK(r.handled && r.cancelled && r.value_ms == 50 && !r.alpha152_enabled);
   CHECK(!menu.open());
-  CHECK(!menu.row_16_focused());
+  CHECK(!menu.row_16_focused() && !menu.row_17_focused());
   CHECK(menu.value_ms() == 50);
   CHECK(menu.confirmed_ms() == 50);
+  CHECK(!menu.alpha152_enabled());
+  CHECK(!menu.confirmed_alpha152());
+
+  // Cancel via B directly from Row 17 also reverts uncommitted Alpha-152.
+  menu.Open(50);
+  CHECK(menu.HandleInput(0, true, false, false, false, false, false).entered_row_17);
+  CHECK(menu.HandleInput(0, false, false, false, false, true, false).alpha152_enabled);
+  r = menu.HandleInput(0, false, false, false, false, false, true);
+  CHECK(r.handled && r.cancelled && !r.alpha152_enabled);
+  CHECK(!menu.open() && !menu.row_17_focused() && !menu.alpha152_enabled());
 }
 
 void TestUtf16BeEncoderAndRefusalDialog() {
@@ -551,6 +635,32 @@ void TestQuickMatchResults() {
   CHECK(kept({priv, full3}, kTo1) == (Ids{1}));
   CHECK(kept({priv, full3}, kNone) == (Ids{1, 3}));
   CHECK(kept({full, free2}, kTo1) == (Ids{2}));
+
+  // Alpha-152 exclusion: Quick Match must never select an Alpha-152 room, even if it has open slots,
+  // even if invited, and even if every returned room has Alpha-152 enabled.
+  const auto kept_alpha = [](const std::vector<std::vector<uint8_t>>& in, uint64_t invited_to,
+                             std::initializer_list<uint8_t> alpha_lows) {
+    std::vector<uint8_t> all;
+    for (const auto& e : in) all.insert(all.end(), e.begin(), e.end());
+    const std::vector<uint8_t> out = doa4::rpo::QuickMatchResults(
+        all, [&](uint64_t sid) { return sid == invited_to; },
+        [&](uint64_t sid) {
+          for (uint8_t low : alpha_lows) {
+            if ((sid & 0xFFu) == low) return true;
+          }
+          return false;
+        });
+    std::vector<int> ids;
+    CHECK(out.size() % 0x88 == 0);
+    for (size_t at = 0; at + 0x88 <= out.size(); at += 0x88) ids.push_back(out[at + 7]);
+    return ids;
+  };
+  CHECK(kept_alpha({free2, free4}, kNone, {2}) == (Ids{4}));
+  CHECK(kept_alpha({free2, free4}, kNone, {2, 4}).empty());
+  CHECK(kept_alpha({priv, free2}, kTo1, {1, 2}).empty());
+  CHECK(kept_alpha({priv, free4}, kTo1, {1}) == (Ids{4}));
+  CHECK(kept_alpha({full, free2}, kNone, {2}) == (Ids{1}));
+  CHECK(kept_alpha({full, full3}, kNone, {}) == (Ids{1, 3}));
 }
 
 }  // namespace

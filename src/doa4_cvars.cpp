@@ -241,6 +241,9 @@ REXCVAR_DEFINE_STRING(doa4_chat_close_key, "Escape", "DOA4",
 // DOA ONLINE Create Lobby: maximum allowed ping to the lobby creator (rpo_max_ping.h). Host-only, never carried.
 REXCVAR_DEFINE_INT32(online_create_max_ping, 0, "DOA4",
                      "DOA ONLINE: max ping to lobby creator (0=Off, 50/100/150/200 ms)");
+// DOA ONLINE Create Lobby: whether the player has seen the one-time Alpha-152 unranked lobby notice. Host-only, never carried.
+REXCVAR_DEFINE_BOOL(online_alpha152_notice_seen, false, "DOA4",
+                    "DOA ONLINE: whether the one-time Alpha-152 unranked lobby notice has been shown");
 // Extras tab, Imported costumes: toggle DOAX2 swimsuit accessories picker & rendering (offline; DOA ONLINE rooms never show
 // accessories). Host-only (never carried into a session): turning off keeps DOAX2 swimsuits usable without showing the
 // Level 3 accessory picker or rendering accessories.

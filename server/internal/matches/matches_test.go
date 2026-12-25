@@ -1,10 +1,12 @@
 package matches
 
 import (
+	"errors"
 	"math"
 	"testing"
 	"time"
 
+	"d4ro/internal/limits"
 	"d4ro/internal/wire"
 )
 
@@ -1045,5 +1047,380 @@ func TestRoomBonusEdgeCases(t *testing.T) {
 	}
 	if _, err := tbl.ClaimRoomBonus(sidSurv, p1, 1, ModeSurvival, 2, snaps.snap); err == nil {
 		t.Fatal("ClaimRoomBonus succeeded after interrupted 99-win survival streak")
+	}
+}
+
+func TestUnrankedAlphaMatchSettlementAndStickyOR(t *testing.T) {
+	clk := newClock()
+	tbl := New(clk.now)
+	sid := [8]byte{60}
+	const a, b uint64 = 101, 102
+	members := makeRoomMembers(a, b)
+	snaps := snapStore{
+		a: {Xuid: a, Gp: 10_000, Streak: 3},
+		b: {Xuid: b, Gp: 10_000, Streak: 5},
+	}
+
+	// 1. Both peers attest unrankedAlpha=true -> GpDelta=0, KeepStreak=true, winner CashBase==winDelta (130), loser CashBase==0.
+	if ok, err := tbl.StartWithFlags(sid, 1, a, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap); err != nil || ok {
+		t.Fatalf("first StartWithFlags = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := tbl.StartWithFlags(sid, 1, b, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap); err != nil || !ok {
+		t.Fatalf("second StartWithFlags = (%v, %v), want (true, nil)", ok, err)
+	}
+	if _, _, err := tbl.Report(sid, 1, a, wire.MatchOutcomeTeamAWin); err != nil {
+		t.Fatal(err)
+	}
+	s, conflict, err := tbl.Report(sid, 1, b, wire.MatchOutcomeTeamAWin)
+	if err != nil || conflict || s == nil || s.Status != wire.MatchStatusSettled {
+		t.Fatalf("both-alpha settle = (%+v, %v, %v)", s, conflict, err)
+	}
+	ca := findChange(t, s, a)
+	cb := findChange(t, s, b)
+	if ca.OldGP != 10_000 || ca.NewGP != 10_000 || ca.GpDelta != 0 || ca.CashBase != 130 || ca.NewStreak != 3 || !ca.KeepStreak || !ca.Won {
+		t.Fatalf("winner ca = %+v, want GpDelta=0 CashBase=130 KeepStreak=true Won=true NewStreak=3", ca)
+	}
+	if cb.OldGP != 10_000 || cb.NewGP != 10_000 || cb.GpDelta != 0 || cb.CashBase != 0 || cb.NewStreak != 5 || !cb.KeepStreak || cb.Won {
+		t.Fatalf("loser cb = %+v, want GpDelta=0 CashBase=0 KeepStreak=true Won=false NewStreak=5", cb)
+	}
+
+	// 2. Sticky-OR anti-spoof: peer A sends false, peer B sends true -> unranked.
+	if _, err := tbl.Start(sid, 2, a, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, members, snaps.snap); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := tbl.StartWithFlags(sid, 2, b, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap); err != nil || !ok {
+		t.Fatalf("sticky-OR B=true confirm = (%v, %v)", ok, err)
+	}
+	if _, _, err := tbl.Report(sid, 2, a, wire.MatchOutcomeTeamAWin); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err = tbl.Report(sid, 2, b, wire.MatchOutcomeTeamAWin)
+	if err != nil || s == nil {
+		t.Fatalf("sticky-OR B=true settle = (%v, %v)", s, err)
+	}
+	if c := findChange(t, s, a); c.GpDelta != 0 || c.CashBase != 130 || !c.KeepStreak || !c.Won {
+		t.Fatalf("sticky-OR B=true winner = %+v", c)
+	}
+	if c := findChange(t, s, b); c.GpDelta != 0 || c.CashBase != 0 || !c.KeepStreak || c.Won {
+		t.Fatalf("sticky-OR B=true loser = %+v", c)
+	}
+
+	// 3. Sticky-OR reverse order: peer A sends true, peer B sends false -> unranked.
+	if _, err := tbl.StartWithFlags(sid, 3, a, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := tbl.Start(sid, 3, b, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, members, snaps.snap); err != nil || !ok {
+		t.Fatalf("sticky-OR A=true confirm = (%v, %v)", ok, err)
+	}
+	if _, _, err := tbl.Report(sid, 3, a, wire.MatchOutcomeTeamBWin); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err = tbl.Report(sid, 3, b, wire.MatchOutcomeTeamBWin)
+	if err != nil || s == nil {
+		t.Fatalf("sticky-OR A=true settle = (%v, %v)", s, err)
+	}
+	if c := findChange(t, s, b); c.GpDelta != 0 || c.CashBase != 150 || !c.KeepStreak || !c.Won {
+		t.Fatalf("sticky-OR A=true winner B = %+v, want CashBase=150 (100+5*10)", c)
+	}
+	if c := findChange(t, s, a); c.GpDelta != 0 || c.CashBase != 0 || !c.KeepStreak || c.Won {
+		t.Fatalf("sticky-OR A=true loser A = %+v", c)
+	}
+
+	// 4. Normal ranked match in the SAME room -> normal GP + streak, CashBase==0.
+	if _, err := tbl.Start(sid, 4, a, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, members, snaps.snap); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := tbl.Start(sid, 4, b, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, members, snaps.snap); err != nil || !ok {
+		t.Fatalf("ranked confirm = (%v, %v)", ok, err)
+	}
+	if _, _, err := tbl.Report(sid, 4, a, wire.MatchOutcomeTeamAWin); err != nil {
+		t.Fatal(err)
+	}
+	s, _, err = tbl.Report(sid, 4, b, wire.MatchOutcomeTeamAWin)
+	if err != nil || s == nil {
+		t.Fatalf("ranked settle = (%v, %v)", s, err)
+	}
+	if c := findChange(t, s, a); c.GpDelta != 130 || c.CashBase != 0 || c.KeepStreak || c.NewStreak != 4 {
+		t.Fatalf("ranked winner = %+v", c)
+	}
+	if c := findChange(t, s, b); c.GpDelta != -100 || c.CashBase != 0 || c.KeepStreak || c.NewStreak != 0 {
+		t.Fatalf("ranked loser = %+v", c)
+	}
+
+	// 5. Anti-farm limits (MinDuration & PairPerHour) zero CashBase on unranked Alpha matches.
+	tbl.SetLimits(limits.MatchLimits{MinDuration: 10 * time.Second, PairPerHour: 1})
+	if _, err := tbl.StartWithFlags(sid, 5, a, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tbl.StartWithFlags(sid, 5, b, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap); err != nil {
+		t.Fatal(err)
+	}
+	clk.advance(5 * time.Second) // too fast (< 10s)
+	tbl.Report(sid, 5, a, wire.MatchOutcomeTeamAWin)
+	s, _, err = tbl.Report(sid, 5, b, wire.MatchOutcomeTeamAWin)
+	if err != nil || s == nil || s.Unrated != UnratedTooFast {
+		t.Fatalf("too-fast alpha settle = (%+v, %v), want UnratedTooFast", s, err)
+	}
+	if c := findChange(t, s, a); c.CashBase != 0 || c.GpDelta != 0 || !c.KeepStreak {
+		t.Fatalf("too-fast alpha winner = %+v, want CashBase=0", c)
+	}
+
+	// Valid duration (1st in hour) succeeds, 2nd in hour hits PairPerHour.
+	tbl.StartWithFlags(sid, 6, a, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap)
+	tbl.StartWithFlags(sid, 6, b, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap)
+	clk.advance(15 * time.Second)
+	tbl.Report(sid, 6, a, wire.MatchOutcomeTeamAWin)
+	s, _, err = tbl.Report(sid, 6, b, wire.MatchOutcomeTeamAWin)
+	if err != nil || s == nil || s.Unrated != "" || findChange(t, s, a).CashBase != 130 {
+		t.Fatalf("first pair-limit alpha settle = (%+v, %v)", s, err)
+	}
+	tbl.StartWithFlags(sid, 7, a, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap)
+	tbl.StartWithFlags(sid, 7, b, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap)
+	clk.advance(15 * time.Second)
+	tbl.Report(sid, 7, a, wire.MatchOutcomeTeamAWin)
+	s, _, err = tbl.Report(sid, 7, b, wire.MatchOutcomeTeamAWin)
+	if err != nil || s == nil || s.Unrated != UnratedPairLimit {
+		t.Fatalf("second pair-limit alpha settle = (%+v, %v), want UnratedPairLimit", s, err)
+	}
+	if c := findChange(t, s, a); c.CashBase != 0 || c.GpDelta != 0 || !c.KeepStreak {
+		t.Fatalf("pair-limit alpha winner = %+v, want CashBase=0", c)
+	}
+
+	// 6. Unranked forfeit settles as no-op (no DC penalty, CashBase=0, KeepStreak=true) and resets Survival streak.
+	tbl.SetLimits(limits.MatchLimits{})
+	sidForf := [8]byte{61}
+	// Give player a 2 survival wins first.
+	for seq := uint32(1); seq <= 2; seq++ {
+		tbl.Start(sidForf, seq, a, 1, ModeSurvival, 2, []uint64{a}, []uint64{b}, members, snaps.snap)
+		tbl.Start(sidForf, seq, b, 1, ModeSurvival, 2, []uint64{a}, []uint64{b}, members, snaps.snap)
+		tbl.Report(sidForf, seq, a, wire.MatchOutcomeTeamAWin)
+		tbl.Report(sidForf, seq, b, wire.MatchOutcomeTeamAWin)
+	}
+	// Player a forfeits an unranked Alpha match in ModeSurvival.
+	tbl.StartWithFlags(sidForf, 3, a, 1, ModeSurvival, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap)
+	tbl.StartWithFlags(sidForf, 3, b, 1, ModeSurvival, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap)
+	tbl.OnMemberLeft(sidForf, a)
+	s, _, err = tbl.Report(sidForf, 3, b, wire.MatchOutcomeForfeitByOther)
+	if err != nil || s == nil || s.Status != wire.MatchStatusForfeit {
+		t.Fatalf("alpha forfeit settle = (%+v, %v)", s, err)
+	}
+	for _, x := range []uint64{a, b} {
+		c := findChange(t, s, x)
+		if c.GpDelta != 0 || c.NewGP != c.OldGP || c.CashBase != 0 || !c.KeepStreak || c.Won {
+			t.Fatalf("alpha forfeit change %d = %+v, want no-op", x, c)
+		}
+	}
+	// Next ranked survival win for a starts from survivalWins=0 (survRound=1 -> +110, not +130).
+	tbl.Start(sidForf, 4, a, 1, ModeSurvival, 2, []uint64{a}, []uint64{b}, members, snaps.snap)
+	tbl.Start(sidForf, 4, b, 1, ModeSurvival, 2, []uint64{a}, []uint64{b}, members, snaps.snap)
+	tbl.Report(sidForf, 4, a, wire.MatchOutcomeTeamAWin)
+	s, _, err = tbl.Report(sidForf, 4, b, wire.MatchOutcomeTeamAWin)
+	if err != nil || s == nil || findChange(t, s, a).GpDelta != 110 {
+		t.Fatalf("post-forfeit survival win = %+v, want GpDelta=110 (reset survivalWins)", s)
+	}
+	// Self-forfeit on unranked Alpha match also settles as no-op without DC penalty.
+	tbl.StartWithFlags(sidForf, 5, a, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap)
+	tbl.StartWithFlags(sidForf, 5, b, 1, ModeSingle, 2, []uint64{a}, []uint64{b}, true, members, snaps.snap)
+	s, _, err = tbl.Report(sidForf, 5, a, wire.MatchOutcomeForfeitBySelf)
+	if err != nil || s == nil || s.Status != wire.MatchStatusForfeit {
+		t.Fatalf("alpha self-forfeit = (%+v, %v)", s, err)
+	}
+	for _, x := range []uint64{a, b} {
+		if c := findChange(t, s, x); c.GpDelta != 0 || c.CashBase != 0 || !c.KeepStreak {
+			t.Fatalf("alpha self-forfeit change %d = %+v, want no-op", x, c)
+		}
+	}
+}
+
+func TestUnrankedAlphaMixedRoomBonuses(t *testing.T) {
+	clk := newClock()
+	tbl := New(clk.now)
+	snaps := snapStore{
+		1: {Xuid: 1, Gp: 10_000},
+		2: {Xuid: 2, Gp: 10_000},
+		3: {Xuid: 3, Gp: 10_000},
+		4: {Xuid: 4, Gp: 10_000},
+	}
+	members := makeRoomMembers(1, 2, 3, 4)
+
+	play := func(sid [8]byte, seq uint32, mode uint8, a, b uint64, alpha bool, outcome uint8) *Settlement {
+		t.Helper()
+		if _, err := tbl.StartWithFlags(sid, seq, a, 1, mode, 2, []uint64{a}, []uint64{b}, alpha, members, snaps.snap); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := tbl.StartWithFlags(sid, seq, b, 1, mode, 2, []uint64{a}, []uint64{b}, alpha, members, snaps.snap); err != nil || !ok {
+			t.Fatalf("confirm %d: (%v, %v)", seq, ok, err)
+		}
+		if _, _, err := tbl.Report(sid, seq, a, outcome); err != nil {
+			t.Fatal(err)
+		}
+		s, _, err := tbl.Report(sid, seq, b, outcome)
+		if err != nil || s == nil {
+			t.Fatalf("settle %d: (%v, %v)", seq, s, err)
+		}
+		return s
+	}
+
+	// 1. Mixed Team Battle (Review Focus #3):
+	// Team A wins 2 Alpha + 1 non-Alpha; Team B wins 2 non-Alpha.
+	// BOTH teams must be refused ClaimRoomBonus, and next clean Team Battle must succeed.
+	sidTeam := [8]byte{70}
+	play(sidTeam, 1, ModeTeam, 1, 3, true, wire.MatchOutcomeTeamAWin)
+	play(sidTeam, 2, ModeTeam, 1, 4, true, wire.MatchOutcomeTeamAWin)
+	play(sidTeam, 3, ModeTeam, 1, 3, false, wire.MatchOutcomeTeamBWin)
+	play(sidTeam, 4, ModeTeam, 2, 4, false, wire.MatchOutcomeTeamBWin)
+	play(sidTeam, 5, ModeTeam, 2, 4, false, wire.MatchOutcomeTeamAWin)
+
+	// Claim attempt by Team B first (has more non-Alpha wins 2 > 1!), then Team B teammate, then Team A.
+	for _, claimant := range []uint64{3, 4, 1, 2} {
+		if _, err := tbl.ClaimRoomBonus(sidTeam, claimant, 1, ModeTeam, 2, snaps.snap); !errors.Is(err, ErrBonusIneligible) {
+			t.Fatalf("mixed Team Battle ClaimRoomBonus(%d) err = %v, want ErrBonusIneligible", claimant, err)
+		}
+	}
+	// Repeat mixed Team Battle with Team A claiming first -> still refuses ALL four players.
+	play(sidTeam, 10, ModeTeam, 1, 3, true, wire.MatchOutcomeTeamAWin)
+	play(sidTeam, 11, ModeTeam, 1, 4, true, wire.MatchOutcomeTeamAWin)
+	play(sidTeam, 12, ModeTeam, 1, 3, false, wire.MatchOutcomeTeamBWin)
+	play(sidTeam, 13, ModeTeam, 2, 4, false, wire.MatchOutcomeTeamBWin)
+	play(sidTeam, 14, ModeTeam, 2, 4, false, wire.MatchOutcomeTeamAWin)
+	for _, claimant := range []uint64{1, 2, 3, 4} {
+		if _, err := tbl.ClaimRoomBonus(sidTeam, claimant, 1, ModeTeam, 2, snaps.snap); !errors.Is(err, ErrBonusIneligible) {
+			t.Fatalf("mixed Team Battle (Team A first) ClaimRoomBonus(%d) err = %v, want ErrBonusIneligible", claimant, err)
+		}
+	}
+	// Next clean Team Battle in the same room succeeds.
+	play(sidTeam, 6, ModeTeam, 1, 3, false, wire.MatchOutcomeTeamAWin)
+	tbClean, err := tbl.ClaimRoomBonus(sidTeam, 1, 1, ModeTeam, 2, snaps.snap)
+	if err != nil || findChange(t, tbClean, 1).GpDelta != 50 {
+		t.Fatalf("next clean Team Battle claim = (%+v, %v), want +50 GP", tbClean, err)
+	}
+
+	// 2. Mixed Tournament: 4-player bracket with one Alpha semifinal taints bonus; next clean tournament succeeds.
+	sidTourney := [8]byte{71}
+	tbl.RecordRoomPeak(sidTourney, 4)
+	play(sidTourney, 1, ModeTournament, 1, 2, false, wire.MatchOutcomeTeamAWin) // P1 semi (clean)
+	play(sidTourney, 2, ModeTournament, 3, 4, true, wire.MatchOutcomeTeamAWin)  // P3 semi (Alpha!)
+	play(sidTourney, 3, ModeTournament, 1, 3, false, wire.MatchOutcomeTeamAWin) // P1 final (clean)
+	if _, err := tbl.ClaimRoomBonus(sidTourney, 1, 1, ModeTournament, 2, snaps.snap); !errors.Is(err, ErrBonusIneligible) {
+		t.Fatalf("mixed Tournament ClaimRoomBonus err = %v, want ErrBonusIneligible", err)
+	}
+	// Next clean tournament in same room succeeds.
+	play(sidTourney, 4, ModeTournament, 1, 2, false, wire.MatchOutcomeTeamAWin)
+	play(sidTourney, 5, ModeTournament, 1, 3, false, wire.MatchOutcomeTeamAWin)
+	ttClean, err := tbl.ClaimRoomBonus(sidTourney, 1, 1, ModeTournament, 2, snaps.snap)
+	if err != nil || findChange(t, ttClean, 1).GpDelta != 80 {
+		t.Fatalf("next clean Tournament claim = (%+v, %v), want +80 GP", ttClean, err)
+	}
+
+	// 3. Survival: Alpha win does not increment survivalWins; losing to Alpha resets survivalWins[loser]=0.
+	sidSurv := [8]byte{72}
+	for seq := uint32(1); seq <= 99; seq++ {
+		play(sidSurv, seq, ModeSurvival, 1, 2, false, wire.MatchOutcomeTeamAWin)
+	}
+	// 100th match won with Alpha -> does NOT count toward Survival-100.
+	play(sidSurv, 100, ModeSurvival, 1, 2, true, wire.MatchOutcomeTeamAWin)
+	if _, err := tbl.ClaimRoomBonus(sidSurv, 1, 1, ModeSurvival, 2, snaps.snap); !errors.Is(err, ErrBonusIneligible) {
+		t.Fatalf("Survival ClaimRoomBonus after Alpha 100th win err = %v, want ErrBonusIneligible", err)
+	}
+	// Player 1 loses to Alpha -> resets player 1's survivalWins to 0.
+	play(sidSurv, 101, ModeSurvival, 1, 2, true, wire.MatchOutcomeTeamBWin)
+	// Next clean win by player 1 is win #1 (survRound=1 -> +110 GP), not #100!
+	sAfter := play(sidSurv, 102, ModeSurvival, 1, 2, false, wire.MatchOutcomeTeamAWin)
+	if c := findChange(t, sAfter, 1); c.GpDelta != 110 {
+		t.Fatalf("Survival win after losing to Alpha GpDelta = %d, want 110", c.GpDelta)
+	}
+	if _, err := tbl.ClaimRoomBonus(sidSurv, 1, 1, ModeSurvival, 2, snaps.snap); !errors.Is(err, ErrBonusIneligible) {
+		t.Fatalf("Survival ClaimRoomBonus after reset err = %v, want ErrBonusIneligible", err)
+	}
+}
+
+func TestUnrankedAlphaUnratedLimitsStillTaintAndReset(t *testing.T) {
+	clk := newClock()
+	tbl := New(clk.now)
+	snaps := snapStore{
+		1: {Xuid: 1, Gp: 10_000},
+		2: {Xuid: 2, Gp: 10_000},
+		3: {Xuid: 3, Gp: 10_000},
+		4: {Xuid: 4, Gp: 10_000},
+	}
+	members := makeRoomMembers(1, 2, 3, 4)
+
+	play := func(sid [8]byte, seq uint32, mode uint8, a, b uint64, alpha bool, dur time.Duration, outcome uint8) *Settlement {
+		t.Helper()
+		if _, err := tbl.StartWithFlags(sid, seq, a, 1, mode, 2, []uint64{a}, []uint64{b}, alpha, members, snaps.snap); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := tbl.StartWithFlags(sid, seq, b, 1, mode, 2, []uint64{a}, []uint64{b}, alpha, members, snaps.snap); err != nil || !ok {
+			t.Fatalf("confirm %d: (%v, %v)", seq, ok, err)
+		}
+		clk.advance(dur)
+		if _, _, err := tbl.Report(sid, seq, a, outcome); err != nil {
+			t.Fatal(err)
+		}
+		s, _, err := tbl.Report(sid, seq, b, outcome)
+		if err != nil || s == nil {
+			t.Fatalf("settle %d: (%v, %v)", seq, s, err)
+		}
+		return s
+	}
+
+	// 1. ModeTeam: tooFast Alpha-152 bout must still taint the Team Battle run.
+	tbl.SetLimits(limits.MatchLimits{MinDuration: 10 * time.Second})
+	sidTeam := [8]byte{80}
+	sFast := play(sidTeam, 1, ModeTeam, 1, 3, true, 3*time.Second, wire.MatchOutcomeTeamAWin)
+	if sFast.Unrated != UnratedTooFast || findChange(t, sFast, 1).CashBase != 0 {
+		t.Fatalf("tooFast team alpha = %+v, want UnratedTooFast and CashBase=0", sFast)
+	}
+	// Clean bout won by Team B would otherwise let Team B claim the Team Battle bonus.
+	play(sidTeam, 2, ModeTeam, 1, 3, false, 15*time.Second, wire.MatchOutcomeTeamBWin)
+	for _, claimant := range []uint64{3, 1} {
+		if _, err := tbl.ClaimRoomBonus(sidTeam, claimant, 1, ModeTeam, 2, snaps.snap); !errors.Is(err, ErrBonusIneligible) {
+			t.Fatalf("tooFast-tainted Team Battle ClaimRoomBonus(%d) err = %v, want ErrBonusIneligible", claimant, err)
+		}
+	}
+	// Next clean Team Battle succeeds.
+	play(sidTeam, 3, ModeTeam, 1, 3, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	if _, err := tbl.ClaimRoomBonus(sidTeam, 1, 1, ModeTeam, 2, snaps.snap); err != nil {
+		t.Fatalf("next clean Team Battle after tooFast taint failed: %v", err)
+	}
+
+	// 2. ModeTournament: PairPerHour-limited Alpha-152 bout must still taint the Tournament run.
+	tbl.SetLimits(limits.MatchLimits{MinDuration: 10 * time.Second, PairPerHour: 1})
+	sidTourney := [8]byte{81}
+	tbl.RecordRoomPeak(sidTourney, 4)
+	// First bout (3 vs 4) consumes the pair quota in this hour (non-Alpha warm-up in another sid).
+	play([8]byte{89}, 1, ModeSingle, 3, 4, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	// Now in sidTourney: P1 wins clean semi, P3 beats P4 with Alpha hitting PairPerHour, P1 wins clean final.
+	play(sidTourney, 1, ModeTournament, 1, 2, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	sPair := play(sidTourney, 2, ModeTournament, 3, 4, true, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	if sPair.Unrated != UnratedPairLimit || findChange(t, sPair, 3).CashBase != 0 {
+		t.Fatalf("pair-limited tourney alpha = %+v, want UnratedPairLimit and CashBase=0", sPair)
+	}
+	play(sidTourney, 3, ModeTournament, 1, 3, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	if _, err := tbl.ClaimRoomBonus(sidTourney, 1, 1, ModeTournament, 2, snaps.snap); !errors.Is(err, ErrBonusIneligible) {
+		t.Fatalf("pair-limited-tainted Tournament ClaimRoomBonus err = %v, want ErrBonusIneligible", err)
+	}
+	// Advance past the 1h pair window; next clean Tournament succeeds.
+	clk.advance(2 * time.Hour)
+	play(sidTourney, 4, ModeTournament, 1, 2, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	play(sidTourney, 5, ModeTournament, 1, 3, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	if _, err := tbl.ClaimRoomBonus(sidTourney, 1, 1, ModeTournament, 2, snaps.snap); err != nil {
+		t.Fatalf("next clean Tournament after pair-limit taint failed: %v", err)
+	}
+
+	// 3. ModeSurvival: tooFast loss to Alpha-152 must still reset loser's survivalWins to 0.
+	tbl.SetLimits(limits.MatchLimits{MinDuration: 10 * time.Second})
+	sidSurv := [8]byte{82}
+	play(sidSurv, 1, ModeSurvival, 1, 2, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	play(sidSurv, 2, ModeSurvival, 1, 2, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	// Player 1 loses quickly to Alpha-152 (< MinDuration).
+	sSurvFast := play(sidSurv, 3, ModeSurvival, 1, 2, true, 2*time.Second, wire.MatchOutcomeTeamBWin)
+	if sSurvFast.Unrated != UnratedTooFast || findChange(t, sSurvFast, 2).CashBase != 0 {
+		t.Fatalf("tooFast survival alpha = %+v, want UnratedTooFast and CashBase=0", sSurvFast)
+	}
+	// Player 1's next clean Survival win must start at survRound=1 (+110 GP), not survRound=3 (+130 GP).
+	sSurvNext := play(sidSurv, 4, ModeSurvival, 1, 2, false, 15*time.Second, wire.MatchOutcomeTeamAWin)
+	if c := findChange(t, sSurvNext, 1); c.GpDelta != 110 {
+		t.Fatalf("Survival win after tooFast Alpha loss GpDelta = %d, want 110 (reset survivalWins)", c.GpDelta)
 	}
 }

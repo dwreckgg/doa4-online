@@ -17,14 +17,18 @@ namespace doa4::rpo {
 
 inline constexpr std::array<uint16_t, 5> kAllowedMaxPings = {0, 50, 100, 150, 200};
 inline constexpr const char* kRecordKeyMaxPing = "rpo_max_ping";
+inline constexpr const char* kRecordKeyAlpha152 = "rpo_alpha152";
 
 bool IsAllowedMaxPing(uint16_t ms);
 uint16_t SanitizeMaxPing(int32_t raw);
 uint16_t StepMaxPing(uint16_t cur, int delta);
 std::string FormatMaxPingLabel(uint16_t ms);
+std::string FormatAlpha152Label(bool enabled);
 
 uint16_t ReadRecordMaxPing(const rp::meet::Record& rec);
 void WriteRecordMaxPing(rp::meet::Record* rec, uint16_t ms);
+bool ReadRecordAlpha152(const rp::meet::Record& rec);
+void WriteRecordAlpha152(rp::meet::Record* rec, bool enabled);
 
 struct PreJoinProbeResult {
   bool done = false;
@@ -95,27 +99,39 @@ inline constexpr uint32_t kLrApplyMessageToWidgets = 0x824A4484u;       // sub_8
 inline constexpr uint16_t kCreateConfirmRowIndex = 0;
 inline constexpr uint16_t kCreateFlagRowIndex = 15;
 inline constexpr uint16_t kCreateMaxPingRowIndex = 16;
+inline constexpr uint16_t kCreateAlpha152RowIndex = 17;
 inline constexpr uint32_t kCreateMaxPingSfxId = 0xBCu;
 inline constexpr uint32_t kCreateFocusMoveSfxId = 9u;
 inline constexpr const char* kCreateMaxPingLabel = "Max Ping";
 inline constexpr const char* kCreateMaxPingHelpText = "Set the maximum ping allowed to join this lobby.";
+inline constexpr const char* kCreateAlpha152Label = "Alpha-152";
+inline constexpr const char* kCreateAlpha152HelpText =
+    "Allow Alpha-152 in character select (matches with her are unranked).";
+inline constexpr const char* kCreateAlpha152FirstTimeNotice =
+    "Matches in this lobby where Alpha-152 is picked are unranked and will not count for grade points or leaderboard "
+    "stats.\nYou will still earn Zack Cash as normal.";
 
 struct CreateLobbyMaxPingStepResult {
   bool handled = false;
   bool entered_row_16 = false;
+  bool entered_row_17 = false;
   bool exited_to_flag = false;
   bool exited_to_create = false;
   bool value_changed = false;
+  bool alpha152_changed = false;
   bool cancelled = false;
   uint32_t sfx_id = 0;
   uint16_t value_ms = 0;
+  bool alpha152_enabled = false;
 
   bool operator==(const CreateLobbyMaxPingStepResult&) const = default;
 };
 
-// Pure state machine for the 17th row ("Max Ping") appended below row 15 ("Flag") in Create Lobby.
-// Navigation wraps 15 (Flag) <-> 16 (Max Ping) <-> 0 (Create); Left/Right/A on row 16 cycle
-// 0 <-> 50 <-> 100 <-> 150 <-> 200 and request SFX 0xBC; B cancels uncommitted changes.
+// Pure state machine for the custom rows appended below row 15 ("Flag") in Create Lobby:
+// row 16 ("Max Ping") and row 17 ("Alpha-152"). Navigation wraps 15 (Flag) <-> 16 (Max Ping) <->
+// 17 (Alpha-152) <-> 0 (Create); Left/Right/A on row 16 cycle 0 <-> 50 <-> 100 <-> 150 <-> 200
+// with SFX 0xBC; Left/Right/A on row 17 toggle No <-> Yes with SFX 0xBC; B cancels uncommitted
+// changes. Open() always resets Alpha-152 to false ("No").
 class CreateLobbyMaxPingMenuState {
  public:
   void Open(int32_t initial_raw_ms);
@@ -123,9 +139,13 @@ class CreateLobbyMaxPingMenuState {
 
   bool open() const { return open_; }
   bool row_16_focused() const { return row_16_focused_; }
+  bool row_17_focused() const { return row_17_focused_; }
   uint16_t value_ms() const { return value_ms_; }
   uint16_t confirmed_ms() const { return confirmed_ms_; }
   std::string value_label() const { return FormatMaxPingLabel(value_ms_); }
+  bool alpha152_enabled() const { return alpha152_enabled_; }
+  bool confirmed_alpha152() const { return confirmed_alpha152_; }
+  std::string alpha152_label() const { return FormatAlpha152Label(alpha152_enabled_); }
 
   CreateLobbyMaxPingStepResult HandleInput(uint8_t native_focused_row, bool up, bool down, bool left, bool right,
                                            bool confirm_a, bool cancel_b);
@@ -135,8 +155,11 @@ class CreateLobbyMaxPingMenuState {
  private:
   bool open_ = false;
   bool row_16_focused_ = false;
+  bool row_17_focused_ = false;
   uint16_t value_ms_ = 0;
   uint16_t confirmed_ms_ = 0;
+  bool alpha152_enabled_ = false;
+  bool confirmed_alpha152_ = false;
 };
 
 // Encodes UTF-8 text into null-terminated big-endian UTF-16 bytes (Xbox 360 guest layout).
@@ -160,9 +183,12 @@ bool ShouldSwapJoinRefusalDialog(bool online, uint32_t lr, uint32_t r3, uint32_t
 
 // Quick Match offers the first of the game's search results only. `results` is the game's own array (kSearchResultBytes
 // each, big-endian) after its ping prune and its sort by ping; the answer is the entries to keep, in order: those this
-// player can enter, or all when there is none. The open slots are the fields the game shows (and sorts by); a free
-// private slot counts when `invited` says this player holds an invitation to that sid.
+// player can enter, or all non-Alpha-152 entries when none has open slots (empty when every entry is excluded by
+// `is_alpha152`, so Quick Match never silently drops a player into an Alpha-152 room). The open slots are the fields
+// the game shows (and sorts by); a free private slot counts when `invited` says this player holds an invitation to
+// that sid.
 inline constexpr size_t kSearchResultBytes = 0x88;
-std::vector<uint8_t> QuickMatchResults(std::span<const uint8_t> results, const std::function<bool(uint64_t)>& invited);
+std::vector<uint8_t> QuickMatchResults(std::span<const uint8_t> results, const std::function<bool(uint64_t)>& invited,
+                                       const std::function<bool(uint64_t)>& is_alpha152 = {});
 
 }  // namespace doa4::rpo

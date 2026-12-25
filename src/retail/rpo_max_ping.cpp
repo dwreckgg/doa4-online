@@ -56,6 +56,8 @@ std::string FormatMaxPingLabel(uint16_t ms) {
   return std::to_string(sanitized) + " ms";
 }
 
+std::string FormatAlpha152Label(bool enabled) { return enabled ? "Yes" : "No"; }
+
 uint16_t ReadRecordMaxPing(const rp::meet::Record& rec) {
   const auto it = rec.find(kRecordKeyMaxPing);
   if (it == rec.end()) return 0;
@@ -72,6 +74,20 @@ void WriteRecordMaxPing(rp::meet::Record* rec, uint16_t ms) {
     return;
   }
   (*rec)[kRecordKeyMaxPing] = std::to_string(sanitized);
+}
+
+bool ReadRecordAlpha152(const rp::meet::Record& rec) {
+  const auto it = rec.find(kRecordKeyAlpha152);
+  return it != rec.end() && it->second == "1";
+}
+
+void WriteRecordAlpha152(rp::meet::Record* rec, bool enabled) {
+  if (!rec) return;
+  if (!enabled) {
+    rec->erase(kRecordKeyAlpha152);
+    return;
+  }
+  (*rec)[kRecordKeyAlpha152] = "1";
 }
 
 void PreJoinProbePlanner::Start(uint32_t now_ms) {
@@ -173,14 +189,19 @@ void CreateLobbyMaxPingMenuState::Open(int32_t initial_raw_ms) {
   const uint16_t sanitized = SanitizeMaxPing(initial_raw_ms);
   open_ = true;
   row_16_focused_ = false;
+  row_17_focused_ = false;
   value_ms_ = sanitized;
   confirmed_ms_ = sanitized;
+  alpha152_enabled_ = false;
+  confirmed_alpha152_ = false;
 }
 
 void CreateLobbyMaxPingMenuState::Reset() {
   open_ = false;
   row_16_focused_ = false;
+  row_17_focused_ = false;
   value_ms_ = confirmed_ms_;
+  alpha152_enabled_ = confirmed_alpha152_;
 }
 
 CreateLobbyMaxPingStepResult CreateLobbyMaxPingMenuState::HandleInput(uint8_t native_focused_row, bool up, bool down,
@@ -189,42 +210,74 @@ CreateLobbyMaxPingStepResult CreateLobbyMaxPingMenuState::HandleInput(uint8_t na
   CreateLobbyMaxPingStepResult res;
   if (!open_) return res;
   res.value_ms = value_ms_;
+  res.alpha152_enabled = alpha152_enabled_;
 
-  if (!row_16_focused_) {
-    if ((native_focused_row == kCreateFlagRowIndex && down) ||
-        (native_focused_row == kCreateConfirmRowIndex && up)) {
+  if (!row_16_focused_ && !row_17_focused_) {
+    if (native_focused_row == kCreateFlagRowIndex && down) {
       row_16_focused_ = true;
       res.handled = true;
       res.entered_row_16 = true;
+      res.sfx_id = kCreateFocusMoveSfxId;
+    } else if (native_focused_row == kCreateConfirmRowIndex && up) {
+      row_17_focused_ = true;
+      res.handled = true;
+      res.entered_row_17 = true;
       res.sfx_id = kCreateFocusMoveSfxId;
     }
     return res;
   }
 
-  // Row 16 ("Max Ping") currently holds focus; consume input so native rows stay parked.
+  // Row 16 ("Max Ping") or Row 17 ("Alpha-152") currently holds focus; consume input so native rows stay parked.
   res.handled = true;
+  if (row_16_focused_) {
+    if (up) {
+      row_16_focused_ = false;
+      res.exited_to_flag = true;
+      res.sfx_id = kCreateFocusMoveSfxId;
+    } else if (down) {
+      row_16_focused_ = false;
+      row_17_focused_ = true;
+      res.entered_row_17 = true;
+      res.sfx_id = kCreateFocusMoveSfxId;
+    } else if (left) {
+      value_ms_ = StepMaxPing(value_ms_, -1);
+      res.value_changed = true;
+      res.sfx_id = kCreateMaxPingSfxId;
+      res.value_ms = value_ms_;
+    } else if (right || confirm_a) {
+      value_ms_ = StepMaxPing(value_ms_, 1);
+      res.value_changed = true;
+      res.sfx_id = kCreateMaxPingSfxId;
+      res.value_ms = value_ms_;
+    } else if (cancel_b) {
+      Cancel();
+      res.cancelled = true;
+      res.value_ms = value_ms_;
+      res.alpha152_enabled = alpha152_enabled_;
+    }
+    return res;
+  }
+
+  // Row 17 ("Alpha-152").
   if (up) {
-    row_16_focused_ = false;
-    res.exited_to_flag = true;
+    row_17_focused_ = false;
+    row_16_focused_ = true;
+    res.entered_row_16 = true;
     res.sfx_id = kCreateFocusMoveSfxId;
   } else if (down) {
-    row_16_focused_ = false;
+    row_17_focused_ = false;
     res.exited_to_create = true;
     res.sfx_id = kCreateFocusMoveSfxId;
-  } else if (left) {
-    value_ms_ = StepMaxPing(value_ms_, -1);
-    res.value_changed = true;
+  } else if (left || right || confirm_a) {
+    alpha152_enabled_ = !alpha152_enabled_;
+    res.alpha152_changed = true;
     res.sfx_id = kCreateMaxPingSfxId;
-    res.value_ms = value_ms_;
-  } else if (right || confirm_a) {
-    value_ms_ = StepMaxPing(value_ms_, 1);
-    res.value_changed = true;
-    res.sfx_id = kCreateMaxPingSfxId;
-    res.value_ms = value_ms_;
+    res.alpha152_enabled = alpha152_enabled_;
   } else if (cancel_b) {
     Cancel();
     res.cancelled = true;
     res.value_ms = value_ms_;
+    res.alpha152_enabled = alpha152_enabled_;
   }
   return res;
 }
@@ -232,15 +285,19 @@ CreateLobbyMaxPingStepResult CreateLobbyMaxPingMenuState::HandleInput(uint8_t na
 uint16_t CreateLobbyMaxPingMenuState::Confirm() {
   confirmed_ms_ = SanitizeMaxPing(value_ms_);
   value_ms_ = confirmed_ms_;
+  confirmed_alpha152_ = alpha152_enabled_;
   open_ = false;
   row_16_focused_ = false;
+  row_17_focused_ = false;
   return confirmed_ms_;
 }
 
 void CreateLobbyMaxPingMenuState::Cancel() {
   open_ = false;
   row_16_focused_ = false;
+  row_17_focused_ = false;
   value_ms_ = confirmed_ms_;
+  alpha152_enabled_ = confirmed_alpha152_;
 }
 
 std::vector<uint8_t> EncodeUtf16BeNullTerminated(std::string_view text, size_t max_chars) {
@@ -329,20 +386,25 @@ bool ShouldSwapJoinRefusalDialog(bool online, uint32_t lr, uint32_t r3, uint32_t
   return current_page == kJoinNoticePageAddr || current_page == kJoinSearchLostNoticePageAddr;
 }
 
-std::vector<uint8_t> QuickMatchResults(std::span<const uint8_t> results, const std::function<bool(uint64_t)>& invited) {
+std::vector<uint8_t> QuickMatchResults(std::span<const uint8_t> results, const std::function<bool(uint64_t)>& invited,
+                                       const std::function<bool(uint64_t)>& is_alpha152) {
   // XSESSION_INFO first (the sid leads it), then the open public slots at +0x44 and the open private ones at +0x48.
   const auto number = [](std::span<const uint8_t> be) {
     uint64_t v = 0;
     for (const uint8_t b : be) v = v << 8 | b;
     return v;
   };
+  std::vector<uint8_t> non_alpha;
   std::vector<uint8_t> kept;
   for (size_t at = 0; at + kSearchResultBytes <= results.size(); at += kSearchResultBytes) {
     const std::span<const uint8_t> e = results.subspan(at, kSearchResultBytes);
-    if (number(e.subspan(0x44, 4)) != 0 || (number(e.subspan(0x48, 4)) != 0 && invited(number(e.first(8)))))
+    const uint64_t sid = number(e.first(8));
+    if (is_alpha152 && is_alpha152(sid)) continue;
+    non_alpha.insert(non_alpha.end(), e.begin(), e.end());
+    if (number(e.subspan(0x44, 4)) != 0 || (number(e.subspan(0x48, 4)) != 0 && invited && invited(sid)))
       kept.insert(kept.end(), e.begin(), e.end());
   }
-  return kept.empty() ? std::vector<uint8_t>(results.begin(), results.end()) : kept;
+  return kept.empty() ? non_alpha : kept;
 }
 
 }  // namespace doa4::rpo

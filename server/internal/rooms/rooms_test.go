@@ -2060,3 +2060,176 @@ func TestSetConnTypeNotifiesWithUpdatedConnType(t *testing.T) {
 		t.Fatalf("after SetConnType members = %+v", after.Members)
 	}
 }
+
+func TestCreateWhyAlpha152ValidationAndCanonicalization(t *testing.T) {
+	f := newFixture(t, Config{Cap: 4, MaxRooms: 16, MaxPerAddr: 16})
+
+	cases := []struct {
+		name      string
+		rec       map[string]string
+		wantAlpha bool
+		wantHas   bool
+		wantVal   string
+	}{
+		{"absent", map[string]string{"mode": "ranked"}, false, false, ""},
+		{"zero", map[string]string{"rpo_alpha152": "0", "mode": "ranked"}, false, false, ""},
+		{"one", map[string]string{"rpo_alpha152": "1", "mode": "ranked"}, true, true, "1"},
+		{"one_with_max_ping", map[string]string{"rpo_alpha152": "1", "rpo_max_ping": "100"}, true, true, "1"},
+	}
+	for i, tc := range cases {
+		sid := sidOf(byte(i + 1))
+		host := mem(uint32(i+1), "b")
+		_, st, why := f.tab.CreateWhy(host, "a-"+tc.name, sid, 4, 0, nil, mustEncodeRecord(t, tc.rec), []byte("q"))
+		if st != StatusDone || why != "" {
+			t.Fatalf("%s: CreateWhy = (%d, %q), want (0, \"\")", tc.name, st, why)
+		}
+		if got := f.tab.IsAlpha152(sid); got != tc.wantAlpha {
+			t.Fatalf("%s: IsAlpha152 = %v, want %v", tc.name, got, tc.wantAlpha)
+		}
+		lr := f.tab.Lookup(99, "b", sid, false)
+		if lr.Status != StatusDone {
+			t.Fatalf("%s: Lookup status %d", tc.name, lr.Status)
+		}
+		dec := mustDecodeRecord(t, lr.Listing.Record)
+		gotVal, has := dec["rpo_alpha152"]
+		if has != tc.wantHas || gotVal != tc.wantVal {
+			t.Fatalf("%s: Lookup rpo_alpha152 = (%q, %v), want (%q, %v)", tc.name, gotVal, has, tc.wantVal, tc.wantHas)
+		}
+		if tc.name == "one_with_max_ping" && dec["rpo_max_ping"] != "100" {
+			t.Fatalf("%s: Lookup rpo_max_ping = %q, want 100", tc.name, dec["rpo_max_ping"])
+		}
+	}
+
+	if f.tab.IsAlpha152(sidOf(99)) {
+		t.Fatalf("IsAlpha152(unknown) = true, want false")
+	}
+
+	for i, bad := range []string{"2", "true", "01", "", " 1", "1 ", "-1", "yes"} {
+		sid := sidOf(byte(50 + i))
+		host := mem(uint32(50+i), "b")
+		_, st, why := f.tab.CreateWhy(host, "bad-"+string(rune('a'+i)), sid, 4, 0, nil,
+			mustEncodeRecord(t, map[string]string{"rpo_alpha152": bad}), nil)
+		if st != StatusRefused || why != CauseAlpha152 {
+			t.Fatalf("bad %q: CreateWhy = (%d, %q), want (%d, %q)", bad, st, why, StatusRefused, CauseAlpha152)
+		}
+	}
+}
+
+func TestClaimWhyPreservesAlpha152(t *testing.T) {
+	f := newFixture(t, Config{Cap: 4})
+	s := sidOf(40)
+	h1 := mem(1, "b")
+	h2 := mem(2, "b")
+
+	origTok, st, why := f.tab.CreateWhy(h1, "a1", s, 4, 0, nil,
+		mustEncodeRecord(t, map[string]string{"rpo_alpha152": "1", "rpo_max_ping": "100", "map": "1"}), []byte("q1"))
+	if st != StatusDone || why != "" {
+		t.Fatalf("CreateWhy: (%d, %q)", st, why)
+	}
+	f.join(h2, s, StatusDone)
+
+	// Host 1 leaves -> hostAbsent; IsAlpha152 stays true.
+	if st, _, _ := f.tab.Delete(h1.Number, s); st != StatusDone {
+		t.Fatalf("Delete host: %d", st)
+	}
+	if !f.tab.IsAlpha152(s) {
+		t.Fatalf("IsAlpha152 while hostAbsent = false, want true")
+	}
+
+	// Host 2 claims with a record attempting to clear or spoof rpo_alpha152.
+	claimTok, st, why := f.tab.ClaimWhy(h2, "a2", s, 4, 0,
+		mustEncodeRecord(t, map[string]string{"rpo_alpha152": "0", "map": "2"}), []byte("q2"))
+	if st != StatusDone || why != "" || claimTok != origTok {
+		t.Fatalf("ClaimWhy: (%x, %d, %q), want origTok %x", claimTok, st, why, origTok)
+	}
+	if !f.tab.IsAlpha152(s) {
+		t.Fatalf("IsAlpha152 after ClaimWhy = false, want true")
+	}
+	dec := mustDecodeRecord(t, f.listed(9, "b")[0].Record)
+	if dec["rpo_alpha152"] != "1" || dec["rpo_max_ping"] != "100" || dec["map"] != "2" {
+		t.Fatalf("Search record after ClaimWhy = %v, want rpo_alpha152=1 rpo_max_ping=100 map=2", dec)
+	}
+
+	// Empty record on ClaimWhy still injects rpo_alpha152="1".
+	s2 := sidOf(41)
+	f.tab.CreateWhy(mem(10, "b"), "a10", s2, 4, 0, nil, mustEncodeRecord(t, map[string]string{"rpo_alpha152": "1"}), nil)
+	f.join(mem(11, "b"), s2, StatusDone)
+	f.tab.Delete(10, s2)
+	if _, st, why := f.tab.ClaimWhy(mem(11, "b"), "a11", s2, 4, 0, nil, nil); st != StatusDone || why != "" {
+		t.Fatalf("ClaimWhy empty record: (%d, %q)", st, why)
+	}
+	lr2 := f.tab.Lookup(9, "b", s2, false)
+	if mustDecodeRecord(t, lr2.Listing.Record)["rpo_alpha152"] != "1" {
+		t.Fatalf("empty claim record rpo_alpha152 = %v, want 1", mustDecodeRecord(t, lr2.Listing.Record))
+	}
+
+	// Non-Alpha room strips spoofed rpo_alpha152="1" on ClaimWhy.
+	s3 := sidOf(42)
+	f.tab.CreateWhy(mem(20, "b"), "a20", s3, 4, 0, nil, mustEncodeRecord(t, map[string]string{"mode": "free"}), nil)
+	f.join(mem(21, "b"), s3, StatusDone)
+	f.tab.Delete(20, s3)
+	if _, st, why := f.tab.ClaimWhy(mem(21, "b"), "a21", s3, 4, 0, mustEncodeRecord(t, map[string]string{"rpo_alpha152": "1"}), nil); st != StatusDone || why != "" {
+		t.Fatalf("ClaimWhy non-alpha: (%d, %q)", st, why)
+	}
+	if f.tab.IsAlpha152(s3) {
+		t.Fatalf("non-alpha room gained IsAlpha152 after ClaimWhy")
+	}
+	lr3 := f.tab.Lookup(9, "b", s3, false)
+	if _, has := mustDecodeRecord(t, lr3.Listing.Record)["rpo_alpha152"]; has {
+		t.Fatalf("non-alpha room gained rpo_alpha152 in record after ClaimWhy")
+	}
+}
+
+func TestSearchOrdersNonAlphaAheadOfAlpha152(t *testing.T) {
+	f := newFixture(t, Config{Cap: 6, MaxRooms: 16, MaxPerAddr: 16})
+	mk := func(id byte, build string, pub uint8, alpha bool) {
+		t.Helper()
+		rec := map[string]string{"mode": "ranked"}
+		if alpha {
+			rec["rpo_alpha152"] = "1"
+		}
+		if _, st, why := f.tab.CreateWhy(mem(uint32(id), build), "a-"+string(rune('0'+id)), sidOf(id), pub, 0, nil, mustEncodeRecord(t, rec), nil); st != StatusDone {
+			t.Fatalf("CreateWhy %d: (%d, %q)", id, st, why)
+		}
+	}
+
+	// Interleaved creation order across open/full and non-Alpha/Alpha-152:
+	mk(1, "b", 3, true)  // open Alpha #1
+	mk(2, "b", 1, false) // full non-Alpha #1
+	mk(3, "b", 3, false) // open non-Alpha #1
+	mk(4, "b", 1, true)  // full Alpha #1
+	mk(5, "b", 3, true)  // open Alpha #2
+	mk(6, "b", 3, false) // open non-Alpha #2
+	mk(7, "b", 1, false) // full non-Alpha #2
+	mk(8, "b", 1, true)  // full Alpha #2
+
+	// Open non-Alpha (3, 6), open Alpha (1, 5), full non-Alpha (2, 7), full Alpha (4, 8).
+	f.wantOrder("all rooms", 99, 25, 3, 6, 1, 5, 2, 7, 4, 8)
+	f.wantOrder("max 3", 99, 3, 3, 6, 1)
+	f.wantOrder("max 5", 99, 5, 3, 6, 1, 5, 2)
+
+	// Older freeOnly client (0.4.45) omits full rooms and still puts non-Alpha ahead of Alpha.
+	g := newFixture(t, Config{Cap: 6, MaxRooms: 16, MaxPerAddr: 16})
+	mkOld := func(id byte, pub uint8, alpha bool) {
+		rec := map[string]string{"mode": "ranked"}
+		if alpha {
+			rec["rpo_alpha152"] = "1"
+		}
+		if _, st, why := g.tab.CreateWhy(mem(uint32(id), "0.4.45"), "o-"+string(rune('0'+id)), sidOf(id), pub, 0, nil, mustEncodeRecord(t, rec), nil); st != StatusDone {
+			t.Fatalf("CreateWhy old %d: (%d, %q)", id, st, why)
+		}
+	}
+	mkOld(1, 3, true)
+	mkOld(2, 1, false)
+	mkOld(3, 3, false)
+	mkOld(4, 1, true)
+	mkOld(5, 3, true)
+	mkOld(6, 3, false)
+	var got []byte
+	for _, l := range g.tab.Search(99, "0.4.45", 25) {
+		got = append(got, l.Sid[0])
+	}
+	if !bytes.Equal(got, []byte{3, 6, 1, 5}) {
+		t.Fatalf("0.4.45 Search order = %v, want [3 6 1 5]", got)
+	}
+}

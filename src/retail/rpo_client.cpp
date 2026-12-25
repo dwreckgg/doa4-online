@@ -280,7 +280,9 @@ bool RequestDecodes(uint8_t t, std::span<const uint8_t> b, bool post) {
     case wire::kTypeRttReport: return post && wire::DecodeRttReport(b).has_value();
     case wire::kTypePromoList: return post && wire::DecodePromoList(b).has_value();
     case wire::kTypePromoClaim: return wire::DecodePromoClaim(b).has_value();
+    case wire::kTypePromoPresentClaim: return wire::DecodePromoPresentClaim(b).has_value();
     case wire::kTypeMatchStart: return wire::DecodeMatchStart(b).has_value();
+    case wire::kTypeMatchStartEx: return wire::DecodeMatchStartEx(b).has_value();
     case wire::kTypeMatchResult: return wire::DecodeMatchResult(b).has_value();
     case wire::kTypeRoomBonusClaim: return wire::DecodeRoomBonusClaim(b).has_value();
     case wire::kTypeEconomyGet: return wire::DecodeEconomyGet(b).has_value();
@@ -626,8 +628,20 @@ bool Client::SyncPromoClaim(std::string_view id, uint8_t stage, uint8_t lobby_id
   return SyncRoundTrip(wire::kTypePromoClaim, std::move(body), timeout).has_value();
 }
 
+bool Client::SendPromoPresentClaim(const wire::PromoPresentClaim& msg, std::chrono::milliseconds timeout) {
+  return SyncRoundTrip(wire::kTypePromoPresentClaim, wire::Encode(msg), timeout).has_value();
+}
+
+bool Client::PostPromoPresentClaim(const wire::PromoPresentClaim& msg) {
+  return SendEncodedPost(wire::kTypePromoPresentClaim, wire::Encode(msg));
+}
+
 bool Client::SendMatchStart(const wire::MatchStart& msg) {
   return SendEncodedPost(wire::kTypeMatchStart, wire::Encode(msg));
+}
+
+bool Client::SendMatchStartEx(const wire::MatchStartEx& msg) {
+  return SendEncodedPost(wire::kTypeMatchStartEx, wire::Encode(msg));
 }
 
 bool Client::SendMatchResult(const wire::MatchResult& msg) {
@@ -1160,7 +1174,8 @@ bool Client::HandleFrame(Conn* c, std::span<const uint8_t> bytes, End* end) {
             slot->economy = std::move(*es);
             slot->ok = true;
             slot->done = true;
-          } else if (type == wire::kTypeAck && slot->type == wire::kTypePromoClaim) {
+          } else if (type == wire::kTypeAck &&
+                     (slot->type == wire::kTypePromoClaim || slot->type == wire::kTypePromoPresentClaim)) {
             slot->ok = (body[4] == 0);
             slot->done = true;
             ++counters_.post_replies;

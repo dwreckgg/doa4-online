@@ -273,4 +273,54 @@ UnlockResult ApplyUnlock(const GuestBytes& guest, uint32_t profile, Unlock what,
   return result;
 }
 
+int SyncShopCostumeSoldOut(const GuestBytes& guest, uint32_t save_profile, uint32_t shop_profile) {
+  if (save_profile == 0u || shop_profile == 0u) return 0;
+  uint32_t count = (uint32_t(guest.Read(shop_profile + kShopDailyCostumeCountOff)) << 8) |
+                   uint32_t(guest.Read(shop_profile + kShopDailyCostumeCountOff + 1u));
+  if (count > kShopDailyCostumeMaxEntries) count = kShopDailyCostumeMaxEntries;
+  int updated = 0;
+  for (uint32_t i = 0u; i < count; ++i) {
+    const uint32_t idx_addr = shop_profile + kShopDailyCostumeIndicesOff + i * 2u;
+    const uint16_t profile_idx =
+        uint16_t((uint16_t(guest.Read(idx_addr)) << 8) | uint16_t(guest.Read(idx_addr + 1u)));
+    if (profile_idx >= uint16_t(kCharacterCount)) continue;
+    const uint8_t char_id = guest.Read(kProfileIndexToChar + uint32_t(profile_idx));
+    const uint32_t sold_addr = shop_profile + kShopDailyCostumeSoldOutOff + i;
+    if (CostumesComplete(guest, save_profile, char_id, true) && guest.Read(sold_addr) == 0u) {
+      guest.Write(sold_addr, 1u);
+      ++updated;
+    }
+  }
+  return updated;
+}
+
+uint32_t FilterCompletedCostumeRewards(const GuestBytes& guest, uint32_t save_profile, uint32_t entries_addr,
+                                       uint32_t count) {
+  if (entries_addr == 0u || count == 0u) return 0u;
+  const uint32_t limit = count > uint32_t(kCharacterCount) ? uint32_t(kCharacterCount) : count;
+  if (save_profile == 0u) return limit;
+  uint32_t out = 0u;
+  for (uint32_t i = 0u; i < limit; ++i) {
+    const uint32_t src = entries_addr + i * 4u;
+    const uint8_t b0 = guest.Read(src + 0u);
+    const uint8_t b1 = guest.Read(src + 1u);
+    const uint8_t hi = guest.Read(src + 2u);
+    const uint8_t lo = guest.Read(src + 3u);
+    const uint16_t cell = uint16_t((uint16_t(hi) << 8) | uint16_t(lo));
+    if (b0 == 10u && cell < uint16_t(kCharacterCount) &&
+        CostumesComplete(guest, save_profile, guest.Read(kProfileIndexToChar + uint32_t(cell)), true)) {
+      continue;
+    }
+    if (out != i) {
+      const uint32_t dst = entries_addr + out * 4u;
+      guest.Write(dst + 0u, b0);
+      guest.Write(dst + 1u, b1);
+      guest.Write(dst + 2u, hi);
+      guest.Write(dst + 3u, lo);
+    }
+    ++out;
+  }
+  return out;
+}
+
 }  // namespace doa4::unlocks

@@ -561,14 +561,20 @@ func TestLoadSettingsPromosAndValidation(t *testing.T) {
 	if len(deploy.MilestoneThresholdsSec) != 0 {
 		t.Errorf("deploy/d4ro.json milestone_thresholds_sec = %v, want empty [] in repo", deploy.MilestoneThresholdsSec)
 	}
-	if len(deploy.Promos) != 1 {
-		t.Fatalf("deploy/d4ro.json len(promos) = %d, want 1", len(deploy.Promos))
+	if len(deploy.Promos) != 2 {
+		t.Fatalf("deploy/d4ro.json len(promos) = %d, want 2", len(deploy.Promos))
 	}
 	p := deploy.Promos[0]
 	if p.Id != "holiday-2026" || p.StartsAt != "2026-12-01T00:00:00Z" || p.EndsAt != "2027-01-08T00:00:00Z" ||
 		p.ZackCash != 10000 || p.LobbyId != 8 || !p.LobbyFallbackPick ||
 		p.PopupText == "" || p.NikkiGrantText == "" || p.NikkiPickText == "" {
 		t.Errorf("deploy/d4ro.json holiday-2026 = %+v", p)
+	}
+	p2 := deploy.Promos[1]
+	if p2.Id != "holiday-gift-2026" || p2.StartsAt != "2026-12-25T12:00:00Z" || p2.EndsAt != "2026-12-27T12:00:00Z" ||
+		p2.ZackCash != 30000 || p2.LobbyId != 0 || !p2.AvatarPresent ||
+		p2.PopupText == "" || p2.NikkiPresentText == "" {
+		t.Errorf("deploy/d4ro.json holiday-gift-2026 = %+v", p2)
 	}
 	if !reflect.DeepEqual(deploy.BoardExcludedPlayers, []uint32{140, 431}) {
 		t.Errorf("deploy/d4ro.json board_excluded_players = %v, want [140 431]", deploy.BoardExcludedPlayers)

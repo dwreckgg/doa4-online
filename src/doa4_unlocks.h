@@ -130,4 +130,23 @@ int OpenStageCount(const GuestBytes& guest, uint32_t profile);
 // the suits; kTable (the online session only) is the table's.
 UnlockResult ApplyUnlock(const GuestBytes& guest, uint32_t profile, Unlock what, CostumeMax max = CostumeMax::kOwn);
 
+// Zack's Shop daily costume offers inside shop_profile (DAT_830f5228, dailyOffers at +0x4D08):
+// - costumeCharIndices (BE u16[23]): +0x4E02 (profile indices 0..22 mapped via kProfileIndexToChar)
+// - costumeCount (BE u16):           +0x4E48 (clamped to <= 23)
+// - costumeSoldOut (u8[23]):         +0x4E4A
+inline constexpr uint32_t kShopDailyCostumeIndicesOff = 0x4E02u;
+inline constexpr uint32_t kShopDailyCostumeCountOff = 0x4E48u;
+inline constexpr uint32_t kShopDailyCostumeSoldOutOff = 0x4E4Au;
+inline constexpr uint32_t kShopDailyCostumeMaxEntries = 23u;
+
+// Marks daily Zack's Shop costume offers as sold out (1) for every character whose costumes are
+// complete against OwnMaxCostumes (excluding imported suits). Returns how many flags changed 0 -> 1.
+int SyncShopCostumeSoldOut(const GuestBytes& guest, uint32_t save_profile, uint32_t shop_profile);
+
+// Post-filters sub_824C5BD0's 4-byte playtime milestone reward entries ({kind, pad, cell_hi, cell_lo}),
+// dropping costume entries (kind == 10, cell < 23) whose character is complete against OwnMaxCostumes,
+// compacting remaining entries in order, and returning the new count.
+uint32_t FilterCompletedCostumeRewards(const GuestBytes& guest, uint32_t save_profile, uint32_t entries_addr,
+                                       uint32_t count);
+
 }  // namespace doa4::unlocks

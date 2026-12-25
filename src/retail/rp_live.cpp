@@ -1306,10 +1306,16 @@ uint32_t StatsWrite(uint32_t buffer) {
         view_lines.push_back({v, std::move(properties), std::move(result), std::move(sums), false});  // wiring (t16a)
       }
       if (!online_views.empty()) {  // wiring, compiled by t16a, run first by Task 18: ONE write (R133)
-        const rpo::live::WriteOutcome out = rpo::live::StatsWrite(r.xuid, online_views);  // wiring (t16a, Task 18)
-        const std::string kept = out.fate == rpo::live::WriteFate::kQueued ? std::string() : out.reason;  // wiring
-        for (ViewLine& l : view_lines) {
-          if (l.online) l.result = {stats::StoreResult::Kind::kOnline, kept};  // wiring, compiled by t16a (Task 18)
+        if (rpo::live::SuppressStatsWrite()) {
+          for (ViewLine& l : view_lines) {
+            if (l.online) l.result = {stats::StoreResult::Kind::kOnline, "skipped (unranked alpha-152)"};
+          }
+        } else {
+          const rpo::live::WriteOutcome out = rpo::live::StatsWrite(r.xuid, online_views);  // wiring (t16a, Task 18)
+          const std::string kept = out.fate == rpo::live::WriteFate::kQueued ? std::string() : out.reason;  // wiring
+          for (ViewLine& l : view_lines) {
+            if (l.online) l.result = {stats::StoreResult::Kind::kOnline, kept};  // wiring, compiled by t16a (Task 18)
+          }
         }
       }
       for (const ViewLine& l : view_lines) {

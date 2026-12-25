@@ -502,6 +502,7 @@ struct ListedRoom {
   uint16_t max_ping_ms = 0;       // what a join here must measure against; 0 = join without a probe
   uint16_t room_max_ping_ms = 0;  // the room's own Max Ping (an invited friend joins without a probe, the room keeps its cap)
   bool invited = false;           // listed by a lookup with an invitation (Friends menu), which the store then forgets
+  bool alpha152 = false;          // true when the room record advertises rpo_alpha152="1"
 };
 std::map<uint64_t, ListedRoom> LastRoomList();  // the kept entries of the latest ROOM_LIST, by sid
 
@@ -756,6 +757,8 @@ void CompletePromoPopup(const std::string& id);
 promos::ShopDecision DecideShopPromo(uint32_t owned_lobby_mask);
 void CompletePromoLobby(std::string_view promo_id, uint8_t lobby_id = 0);
 bool SyncCompletePromoLobby(std::string_view promo_id, uint8_t picked_lobby_id);
+std::optional<economy::State> SyncCompletePromoPresent(std::string_view promo_id, std::vector<uint8_t> owned_z);
+void CompletePromoPresentSilent(std::string_view promo_id);
 
 // Server-authoritative economy & match attestation (kProto = 3).
 struct EconomySnapshot {
@@ -774,6 +777,7 @@ std::optional<economy::State> SyncEconomyBuy(const wire::EconomyBuy& msg);
 std::optional<economy::State> SyncEconomyMilestone(const wire::EconomyMilestone& msg);
 bool SendEconomyEquip(const wire::EconomyEquip& msg);
 bool SendMatchStart(const wire::MatchStart& msg);
+bool SendMatchStartEx(const wire::MatchStartEx& msg);
 bool SendMatchResult(const wire::MatchResult& msg);
 bool SendRoomBonusClaim(const wire::RoomBonusClaim& msg);
 std::optional<wire::MatchSettled> TakePendingMatchSettled();
@@ -817,6 +821,16 @@ ConnType ConnTypeOfXuid(uint64_t xuid);
 // Create-lobby Max Ping setting (Feature 3): sanitized to {0, 50, 100, 150, 200}.
 void SetCreateMaxPing(uint16_t ms);
 uint16_t CreateMaxPing();
+
+// Create-lobby & current-room Alpha-152 flag (default false; never persisted across lobbies).
+void SetCreateAlpha152(bool enabled);
+bool CreateAlpha152();
+bool CurrentRoomAlpha152();
+bool RoomHasAlpha152(uint64_t sid_be);
+
+// Suppresses online STATS_WRITE forwarding while ending an unranked Alpha-152 match.
+void SetSuppressStatsWrite(bool suppress);
+bool SuppressStatsWrite();
 
 // One-shot reason of the latest refused join, latched by FinishJoin for the statuses 4 (no slot free) and 11 (ping
 // too high) only. The next join, search or lobby of the player's own drops one nobody took; so does a lost connection.

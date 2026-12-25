@@ -392,6 +392,9 @@ std::string F(const Promos& m) {
 std::string F(const PromoClaim& m) {
   return O().f("id", J(m.id)).f("stage", J(m.stage)).f("lobby_id", J(m.lobby_id)).done();
 }
+std::string F(const PromoPresentClaim& m) {
+  return O().f("id", J(m.id)).f("owned_z", J(m.owned_z)).done();
+}
 std::string F(const MatchStart& m) {
   auto u64s = [](const std::vector<uint64_t>& v) { return List(v, [](uint64_t x) { return J(x); }); };
   return O()
@@ -559,6 +562,19 @@ std::string F(const RoomJoinPing& m) {
       .done();
 }
 std::string F(const RoomRejoin& m) { return O().f("sid", J(m.sid)).f("token", J(m.token)).done(); }
+std::string F(const MatchStartEx& m) {
+  auto u64s = [](const std::vector<uint64_t>& v) { return List(v, [](uint64_t x) { return J(x); }); };
+  return O()
+      .f("sid", J(m.sid))
+      .f("match_seq", J(m.match_seq))
+      .f("track", J(m.track))
+      .f("mode", J(m.mode))
+      .f("rounds", J(m.rounds))
+      .f("team_a", u64s(m.team_a))
+      .f("team_b", u64s(m.team_b))
+      .f("flags", J(m.flags))
+      .done();
+}
 std::string F(const Hello0& m) { return O().f("number", J(m.number)).done(); }
 std::string F(const Cookie& m) { return O().f("cookie", J(m.cookie)).done(); }
 std::string F(const Hello1& m) {
@@ -660,6 +676,7 @@ std::vector<Codec> Codecs() {
       Make<PromoList>(true, kTypePromoList, DecodePromoList),
       Make<Promos>(true, kTypePromos, DecodePromos),
       Make<PromoClaim>(true, kTypePromoClaim, DecodePromoClaim),
+      Make<PromoPresentClaim>(true, kTypePromoPresentClaim, DecodePromoPresentClaim),
       Make<MatchStart>(true, kTypeMatchStart, DecodeMatchStart),
       Make<MatchResult>(true, kTypeMatchResult, DecodeMatchResult),
       Make<MatchSettled>(true, kTypeMatchSettled, DecodeMatchSettled),
@@ -689,6 +706,7 @@ std::vector<Codec> Codecs() {
       Make<RoomProbeGrant>(true, kTypeRoomProbeGrant, DecodeRoomProbeGrant),
       Make<RoomJoinPing>(true, kTypeRoomJoinPing, DecodeRoomJoinPing),
       Make<RoomRejoin>(true, kTypeRoomRejoin, DecodeRoomRejoin),
+      Make<MatchStartEx>(true, kTypeMatchStartEx, DecodeMatchStartEx),
       Make<Hello0>(false, kKindHello0, DecodeHello0),
       Make<Cookie>(false, kKindCookie, DecodeCookie),
       Make<Hello1>(false, kKindHello1, DecodeHello1),
@@ -773,10 +791,10 @@ void VectorRows() {
       if (c->run(Span(bytes.data(), n), nullptr, nullptr)) all_short_refused = false;
     CHECK_MSG(all_short_refused, v.name);
   }
-  CHECK(rows == 77);  // 78 entries in the file, the handshake entry is a frame row
+  CHECK(rows == 79);  // 80 entries in the file, the handshake entry is a frame row
   // every WIRE.md row has at least one vector
   for (const Codec& c : codecs) CHECK((c.tcp ? seen_tcp : seen_udp)[c.type] >= 1);
-  CHECK(codecs.size() == 73);  // 63 W1 types + 10 W2 kinds
+  CHECK(codecs.size() == 75);  // 65 W1 types + 10 W2 kinds
   CHECK(kProto == 3);
   CHECK(kMaxCatalog == 32768);
   CHECK(kMaxEconomyBlob == 16384);
@@ -786,6 +804,7 @@ void VectorRows() {
   CHECK(kTypePromoList == 60);
   CHECK(kTypePromos == 61);
   CHECK(kTypePromoClaim == 62);
+  CHECK(kTypePromoPresentClaim == 63);
   CHECK(kTypeMatchStart == 70);
   CHECK(kTypeMatchResult == 71);
   CHECK(kTypeMatchSettled == 72);
@@ -811,6 +830,9 @@ void VectorRows() {
   CHECK(kPromoFlagPopupPending == 1u);
   CHECK(kPromoFlagLobbyPending == 2u);
   CHECK(kPromoFlagLobbyFallbackPick == 4u);
+  CHECK(kPromoFlagPresentPending == 8u);
+  CHECK(kMatchStartFlagUnrankedAlpha == 1u);
+  CHECK(kMatchStartFlagsMask == 0x01u);
   CHECK(kPromoStagePopup == 1u);
   CHECK(kPromoStageLobby == 2u);
   CHECK(kMaxPromos == 8);
@@ -902,6 +924,7 @@ void VectorRows() {
   CHECK(kTypeRoomProbeGrant == 97);
   CHECK(kTypeRoomJoinPing == 98);
   CHECK(kTypeRoomRejoin == 99);
+  CHECK(kTypeMatchStartEx == 100);
   CHECK(kKindPreProbe == 9);
   CHECK(kKindPrePong == 10);
 }
@@ -1221,11 +1244,10 @@ void DecodeBounds() {
     CHECK(!DecodePromos(promos_one(100, "bad id", 0, 0, 0, "", "", "")));
     CHECK(!DecodePromos(promos_one(100, "bad/id", 0, 0, 0, "", "", "")));
     CHECK(!DecodePromos(promos_one(100, std::string("a\x80", 2), 0, 0, 0, "", "", "")));
-    // Flags: 0..7 accepted; unknown bits 0x08, 0x10, 0x80, 0xFF refused
-    for (uint8_t fl = 0; fl <= 7; ++fl) {
+    // Flags: 0..15 (bits 0..3) accepted; unknown bits 0x10, 0x80, 0xFF refused
+    for (uint8_t fl = 0; fl <= 0x0F; ++fl) {
       CHECK(RoundTrips(DecodePromos, promos_one(100, "ok", fl, 0, 0, "", "", "")));
     }
-    CHECK(!DecodePromos(promos_one(100, "ok", 0x08, 0, 0, "", "", "")));
     CHECK(!DecodePromos(promos_one(100, "ok", 0x10, 0, 0, "", "", "")));
     CHECK(!DecodePromos(promos_one(100, "ok", 0x80, 0, 0, "", "", "")));
     CHECK(!DecodePromos(promos_one(100, "ok", 0xFF, 0, 0, "", "", "")));
@@ -1289,6 +1311,25 @@ void DecodeBounds() {
     Bytes trailing = good_claim;
     trailing.push_back(0);
     CHECK(!DecodePromoClaim(trailing));
+  }
+
+  // PROMO_PRESENT_CLAIM: id 1..32 [a-z0-9_-], blob16(16384) owned_z (empty allowed for silent claim).
+  {
+    CHECK(RoundTrips(DecodePromoPresentClaim, W().str("a").blob(0, 0).b));
+    CHECK(RoundTrips(DecodePromoPresentClaim, W().str("holiday-2026").blob(16, 0xA5).b));
+    CHECK(RoundTrips(DecodePromoPresentClaim, W().str(std::string(32, 'z')).blob(kMaxEconomyBlob, 0x5A).b));
+    CHECK(!DecodePromoPresentClaim(W().str("").blob(0, 0).b));
+    CHECK(!DecodePromoPresentClaim(W().str(std::string(33, 'a')).blob(0, 0).b));
+    CHECK(!DecodePromoPresentClaim(W().str("Holiday").blob(0, 0).b));
+    CHECK(!DecodePromoPresentClaim(W().str("bad id").blob(0, 0).b));
+    CHECK(!DecodePromoPresentClaim(W().str("ok").blob(kMaxEconomyBlob + 1, 0x5A).b));
+    const Bytes good_present = W().str("holiday-2026").blob(8, 0x33).b;
+    for (size_t n = 0; n < good_present.size(); ++n) {
+      CHECK(!DecodePromoPresentClaim(Span(good_present.data(), n)));
+    }
+    Bytes trailing = good_present;
+    trailing.push_back(0);
+    CHECK(!DecodePromoPresentClaim(trailing));
   }
 
   // Proto 3 match attestation & economy decode bounds.
@@ -1564,6 +1605,37 @@ void DecodeBounds() {
       CHECK(!DecodePrePong(bad_kind));
     }
   }
+
+  // MATCH_START_EX (type 100): same team_a/team_b rules as MATCH_START + trailing u8 flags (bit 0 only).
+  {
+    const auto match_start_ex = [](size_t na, size_t nb, uint8_t flags, uint8_t track = 0, uint8_t mode = 1,
+                                   uint8_t rounds = 3) {
+      W w;
+      w.fill(8, 0x22).u32(77).u8(track).u8(mode).u8(rounds).u8(static_cast<uint32_t>(na));
+      for (size_t i = 0; i < na; ++i) w.u64(0x100 + i);
+      w.u8(static_cast<uint32_t>(nb));
+      for (size_t i = 0; i < nb; ++i) w.u64(0x200 + i);
+      w.u8(flags);
+      return w.b;
+    };
+    CHECK(RoundTrips(DecodeMatchStartEx, match_start_ex(1, 1, 0)));
+    CHECK(RoundTrips(DecodeMatchStartEx, match_start_ex(2, 2, kMatchStartFlagUnrankedAlpha)));
+    CHECK(RoundTrips(DecodeMatchStartEx, match_start_ex(1, 1, 0, 200, 201, 202)));
+    CHECK(!DecodeMatchStartEx(match_start_ex(0, 1, 0)));
+    CHECK(!DecodeMatchStartEx(match_start_ex(3, 1, 0)));
+    CHECK(!DecodeMatchStartEx(match_start_ex(1, 0, 0)));
+    CHECK(!DecodeMatchStartEx(match_start_ex(1, 3, 0)));
+    CHECK(!DecodeMatchStartEx(match_start_ex(1, 1, 0x02)));
+    CHECK(!DecodeMatchStartEx(match_start_ex(1, 1, 0x80)));
+    CHECK(!DecodeMatchStartEx(match_start_ex(1, 1, 0xFF)));
+    const Bytes good_ex = match_start_ex(1, 1, kMatchStartFlagUnrankedAlpha);
+    for (size_t n = 0; n < good_ex.size(); ++n) {
+      CHECK(!DecodeMatchStartEx(Span(good_ex.data(), n)));
+    }
+    Bytes trailing = good_ex;
+    trailing.push_back(0);
+    CHECK(!DecodeMatchStartEx(trailing));
+  }
 }
 
 // Encode-side bounds (PR-8b): at the bound a non-empty body that decodes back; past it an EMPTY vector.
@@ -1797,7 +1869,8 @@ void EncodeBounds() {
     p.zack_cash_pct = 150;
     PromoItem good_item;
     good_item.id = "holiday-2026";
-    good_item.flags = kPromoFlagPopupPending | kPromoFlagLobbyPending | kPromoFlagLobbyFallbackPick;
+    good_item.flags =
+        kPromoFlagPopupPending | kPromoFlagLobbyPending | kPromoFlagLobbyFallbackPick | kPromoFlagPresentPending;
     good_item.zack_cash = 10000;
     good_item.lobby_id = kMaxLobbyId;
     good_item.popup_text = std::string(kMaxPromoTextLen, 'a');
@@ -1816,7 +1889,9 @@ void EncodeBounds() {
     p.items[0].id = "UPPER";
     CHECK(Encode(p).empty());
     p.items[0].id = "ok_1";
-    p.items[0].flags = 0x08;
+    p.items[0].flags = kPromoFlagPresentPending;
+    CHECK(EncodesAndBack(p, DecodePromos));
+    p.items[0].flags = 0x10;
     CHECK(Encode(p).empty());
     p.items[0].flags = 0x01;
     p.items[0].lobby_id = kMaxLobbyId + 1;
@@ -1859,6 +1934,21 @@ void EncodeBounds() {
     CHECK(Encode(c).empty());
     c.id = "Bad_Id";
     CHECK(Encode(c).empty());
+  }
+  {  // PROMO_PRESENT_CLAIM encode bounds
+    PromoPresentClaim empty{"holiday-2026", {}};
+    CHECK(EncodesAndBack(empty, DecodePromoPresentClaim));
+    PromoPresentClaim p{"holiday-2026", Bytes(kMaxEconomyBlob, 0x42)};
+    CHECK(EncodesAndBack(p, DecodePromoPresentClaim));
+    p.owned_z.assign(kMaxEconomyBlob + 1, 0x42);
+    CHECK(Encode(p).empty());
+    p.owned_z.clear();
+    p.id = "";
+    CHECK(Encode(p).empty());
+    p.id = std::string(kMaxPromoIdLen + 1, 'a');
+    CHECK(Encode(p).empty());
+    p.id = "Bad_Id";
+    CHECK(Encode(p).empty());
   }
   {  // Proto 3 match attestation & economy encode bounds
     MatchStart ms;
@@ -2056,6 +2146,33 @@ void EncodeBounds() {
     PrePong pn{{4, 5, 6}, 20, 10, 30, 41};
     CHECK(Encode(pn).size() == 38);
     CHECK(EncodesAndBack(pn, DecodePrePong));
+
+    MatchStartEx ex;
+    ex.sid = {1, 2, 3, 4, 5, 6, 7, 8};
+    ex.match_seq = 9;
+    ex.track = 0;
+    ex.mode = 1;
+    ex.rounds = 3;
+    ex.team_a = {101, 102};
+    ex.team_b = {201};
+    ex.flags = 0;
+    CHECK(EncodesAndBack(ex, DecodeMatchStartEx));
+    ex.flags = kMatchStartFlagUnrankedAlpha;
+    CHECK(EncodesAndBack(ex, DecodeMatchStartEx));
+    ex.flags = 0x02;
+    CHECK(Encode(ex).empty());
+    ex.flags = 0xFF;
+    CHECK(Encode(ex).empty());
+    ex.flags = 0;
+    ex.team_a.clear();
+    CHECK(Encode(ex).empty());
+    ex.team_a = {101, 102, 103};
+    CHECK(Encode(ex).empty());
+    ex.team_a = {101};
+    ex.team_b.clear();
+    CHECK(Encode(ex).empty());
+    ex.team_b = {201, 202, 203};
+    CHECK(Encode(ex).empty());
   }
 }
 

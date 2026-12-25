@@ -253,6 +253,7 @@ struct Q {
 // ---- part 1: before any start ----
 static void InitialValues() {
   CHECK(live::CurrentSid() == 0 && !live::Hosting() && !live::CurrentMembers().has_value());
+  CHECK(!live::CreateAlpha152() && !live::CurrentRoomAlpha152() && !live::RoomHasAlpha152(kRoomSid));
   const live::RoomCounters c = live::Counters();
   CHECK(c.late_deleted == 0 && c.expired == 0 && c.heartbeats == 0 && c.set_tickets == 0 && c.rtt_reports == 0);
   CHECK(!live::Ready(1) && live::BeginSearch() == 0 && live::HeldUntil(1) == 0);
@@ -5079,6 +5080,145 @@ static void ReviewFixJoinAndPreflightCases() {
   }
 }
 
+static void CreateAlpha152SearchJoinClaimAndClear() {
+  using doa4::rpo::fake::Received;
+  using doa4::rpo::fake::Reply;
+  constexpr uint64_t kSidAlpha = 0x8000000000000401ull;
+  constexpr uint64_t kSidNormal = 0x8000000000000402ull;
+
+  auto make_record = [](uint32_t host_num, bool alpha) {
+    doa4::rp::meet::Record rec = session::SessionRecord(host_num, HostCreate(), 0x42, SomeSettings());
+    doa4::rpo::WriteRecordAlpha152(&rec, alpha);
+    return wire::EncodeRecord(rec);
+  };
+
+  FakeServer fake({});
+  fake.set_handler([&](const Received& r) -> std::vector<Reply> {
+    if (r.type == wire::kTypeRoomSearch) {
+      return {{wire::kTypeRoomList,
+               wire::Encode(wire::RoomList{r.seq,
+                                           {Entry(kSidAlpha, kHostNumber, make_record(kHostNumber, true)),
+                                            Entry(kSidNormal, kHostNumber, make_record(kHostNumber, false))}})}};
+    }
+    if (r.type == wire::kTypeRoomClaim) {
+      // Force fallback ROOM_CREATE so we inspect both ROOM_CLAIM and fallback ROOM_CREATE records.
+      return {{wire::kTypeRoomCreated, wire::Encode(wire::RoomCreated{r.seq, 3, {}})}};
+    }
+    return FakeServer::DefaultReply(r);
+  });
+  CHECK(fake.Start());
+  GateFresh();
+  CHECK(StartOnline(fake));
+
+  std::vector<std::pair<bool, bool>> alpha_events;
+  doa4::rpo::gate::SetRoomAlphaCallback(
+      [&](bool in_room, bool alpha152) { alpha_events.emplace_back(in_room, alpha152); });
+
+  // 1. Hosting with CreateAlpha152(true) writes rpo_alpha152="1", sets CurrentRoomAlpha152() & gate::RoomAlpha152().
+  live::SetCreateAlpha152(true);
+  CHECK(live::CreateAlpha152());
+  At(1000);
+  const auto c_alpha = live::BeginGameCreate(HostCreate(), std::nullopt, SomeSettings(), 0xA101, 0x11);
+  CHECK(c_alpha.ticket != 0 && WaitUntil([&] { return live::Ready(c_alpha.ticket); }, 500));
+  CHECK(!live::CurrentRoomAlpha152() && !doa4::rpo::gate::RoomAlpha152());  // not active until FinishCreate succeeds
+  CHECK(live::FinishGameCreate(c_alpha.ticket) == 0);
+  CHECK(live::Hosting() && live::CurrentRoomAlpha152() && doa4::rpo::gate::RoomAlpha152());
+  CHECK(alpha_events.size() == 1 && alpha_events.back() == std::make_pair(true, true));
+  {
+    const auto creates = fake.received_of(wire::kTypeRoomCreate);
+    CHECK(creates.size() == 1);
+    if (creates.size() == 1) {
+      const auto m = wire::DecodeRoomCreate(creates[0].body);
+      const auto rec = m ? wire::DecodeRecord(m->record) : std::nullopt;
+      CHECK(rec && doa4::rpo::ReadRecordAlpha152(*rec));
+    }
+  }
+  live::Report(wire::kTypeRoomDelete, c_alpha.sid);
+  CHECK(!live::CurrentRoomAlpha152() && !doa4::rpo::gate::RoomAlpha152());
+  CHECK(alpha_events.size() == 2 && alpha_events.back() == std::make_pair(false, false));
+
+  // 2. Hosting with CreateAlpha152(false) omits rpo_alpha152 and keeps CurrentRoomAlpha152() & gate::RoomAlpha152() false.
+  live::SetCreateAlpha152(false);
+  CHECK(!live::CreateAlpha152());
+  At(2000);
+  const auto c_norm = live::BeginGameCreate(HostCreate(), std::nullopt, SomeSettings(), 0xA102, 0x12);
+  CHECK(c_norm.ticket != 0 && WaitUntil([&] { return live::Ready(c_norm.ticket); }, 500));
+  CHECK(live::FinishGameCreate(c_norm.ticket) == 0);
+  CHECK(live::Hosting() && !live::CurrentRoomAlpha152() && !doa4::rpo::gate::RoomAlpha152());
+  CHECK(alpha_events.size() == 3 && alpha_events.back() == std::make_pair(true, false));
+  {
+    const auto creates = fake.received_of(wire::kTypeRoomCreate);
+    CHECK(creates.size() == 2);
+    if (creates.size() == 2) {
+      const auto m = wire::DecodeRoomCreate(creates[1].body);
+      const auto rec = m ? wire::DecodeRecord(m->record) : std::nullopt;
+      CHECK(rec && !doa4::rpo::ReadRecordAlpha152(*rec) && rec->find(doa4::rpo::kRecordKeyAlpha152) == rec->end());
+    }
+  }
+  live::Report(wire::kTypeRoomDelete, c_norm.sid);
+  CHECK(alpha_events.size() == 4 && alpha_events.back() == std::make_pair(false, false));
+
+  // 3. Search populates RoomHasAlpha152(sid); joining an Alpha-152 room sets CurrentRoomAlpha152() & gate::RoomAlpha152().
+  const uint32_t st = live::BeginSearch();
+  CHECK(st != 0 && WaitUntil([&] { return live::Ready(st); }, 500));
+  uint32_t scode = 99;
+  CHECK(live::FinishSearch(st, &scode).size() == 2 && scode == 0);
+  CHECK(live::RoomHasAlpha152(kSidAlpha));
+  CHECK(!live::RoomHasAlpha152(kSidNormal));
+  CHECK(!live::RoomHasAlpha152(0x80000000000004FFull));
+
+  At(3000);
+  const uint32_t jt = live::BeginJoin(kSidAlpha);
+  CHECK(jt != 0 && WaitUntil([&] { return live::Ready(jt); }, 500));
+  CHECK(live::FinishJoin(jt) == 0);
+  CHECK(live::CurrentRoomAlpha152() && doa4::rpo::gate::RoomAlpha152());
+  CHECK(alpha_events.size() == 5 && alpha_events.back() == std::make_pair(true, true));
+
+  // 4. Host migration (ROOM_CLAIM + fallback ROOM_CREATE) preserves rpo_alpha152 even when CreateAlpha152() is false.
+  uint32_t now = 3100;
+  const auto claim = live::BeginGameCreate(HostCreate(), std::nullopt, SomeSettings(), 0xA103, 0x13, kSidAlpha);
+  CHECK(claim.ticket != 0 && WaitUntil([&] {
+          Frame(now);
+          now += 10;
+          return live::Ready(claim.ticket);
+        }, 500));
+  {
+    const auto claims = fake.received_of(wire::kTypeRoomClaim);
+    const auto creates = fake.received_of(wire::kTypeRoomCreate);
+    CHECK(claims.size() == 1 && creates.size() == 3);
+    if (claims.size() == 1 && creates.size() == 3) {
+      const auto cl = wire::DecodeRoomClaim(claims[0].body);
+      const auto cr = wire::DecodeRoomCreate(creates[2].body);
+      const auto cl_rec = cl ? wire::DecodeRecord(cl->record) : std::nullopt;
+      const auto cr_rec = cr ? wire::DecodeRecord(cr->record) : std::nullopt;
+      CHECK(cl_rec && doa4::rpo::ReadRecordAlpha152(*cl_rec));
+      CHECK(cr_rec && doa4::rpo::ReadRecordAlpha152(*cr_rec));
+    }
+  }
+  CHECK(live::FinishGameCreate(claim.ticket) == 0 && live::Hosting() && live::CurrentRoomAlpha152() &&
+        doa4::rpo::gate::RoomAlpha152());
+  CHECK(alpha_events.back() == std::make_pair(true, true));
+
+  // 5. ROOM_GONE (reason 2 = host deleted) clears CurrentRoomAlpha152(), and ResetForTest clears both flags.
+  live::Report(wire::kTypeRoomDelete, live::CurrentSid());
+  CHECK(!live::CurrentRoomAlpha152() && !doa4::rpo::gate::RoomAlpha152());
+  const uint32_t jt2 = live::BeginJoin(kSidAlpha);
+  CHECK(jt2 != 0 && WaitUntil([&] { return live::Ready(jt2); }, 500));
+  CHECK(live::FinishJoin(jt2) == 0 && live::CurrentRoomAlpha152() && doa4::rpo::gate::RoomAlpha152());
+  fake.PushRoomGone(live::SidBytes(kSidAlpha), 2);
+  CHECK(WaitUntil([&] {
+    Frame(now);
+    now += 10;
+    return live::Counters().rooms_gone >= 1;
+  }, 500));
+  CHECK(!live::CurrentRoomAlpha152());
+
+  doa4::rpo::gate::SetRoomAlphaCallback({});
+  live::SetCreateAlpha152(true);
+  live::ResetForTest();
+  CHECK(!live::CreateAlpha152() && !live::CurrentRoomAlpha152());
+}
+
 int main() {
   InitialValues();
   Pure();
@@ -5161,6 +5301,7 @@ int main() {
   InvitedToKnowsTheHeldInvitation();
   FriendsPreflightProbeAndInviteBypass();
   ReviewFixJoinAndPreflightCases();
+  CreateAlpha152SearchJoinClaimAndClear();
 
   live::SetRoomStartedHook({});
   live::SetClockForTest({});

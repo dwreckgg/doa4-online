@@ -18,14 +18,17 @@
 #include <cstring>
 #include <span>
 
+#include <rex/kernel/heap.h>
 #include <rex/memory.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/hook.h>
 
+#include "../doa4_sdk.h"
 #include "../rollback/rb_announce.h"
 #include "generated/default/dead_or_alive_4_funcs.h"
 #include "rpo_live.h"
 #include "rpo_lobby_rules.h"
+#include "rpo_max_ping.h"
 
 extern "C" {
 REX_EXTERN(__imp__sub_82399CB0);
@@ -50,6 +53,26 @@ constexpr uint32_t kDrawStructOffset = 128u;
 constexpr uint32_t kDrawStructBytes = 36u;
 // Sleek dark frosted-glass fill matching DOA4's menu/dialog panels (Create Match / VS bar).
 constexpr uint32_t kPanelFillArgb = 0x90182230u;
+constexpr uint32_t kAlphaIndicatorRgb = 0x00FFD866u;
+
+uint32_t AllocPersistentUtf16Be(std::string_view text) {
+  rex::kernel::GuestAddressSpace* mem = doa4::sdk::GuestSpace();
+  if (!mem) return 0u;
+  const std::vector<uint8_t> bytes = doa4::rpo::EncodeUtf16BeNullTerminated(text, 64u);
+  const uint32_t guest_addr = mem->SystemHeapAlloc(static_cast<uint32_t>(bytes.size()));
+  if (guest_addr == 0u) return 0u;
+  uint8_t* host = mem->TranslateVirtual<uint8_t*>(guest_addr);
+  if (!host) return 0u;
+  DOA4_RB_ANNOUNCE(host, bytes.size());
+  std::memcpy(host, bytes.data(), bytes.size());
+  return guest_addr;
+}
+
+uint32_t Alpha152IndicatorGuestPtr() {
+  static uint32_t addr = 0u;
+  if (addr == 0u) addr = AllocPersistentUtf16Be(lr::kAlpha152IndicatorText);
+  return addr;
+}
 
 int16_t LoadS16(const uint8_t* base, uint32_t addr) {
   return static_cast<int16_t>(rex::memory::load_and_swap<uint16_t>(base + addr));
@@ -224,7 +247,8 @@ void MaybeDrawLobbyRulesCard(PPCContext& ctx, uint8_t* base, float raw_alpha) {
   const lr::Rules rules = lr::DecodeRoomRules(settings);
   const int16_t win_streak = LoadS16(base, lr::kWinStreakAddr);
   const bool streak_visible = lr::IsWinStreakTextVisible(rules.game_mode, win_streak);
-  const lr::RulesCardLayout lay = lr::ComputeRulesCardLayout(rules, streak_visible);
+  const bool alpha152 = doa4::rpo::live::CurrentRoomAlpha152();
+  const lr::RulesCardLayout lay = lr::ComputeRulesCardLayout(rules, streak_visible, alpha152);
   const uint32_t color = (static_cast<uint32_t>(alpha_byte) << 24) | 0x00FFFFFFu;
 
   const uint32_t orig_w = LoadU32(base, lr::kCanvasVirtWAddr);
@@ -277,6 +301,11 @@ void MaybeDrawLobbyRulesCard(PPCContext& ctx, uint8_t* base, float raw_alpha) {
 
   DrawText(ctx, base, sp, time_label_str, lay.time_label, color);
   DrawSprite(ctx, base, sp, lay.timer_icon, color);
+
+  if (lay.show_alpha152) {
+    const uint32_t alpha_color = (static_cast<uint32_t>(alpha_byte) << 24) | kAlphaIndicatorRgb;
+    DrawText(ctx, base, sp, Alpha152IndicatorGuestPtr(), lay.alpha152_text, alpha_color);
+  }
 
   if (orig_w != 0u && orig_h != 0u) {
     SetVirtualCanvas(ctx, base, sp, orig_w, orig_h);

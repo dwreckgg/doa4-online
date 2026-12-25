@@ -23,4 +23,7 @@ uint32_t MaybeSwapJoinRefusalDialog(PPCContext& ctx, uint8_t* base);
 // Consumed by dead_or_alive_4_app.h UiTick() to persist online_create_max_ping to dead_or_alive_4.toml.
 std::optional<uint16_t> TakePendingMaxPingSave();
 
+// Consumed by dead_or_alive_4_app.h UiTick() to persist online_alpha152_notice_seen to dead_or_alive_4.toml.
+bool TakePendingAlphaNoticeSave();
+
 }  // namespace doa4::rpo::max_ping_hooks

@@ -15,6 +15,7 @@ namespace doa4::rpo::promos {
 
 inline constexpr uint64_t kMaxZackCash = 999999999ull;
 inline constexpr uint32_t kAllLobbiesMask = 0x7FEu;  // bits 1..10
+inline constexpr uint8_t kPromoStagePresent = 3u;
 
 enum class ShopAction {
   kNone,
@@ -22,6 +23,7 @@ enum class ShopAction {
   kGrantLobby,
   kFreeFallbackPick,
   kSilentClaimAllOwned,
+  kAvatarPresent,
 };
 
 struct ShopDecision {
@@ -37,6 +39,10 @@ uint32_t ScaleOnlineCash(int32_t base_delta, uint16_t zack_cash_pct);
 
 // Adds `add` to `current` without unsigned wraparound, saturating / clamping at kMaxZackCash (999,999,999).
 uint64_t AddZackCashClamped(uint64_t current, uint32_t add);
+
+// Splits a multi-page login popup message on "\n\n", omitting empty segments.
+// Returns a single-element vector for non-empty text without "\n\n", or an empty vector for empty text.
+std::vector<std::string> SplitPopupPages(std::string_view text);
 
 // Decodes UTF-8 into big-endian UTF-16 code units stored byte-swapped in host uint16_t values so raw
 // std::memcpy(dst, vec.data(), vec.size() * sizeof(uint16_t)) writes UTF-16BE directly into Xbox 360 guest memory.
@@ -56,6 +62,7 @@ class PromoState {
 
   ShopDecision DecideShopAction(uint32_t owned_lobby_mask) const;
   void MarkLobbyClaimed(std::string_view id);
+  void MarkPresentClaimed(std::string_view id);
 
  private:
   struct ClaimKey {

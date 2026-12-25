@@ -136,3 +136,55 @@ func TestShopPrices(t *testing.T) {
 		t.Fatalf("no list: status %d, %d cash", status, st.ZackCash)
 	}
 }
+
+func TestSettlementUnrankedAlphaCashBase(t *testing.T) {
+	dir := t.TempDir()
+	s := mustOpen(t, dir)
+	defer s.Close()
+	pa := signIn(t, s, kA, "KASUMI")
+	pb := signIn(t, s, kB, "HAYATE")
+	s.SetCashBonusExclusions([]uint32{pb.Number})
+
+	// Seed both with a ranked win first so GP=10100, streak=1, cash=10100.
+	settleOne(t, s, wire.MatchStatusSettled, matches.PlayerChange{Xuid: pa.Xuid, OldGP: 10_000, NewGP: 10_100, GpDelta: 100, NewStreak: 1, Won: true})
+	settleOne(t, s, wire.MatchStatusSettled, matches.PlayerChange{Xuid: pb.Xuid, OldGP: 10_000, NewGP: 10_100, GpDelta: 100, NewStreak: 1, Won: true})
+
+	// Unranked Alpha win at 200% promo rate: GP and streak untouched; A gets 200 cash, excluded B gets 100 cash.
+	pushes, err := s.ApplyMatchSettlement(matches.Settlement{
+		Sid:      [8]byte{9},
+		MatchSeq: 4,
+		Track:    1,
+		Status:   wire.MatchStatusSettled,
+		Changes: []matches.PlayerChange{
+			{Xuid: pa.Xuid, OldGP: 10_100, NewGP: 10_100, GpDelta: 0, CashBase: 100, NewStreak: 1, KeepStreak: true, Won: true},
+			{Xuid: pb.Xuid, OldGP: 10_100, NewGP: 10_100, GpDelta: 0, CashBase: 100, NewStreak: 1, KeepStreak: true, Won: true},
+		},
+	}, 200)
+	if err != nil || len(pushes) != 2 {
+		t.Fatalf("ApplyMatchSettlement alpha = (%+v, %v)", pushes, err)
+	}
+	if m := pushes[0].Msg; m.NewGp != 10_100 || m.GpDelta != 0 || m.CashDelta != 200 || m.NewCash != 10_300 {
+		t.Fatalf("A unranked alpha push = %+v, want GP=10100 GpDelta=0 CashDelta=200 NewCash=10300", m)
+	}
+	if m := pushes[1].Msg; m.NewGp != 10_100 || m.GpDelta != 0 || m.CashDelta != 100 || m.NewCash != 10_200 {
+		t.Fatalf("B excluded unranked alpha push = %+v, want GP=10100 GpDelta=0 CashDelta=100 NewCash=10200", m)
+	}
+	if snapA := s.MatchSnapshot(pa.Xuid, 1); snapA.Gp != 10_100 || snapA.Streak != 1 {
+		t.Fatalf("A snapshot = %+v, want GP=10100 Streak=1", snapA)
+	}
+	if snapB := s.MatchSnapshot(pb.Xuid, 1); snapB.Gp != 10_100 || snapB.Streak != 1 {
+		t.Fatalf("B snapshot = %+v, want GP=10100 Streak=1", snapB)
+	}
+
+	// Unranked Alpha loser (CashBase=0, GpDelta=0, KeepStreak=true) does not save to disk.
+	saves := countSaves(s)
+	m := settleOne(t, s, wire.MatchStatusSettled, matches.PlayerChange{
+		Xuid: pa.Xuid, OldGP: 10_100, NewGP: 10_100, GpDelta: 0, CashBase: 0, NewStreak: 1, KeepStreak: true, Won: false,
+	})
+	if m.NewGp != 10_100 || m.GpDelta != 0 || m.CashDelta != 0 || m.NewCash != 10_300 {
+		t.Fatalf("loser push = %+v", m)
+	}
+	if *saves != 0 {
+		t.Fatalf("unranked alpha loser triggered %d saves, want 0", *saves)
+	}
+}

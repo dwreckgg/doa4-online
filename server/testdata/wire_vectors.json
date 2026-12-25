@@ -558,6 +558,16 @@
     }
   },
   {
+    "name": "promo_present_claim",
+    "side": "tcp",
+    "type": 63,
+    "hex": "0c686f6c696461792d323032361000a5a6a7a8a9aaabacadaeafb0b1b2b3b4",
+    "fields": {
+      "id": "holiday-2026",
+      "owned_z": "a5a6a7a8a9aaabacadaeafb0b1b2b3b4"
+    }
+  },
+  {
     "name": "match_start",
     "side": "tcp",
     "type": 70,
@@ -993,6 +1003,26 @@
     "fields": {
       "sid": "e5e6e7e8e9eaebec",
       "token": "e6e7e8e9eaebecedeeeff0f1f2f3f4f5"
+    }
+  },
+  {
+    "name": "match_start_ex",
+    "side": "tcp",
+    "type": 100,
+    "hex": "e7e8e9eaebecedee0807060500010301030201000000090001060504000000090001",
+    "fields": {
+      "sid": "e7e8e9eaebecedee",
+      "match_seq": 84281096,
+      "track": 0,
+      "mode": 1,
+      "rounds": 3,
+      "team_a": [
+        2533274790461955
+      ],
+      "team_b": [
+        2533274790659334
+      ],
+      "flags": 1
     }
   },
   {

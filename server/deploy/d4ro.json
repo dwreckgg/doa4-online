@@ -33,6 +33,15 @@
    "popup_text": "Thank you for playing DOA4 Online!\nAs a holiday gift, you have received 10,000 Zack Cash\nand a free Winter Wonderland lobby at Zack's Shop.",
    "nikki_grant_text": "Happy Holidays! As a thank-you for playing,\nhere is Winter Wonderland as a gift!",
    "nikki_pick_text": "Happy Holidays! Oh it looks like you\nalready have Winter Wonderland.\n\nPlease pick another lobby of your choice!"
+  },
+  {
+   "id": "holiday-gift-2026",
+   "starts_at": "2026-12-25T12:00:00Z",
+   "ends_at": "2026-12-27T12:00:00Z",
+   "zack_cash": 30000,
+   "avatar_present": true,
+   "popup_text": "Happy holidays from the DoA4 Online team!\nWe have credited 30,000 Zack Cash to your account.\n\nIn the shop you will be able to open\na present as well.\n\nThanks for playing!",
+   "nikki_present_text": "Happy Holidays from the DoA4 Online team!\nPick a present to open!"
   }
  ]
 }

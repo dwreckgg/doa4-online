@@ -1,7 +1,10 @@
 package promos
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,7 +30,10 @@ func TestClaimKey(t *testing.T) {
 	if got := ClaimKey("xmas_2026", wire.PromoStageLobby); got != "xmas_2026:lobby" {
 		t.Fatalf("lobby ClaimKey = %q, want %q", got, "xmas_2026:lobby")
 	}
-	for _, stage := range []uint8{0, 3, 255} {
+	if got := ClaimKey("xmas_2026", PromoStagePresent); got != "xmas_2026:present" {
+		t.Fatalf("present ClaimKey = %q, want %q", got, "xmas_2026:present")
+	}
+	for _, stage := range []uint8{0, 4, 255} {
 		if got := ClaimKey("xmas_2026", stage); got != "" {
 			t.Fatalf("stage %d ClaimKey = %q, want empty", stage, got)
 		}
@@ -645,5 +651,221 @@ func TestResolveClaimGrant(t *testing.T) {
 					tc.wantKey, tc.wantCash, tc.wantLobby, tc.wantOk)
 			}
 		})
+	}
+}
+
+func TestAvatarPresentPromo(t *testing.T) {
+	t.Run("validation rejects lobby+present conflict and bad nikki_present_text", func(t *testing.T) {
+		badCases := []struct {
+			name string
+			p    Promo
+		}{
+			{
+				name: "lobby_id and avatar_present combined",
+				p: Promo{
+					Id:            "conflict",
+					StartsAt:      "2026-12-25T12:00:00Z",
+					EndsAt:        "2026-12-27T12:00:00Z",
+					LobbyId:       8,
+					AvatarPresent: true,
+				},
+			},
+			{
+				name: "nikki_present_text too long",
+				p: Promo{
+					Id:               "long_present",
+					StartsAt:         "2026-12-25T12:00:00Z",
+					EndsAt:           "2026-12-27T12:00:00Z",
+					AvatarPresent:    true,
+					NikkiPresentText: strings.Repeat("a", wire.MaxPromoTextLen+1),
+				},
+			},
+			{
+				name: "nikki_present_text invalid utf8",
+				p: Promo{
+					Id:               "bad_utf8",
+					StartsAt:         "2026-12-25T12:00:00Z",
+					EndsAt:           "2026-12-27T12:00:00Z",
+					AvatarPresent:    true,
+					NikkiPresentText: string([]byte{0xff, 0xfe}),
+				},
+			},
+		}
+		for _, tc := range badCases {
+			if _, err := New(100, nil, []Promo{tc.p}); err == nil {
+				t.Errorf("%s: expected error, got nil", tc.name)
+			}
+		}
+	})
+
+	eng, err := New(200, nil, []Promo{
+		{
+			Id:                "holiday-2026",
+			StartsAt:          "2026-12-01T00:00:00Z",
+			EndsAt:            "2027-01-08T00:00:00Z",
+			ZackCash:          10000,
+			LobbyId:           8,
+			LobbyFallbackPick: true,
+			PopupText:         "Holiday 10k",
+			NikkiGrantText:    "Grant WW",
+			NikkiPickText:     "Pick lobby",
+		},
+		{
+			Id:               "holiday-gift-2026",
+			StartsAt:         "2026-12-25T12:00:00Z",
+			EndsAt:           "2026-12-27T12:00:00Z",
+			ZackCash:         30000,
+			AvatarPresent:    true,
+			PopupText:        "Holiday 30k + present!",
+			NikkiPresentText: "Pick a present to open!",
+		},
+		{
+			Id:               "present-only",
+			StartsAt:         "2026-12-25T12:00:00Z",
+			EndsAt:           "2026-12-27T12:00:00Z",
+			AvatarPresent:    true,
+			NikkiPresentText: "Just a present!",
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	before := mustTime(t, "2026-12-25T11:59:59Z")
+	active := mustTime(t, "2026-12-26T00:00:00Z")
+	expired := mustTime(t, "2026-12-27T12:00:00Z")
+
+	t.Run("ActiveClaimKeys includes present", func(t *testing.T) {
+		got := eng.ActiveClaimKeys(active)
+		want := []string{
+			"holiday-2026:popup",
+			"holiday-2026:lobby",
+			"holiday-gift-2026:popup",
+			"holiday-gift-2026:present",
+			"present-only:present",
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("ActiveClaimKeys = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("pre0447 omits AvatarPresent promos while keeping holiday-2026", func(t *testing.T) {
+		got := eng.ActiveForPlayerForBuild(active, nil, true)
+		if len(got.Items) != 1 || got.Items[0].Id != "holiday-2026" {
+			t.Fatalf("pre0447 Items = %+v, want only holiday-2026", got.Items)
+		}
+	})
+
+	t.Run("0.4.47+ serves AvatarPresent with PromoFlagPresentPending and NikkiPresentText in NikkiGrantText", func(t *testing.T) {
+		got := eng.ActiveForPlayerForBuild(active, nil, false)
+		if len(got.Items) != 3 {
+			t.Fatalf("len(Items) = %d, want 3: %+v", len(got.Items), got.Items)
+		}
+		it := got.Items[1]
+		wantFlags := wire.PromoFlagPopupPending | wire.PromoFlagPresentPending
+		if it.Id != "holiday-gift-2026" || it.Flags != wantFlags || it.ZackCash != 30000 ||
+			it.LobbyId != 0 || it.PopupText != "Holiday 30k + present!" ||
+			it.NikkiGrantText != "Pick a present to open!" {
+			t.Fatalf("holiday-gift-2026 item = %+v", it)
+		}
+		// Wire marshal must accept bit 0x08 without panic.
+		_ = got.Marshal()
+
+		// ActiveForPlayer delegates to pre0447=false.
+		gotDefault := eng.ActiveForPlayer(active, nil)
+		if len(gotDefault.Items) != 3 {
+			t.Fatalf("ActiveForPlayer len = %d, want 3", len(gotDefault.Items))
+		}
+	})
+
+	t.Run("expired-after-popup grace in ActiveForPlayerForBuild and ValidatePresentClaim", func(t *testing.T) {
+		// Unclaimed after expiry: omitted and rejected.
+		gotNone := eng.ActiveForPlayerForBuild(expired, []string{"holiday-2026:popup", "holiday-2026:lobby"}, false)
+		if len(gotNone.Items) != 0 {
+			t.Fatalf("expired unclaimed Items = %+v, want empty", gotNone.Items)
+		}
+		if _, ok := eng.ValidatePresentClaim(expired, "holiday-gift-2026", nil); ok {
+			t.Fatal("ValidatePresentClaim allowed expired unclaimed")
+		}
+		if _, ok := eng.ValidatePresentClaim(expired, "present-only", nil); ok {
+			t.Fatal("ValidatePresentClaim allowed expired present-only")
+		}
+
+		// Popup claimed before expiry: present remains eligible after expiry!
+		claimedPopup := []string{"holiday-2026:popup", "holiday-2026:lobby", "holiday-gift-2026:popup"}
+		gotGrace := eng.ActiveForPlayerForBuild(expired, claimedPopup, false)
+		if len(gotGrace.Items) != 1 || gotGrace.Items[0].Id != "holiday-gift-2026" ||
+			gotGrace.Items[0].Flags != wire.PromoFlagPresentPending ||
+			gotGrace.Items[0].NikkiGrantText != "Pick a present to open!" {
+			t.Fatalf("expired grace Items = %+v", gotGrace.Items)
+		}
+		// pre0447 still omits even in grace window.
+		if gotOld := eng.ActiveForPlayerForBuild(expired, claimedPopup, true); len(gotOld.Items) != 0 {
+			t.Fatalf("pre0447 expired grace Items = %+v, want empty", gotOld.Items)
+		}
+		if key, ok := eng.ValidatePresentClaim(expired, "holiday-gift-2026", claimedPopup); !ok || key != "holiday-gift-2026:present" {
+			t.Fatalf("ValidatePresentClaim grace = (%q, %v), want (holiday-gift-2026:present, true)", key, ok)
+		}
+
+		// Once present is claimed, omitted from list and idempotent in ValidatePresentClaim.
+		claimedBoth := append(slices.Clone(claimedPopup), "holiday-gift-2026:present")
+		if gotDone := eng.ActiveForPlayerForBuild(expired, claimedBoth, false); len(gotDone.Items) != 0 {
+			t.Fatalf("after present claim Items = %+v, want empty", gotDone.Items)
+		}
+		if key, ok := eng.ValidatePresentClaim(expired, "holiday-gift-2026", claimedBoth); !ok || key != "holiday-gift-2026:present" {
+			t.Fatalf("ValidatePresentClaim idempotent = (%q, %v)", key, ok)
+		}
+	})
+
+	t.Run("ValidatePresentClaim boundaries", func(t *testing.T) {
+		if key, ok := eng.ValidatePresentClaim(active, "holiday-gift-2026", nil); !ok || key != "holiday-gift-2026:present" {
+			t.Fatalf("active ValidatePresentClaim = (%q, %v)", key, ok)
+		}
+		if _, ok := eng.ValidatePresentClaim(before, "holiday-gift-2026", nil); ok {
+			t.Fatal("ValidatePresentClaim allowed before start")
+		}
+		if _, ok := eng.ValidatePresentClaim(active, "holiday-2026", nil); ok {
+			t.Fatal("ValidatePresentClaim allowed non-present lobby promo")
+		}
+		if _, ok := eng.ValidatePresentClaim(active, "unknown", nil); ok {
+			t.Fatal("ValidatePresentClaim allowed unknown promo")
+		}
+		var nilEng *Engine
+		if _, ok := nilEng.ValidatePresentClaim(active, "holiday-gift-2026", nil); ok {
+			t.Fatal("nil Engine ValidatePresentClaim returned true")
+		}
+	})
+}
+
+func TestDeployConfigPromos(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "deploy", "d4ro.json"))
+	if err != nil {
+		t.Fatalf("read deploy/d4ro.json: %v", err)
+	}
+	var cfg struct {
+		ZackCashBasePct int         `json:"zack_cash_base_pct"`
+		CashEvents      []CashEvent `json:"cash_events"`
+		Promos          []Promo     `json:"promos"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatalf("unmarshal deploy/d4ro.json: %v", err)
+	}
+	eng, err := New(cfg.ZackCashBasePct, cfg.CashEvents, cfg.Promos)
+	if err != nil {
+		t.Fatalf("promos.New(deploy/d4ro.json): %v", err)
+	}
+	mid := mustTime(t, "2026-12-26T00:00:00Z")
+	got0447 := eng.ActiveForPlayerForBuild(mid, nil, false)
+	if len(got0447.Items) != 2 || got0447.Items[0].Id != "holiday-2026" || got0447.Items[1].Id != "holiday-gift-2026" {
+		t.Fatalf("deploy/d4ro.json active for 0.4.47 = %+v", got0447.Items)
+	}
+	gift := got0447.Items[1]
+	if gift.ZackCash != 30000 || gift.Flags != (wire.PromoFlagPopupPending|wire.PromoFlagPresentPending) ||
+		gift.NikkiGrantText != "Happy Holidays from the DoA4 Online team!\nPick a present to open!" {
+		t.Fatalf("holiday-gift-2026 item = %+v", gift)
+	}
+	got0446 := eng.ActiveForPlayerForBuild(mid, nil, true)
+	if len(got0446.Items) != 1 || got0446.Items[0].Id != "holiday-2026" {
+		t.Fatalf("deploy/d4ro.json active for 0.4.46 = %+v", got0446.Items)
 	}
 }
