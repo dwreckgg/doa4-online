@@ -424,7 +424,9 @@ void ResendAfterLoss(const fs::path& root) {
   }
   CHECK(WaitUntil([&] { return SizeOf(live::UnsentFile(ud)) == 0; }, 3000));
   const Client* c = live::ProcessClient();
-  CHECK(c && c->counters().stats_resent == 1 && c->counters().stats_acked == 1);
+  // the client empties the file first and counts the ACK after it (Client::StatsAck): wait for the count
+  CHECK(c && WaitUntil([&] { return c->counters().stats_acked == 1; }, 3000));
+  CHECK(c && c->counters().stats_resent == 1);
   live::ResetForTest();
   live::SetReconnectForTest(std::nullopt);
 }

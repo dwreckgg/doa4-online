@@ -192,7 +192,7 @@ Build **367 swimsuits** (grouped into 113 colour-variant slots) from *Dead or Al
 - **How to import:** Offered during first-run setup, or anytime via **Esc -> Extras -> Import DOAX2 swimsuits...** (**Import again...** to refresh).
 - **Time & space:** ~30–60 seconds on a modern multi-core PC; writes ~230 MB to `user/doax2_suits` on Windows (~560 MB on Linux or on a drive that is not NTFS; needs ~1 GB free). An import made by an older version (~3.4 GB) keeps working; use **Import again...** to shrink it. Restart when prompted (**Restart now**).
 - **Bonus:** Importing unlocks all retail DOA4 costumes for the nine girls who receive swimsuits without altering your save.
-- **Accessories (offline):** After picking a swimsuit, choose hats, glasses, shoes and more in the **HEAD**, **EYES** and **FEET** rows. DOA ONLINE matches show the swimsuits without them. Turn the picker off under **Esc -> Extras -> DOAX2 swimsuit accessories**.
+- **Accessories (offline):** After picking a swimsuit, choose hair ornaments, tiaras, glasses, shoes and more in the **HEAD**, **EYES** and **FEET** rows. DOA ONLINE matches show the swimsuits without them. Turn the picker off under **Esc -> Extras -> DOAX2 swimsuit accessories**.
 - **Online:** Works in both **DOA ONLINE** (automatic per-player catalog sync; players without a suit see **COS. 1**) and private lobby-code sessions (best when both players use the same importer version).
 
 ### DOA2U costumes
@@ -201,7 +201,7 @@ Build the costumes of *Dead or Alive 2 Ultimate* (including hairstyles, underwea
 
 - **Required disc & platform:** Your own **NTSC** *DOA2U* `.iso` or extracted folder (PAL is not supported; folder path must use ASCII letters). **Windows only** for now.
 - **How to import:** Offered during first-run setup or anytime via **Esc -> Extras -> Import DOA2U (NTSC) costumes...**. Runs in the background while you play; click **Restart now** when finished.
-- **One-time importer download:** The first DOA2U or DOA3 import automatically downloads and SHA-256-verifies the shared `DOA2U-importer-<id>.zip` (~171 MB download, unpacked into `doa2u/` beside the exe) from GitHub Releases. If the download fails, you can retry or manually extract `doa2u/` from the release page beside `dead_or_alive_4.exe`.
+- **One-time importer download:** The first DOA2U or DOA3 import automatically downloads and SHA-256-verifies the shared `DOA2U-importer-<id>.zip` (~31 MB download on Windows, ~55 MB on Linux, unpacked into `doa2u/` beside the exe) from GitHub Releases. If the download fails, you can retry or manually extract `doa2u/` from the release page beside `dead_or_alive_4.exe`.
 - **Time & space:** Cold import takes **~1 min 40 sec** on a fast PC (longer on slower CPUs); warm re-imports take **~6 seconds**. Needs ~3 GB free in `user/` while working (+~4.2 GB temporarily if extracting from an `.iso`). Output goes to `user/costumes/doa2u`.
 - **Thanks to cambion0685 (Discord)**, whose DOA2U model editor and conversion engine powers this feature (see [Credits](#credits)).
 

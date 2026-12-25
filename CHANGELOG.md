@@ -16,7 +16,8 @@
 ### Added
 - **367 DOAX2 swimsuits (was 58):** They fill 113 costume slots; suits that differ only in colour share one slot, and two players can wear the same swimsuit offline in different colours. The import now takes about 240 MB on Windows (about 560 MB on Linux).
   - **Please import your DOAX2 swimsuits again** (**Esc -> Extras -> Import again...**). Until then your old import keeps working, without the new suits, accessories and fixes. Seven suits of the old set are gone: each was on a character who does not have it in DOAX2 (for example Kasumi in one of Lei Fang's).
-- **DOAX2 swimsuit accessories (offline):** After picking a swimsuit you can add hats, glasses, shoes and more in three rows, **HEAD**, **EYES** and **FEET**. Online matches show the swimsuits without accessories. The switch is in **Esc -> Extras**.
+  - **Found a bug with a DOAX2 costume or accessory?** Please report it in [issue #64](https://github.com/dwreckgg/doa4-online/issues/64), with the character, costume number and stage.
+- **DOAX2 swimsuit accessories (offline):** After picking a swimsuit you can add hair ornaments, tiaras, glasses, shoes and more in three rows, **HEAD**, **EYES** and **FEET**. Online matches show the swimsuits without accessories. The switch is in **Esc -> Extras**.
 - **Hide duplicate imported costumes:** A new switch in **Esc -> Extras**. If you imported from several games, an outfit they share is listed only once.
 
 ### Changed

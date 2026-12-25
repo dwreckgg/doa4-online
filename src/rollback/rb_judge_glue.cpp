@@ -161,19 +161,6 @@ std::atomic<uint64_t> g_checked{0};
 std::atomic<uint64_t> g_read_only[3] = {};    // a0, c0, e0
 std::atomic<uint64_t> g_watched_max[3] = {};  // a0, c0, e0
 
-uint32_t E0Offset() {
-#if defined(_WIN32)
-  static const uint32_t off = [] {
-    SYSTEM_INFO si{};
-    GetSystemInfo(&si);
-    return si.dwAllocationGranularity > 0x1000 ? 0x1000u : 0u;
-  }();
-  return off;
-#else
-  return 0u;
-#endif
-}
-
 // A guest view's host byte: the guest base plus a 32-bit view offset (VirtualQuery only reads its protection).
 const uint8_t* View(const uint8_t* base, uint64_t offset) { return base + offset; }
 
@@ -184,7 +171,7 @@ bool InvalidateGpuCounted(uint32_t address, uint32_t length) {
   const uint8_t* const g = g_guest_base;
   ViewRun runs[3];
   uint32_t checked = 0;
-  if (g != nullptr && (checked = GuestViewRuns(address, length, E0Offset(), runs)) > 0) {
+  if (g != nullptr && (checked = GuestViewRuns(address, length, rex::memory::detail::PhysicalHostOffset(0xE0000000u), runs)) > 0) {
     Add(g_checked, checked);
     for (int v = 0; v < 3; ++v) {
       if (runs[v].pages > 0) Add(g_read_only[v], ReadOnlyPages(View(g, runs[v].offset), runs[v].pages));

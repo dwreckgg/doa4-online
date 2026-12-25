@@ -146,6 +146,58 @@ int ComputeFramePaceUs(uint32_t local_tick, uint32_t min_remote_max_frame, uint3
 //   - Returns microseconds to sleep (clamped to [0, 25000]).
 int64_t AdvancePaceDeadlineUs(int64_t now_us, int target_us, int64_t* next_deadline_us);
 
+// ---- The local input that goes out in one step ----
+// Which input a copy plays for a tick is settled by the first bytes it sent for it, so each copy may choose for itself how
+// far ahead it sends (np_rules.h RoomSceneLead): the match's delay in the fight, further ahead in the scenes that are not
+// predicted. The other copies need not know.
+
+// The ticks to send in the step that plays next_tick, first..last: those from next_tick + match_delay up to
+// next_tick + lead that have not gone out yet. Empty while a larger lead from before is being used up.
+struct SendSpan {
+  uint32_t first = 1;
+  uint32_t last = 0;
+  bool Empty() const { return first > last; }
+};
+SendSpan LocalSendSpan(uint32_t next_tick, uint32_t match_delay, uint32_t lead, uint32_t sent_max_tick);
+
+class RollbackEngine;
+
+// The last 32 ticks of input this copy sent. It outlives the engine, for three uses:
+//   - The game's own store (sub_8242F270) still runs when a match ends (end_armed) or the engine is off, and writes the pad
+//     for tick + delay; with a larger lead that tick is on its way already, and new bytes for it would be played on this
+//     copy only. Keep() gives what must stand in the ring.
+//   - An engine that is reset inside a match has forgotten what went out: it takes it from here before anything is sent.
+//   - A copy that is still playing can ask for a tick after this copy has ended the match. The game's own handler only goes
+//     back 2 * delay ticks from the end, and the other copy may be up to its lead behind (AnswerAfterEnd).
+class SentInputs {
+ public:
+  static constexpr uint32_t kTicks = 32;
+
+  uint64_t MatchId() const { return match_id_; }
+  uint32_t MaxTick() const { return max_tick_; }
+  void Note(uint64_t match_id, uint32_t tick, const InputBytes& bytes);
+  // The bytes sent for this match's tick, or null.
+  const InputBytes* Find(uint64_t match_id, uint32_t tick) const;
+  // The same, or `stored` when none were sent.
+  InputBytes Keep(uint64_t match_id, uint32_t tick, const InputBytes& stored) const;
+  // What to answer to a request for `tick` when the engine no longer runs this match: only up to end_tick, the last tick
+  // this copy played. A request beyond the end is the game's to answer (with the input while it is still in the ring, else
+  // with "the match ended at ..").
+  const InputBytes* AnswerAfterEnd(uint64_t match_id, uint32_t tick, uint32_t end_tick) const;
+  // Records what was sent for next_tick and later in an engine that has forgotten it, so nothing goes out twice.
+  void GiveTo(RollbackEngine& eng, uint64_t match_id, uint32_t next_tick) const;
+
+ private:
+  struct Slot {
+    bool sent = false;
+    uint32_t tick = 0;
+    InputBytes bytes{};
+  };
+  uint64_t match_id_ = 0;
+  uint32_t max_tick_ = 0;
+  std::array<Slot, kTicks> slots_{};
+};
+
 // Proactive resend tuning: cooldown >= 60 ms and >= 1.25 * RTT (never shorter than 1 full RTT),
 // and distinct age thresholds for out-of-order gaps (fast, 2 ticks) vs trailing-head peer stalls.
 int64_t ProactiveResendCooldownUs(uint32_t max_rtt_ms);

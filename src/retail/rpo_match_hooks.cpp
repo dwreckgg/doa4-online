@@ -288,7 +288,7 @@ REX_HOOK_RAW(sub_8242F270) {
     if (const auto at = mt::FirstTickInputAt(v, MwLocalId(base), MwLoad32(base, kMwNetmatch + mt::kNmStoreSub))) {
       for (uint32_t i = 0; i < mt::kInputSubBytes; i += 4) MwStore32(base, *at + i, 0);
     }
-    doa4::rpo::rollback::OnLocalInputStored(base);
+    if (v.state == 3) doa4::rpo::rollback::OnLocalInputStored(base, v.match_id, v.tick + v.delay);
   }
 }
 
@@ -889,6 +889,8 @@ REX_HOOK_RAW(sub_8242F6E0) {
           ctx.r4.u64 = pad_buttons;
           ctx.r5.u64 = pad_floats;
           __imp__sub_8242F270(ctx, base);
+          if (v_wait.state == 3)
+            doa4::rpo::rollback::OnLocalInputStored(base, v_wait.match_id, next_tick + v_wait.delay);
           ctx.r3.u64 = kMwNetmatch;
           ctx.r4.u64 = (next_tick + v_wait.delay) & 0x1Fu;
           __imp__sub_8242F368(ctx, base);
