@@ -347,13 +347,13 @@ Native Linux x86-64 builds (`DOA4-alpha-v...-Linux-x64.tar.gz`) ship with every 
 
 ## macOS
 
-Experimental native Apple Silicon (ARM64) macOS builds (`DOA4-alpha-v...-macOS-arm64.tar.gz`) are attached to releases on the [Releases page](https://github.com/Dwreckgg/doa4-online/releases), using a native **Metal** graphics backend. Extract the archive and open `Play DOA4 macOS.command` to launch.
+Experimental native Apple Silicon (ARM64) macOS builds (`DOA4-alpha-v...-macOS-arm64.tar.gz`) are attached to releases on the [Releases page](https://github.com/Dwreckgg/doa4-online/releases), using the upstream SDL_GPU **Metal** renderer (macOS 26 or later). Extract the archive and open `Play DOA4 macOS.command` to launch.
 
 - **First launch & Gatekeeper:** Builds are not notarized. On first launch, `Play DOA4 macOS.command` verifies bundled signatures and offers a one-time approval prompt to clear download quarantine on only the game binary, its dylibs, and the launcher script.
 - **Graphics defaults:** Fresh macOS installations default to native 2x MSAA (toggleable via **Disable 2x MSAA** in **Esc -> Game -> Video**).
 - **Online & rollback:** Supports local play and **DOA ONLINE** public lobbies with rollback and cross-play.
 - **Updating:** Manual updates only for now — download and extract the newest `DOA4-alpha-v...-macOS-arm64.tar.gz` over your existing folder.
-- **More details & building from source:** See [docs/MACOS_METAL.md](docs/MACOS_METAL.md).
+- **More details & building from source:** See [docs/MACOS_NATIVE.md](docs/MACOS_NATIVE.md).
 
 ---
 

@@ -18,9 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 TAG = re.compile(r"(?:macos-)?alpha-v[0-9]+\.[0-9]+\.[0-9]+(?:-mac[0-9]+)?")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 REQUIRED = {
-    "libSDL3.0.dylib", "libdxilconv.dylib", "libmetalirconverter.dylib",
+    "libSDL3.0.dylib",
     "librexapp.dylib", "librexbase.dylib", "librexgpu.dylib",
-    "librexgpu-xenos-metal.dylib", "librexui-sdl3.dylib",
+    "librexgpu-xenos-null.dylib", "librexui-sdl3.dylib",
     "librexhid-sdl3.dylib", "librexapu-sdl3.dylib",
 }
 
@@ -127,12 +127,10 @@ def stage(build, out, tag, port_commit, sdk_commit):
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise ValueError(f"Output must be an empty directory: {out}")
     sdk = ROOT / "out/sdk-source/rexglue-sdk"
-    dxc = ROOT / "out/sdk-source/DirectXShaderCompiler"
-    converter = ROOT / "out/sdk-source/metal-shader-converter"
-    # An old incremental local build can still contain the diagnostic
-    # Vulkan module. Never pick it up in a native Metal-only archive.
+    # An incremental build may contain old Xenos Vulkan/Metal modules.
+    # The SDL_GPU native renderer uses the null Xenos driver instead.
     libs = {p.name: p for p in build.glob("*.dylib")
-            if p.is_file() and not p.name.startswith("librexgpu-xenos-vulkan")
+            if p.is_file() and not p.name.startswith(("librexgpu-xenos-vulkan", "librexgpu-xenos-metal"))
             and (p.name.startswith("librex") or p.name in REQUIRED or p.name == "libTracyClient.dylib")}
     if REQUIRED - libs.keys():
         raise ValueError("Missing runtime libraries: " + ", ".join(sorted(REQUIRED - libs.keys())))
@@ -148,17 +146,13 @@ def stage(build, out, tag, port_commit, sdk_commit):
         copy_file(ROOT / "THIRD_PARTY_NOTICES.md", base / "THIRD_PARTY_NOTICES.md")
         notices = base / "licenses"
         copy_file(sdk / "LICENSE", notices / "ReXGlue/LICENSE")
-        # Keep SDK and converter attributions alongside distributed libraries.
+        # Keep SDK attributions alongside distributed libraries.
         shutil.copytree(sdk / "docs/licenses", notices / "ReXGlue/third-party", dirs_exist_ok=True)
         for src in sorted((sdk / "thirdparty").iterdir()):
             if src.is_dir():
                 for p in sorted(src.iterdir()):
                     if p.is_file() and p.name.upper().startswith(("LICENSE", "COPYING", "NOTICE")):
                         copy_file(p, notices / "ReXGlue" / src.name / p.name)
-        for name in ("LICENSE.TXT", "ThirdPartyNotices.txt"):
-            copy_file(dxc / name, notices / "DirectXShaderCompiler" / name)
-        for name in ("LICENSE.txt", "Acknowledgements.rtf"):
-            copy_file(converter / "include" / name, notices / "MetalShaderConverter" / name)
         # Verify architecture and dependencies before archiving. Use the
         # portable install IDs on copied libraries; continue rejecting any
         # real unbundled dependency from the host.
@@ -179,7 +173,7 @@ def stage(build, out, tag, port_commit, sdk_commit):
             "No game data, personal saves, keys, or generated source files are included.\n"
             "This is an experimental Apple Silicon (native Metal) release for DOA4 Online.\n"
             "Online cross-play and rollback on macOS are still experimental. Manual release updates only.\n"
-            "The Metal Shader Converter is distributed solely for shader conversion on Apple hardware.\n"
+            "Requires macOS 26 or later. Uses the SDL_GPU Metal backend.\n"
             "This archive is not notarized; macOS may ask you to approve opening it.\n",
             encoding="utf-8")
         for script in (base / "Play DOA4 macOS.command", base / "tools/run_macos.sh"):

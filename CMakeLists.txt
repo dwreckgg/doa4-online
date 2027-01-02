@@ -4,7 +4,10 @@
 
 cmake_minimum_required(VERSION 3.25)
 if (APPLE)
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "Minimum macOS version to build for")
+    # Floating-point std::from_chars in Apple libc++ requires macOS 26.
+    if (NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET OR CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "26.0")
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "26.0" CACHE STRING "Minimum macOS version to build for" FORCE)
+    endif ()
 endif ()
 project(dead_or_alive_4 LANGUAGES CXX C)
 

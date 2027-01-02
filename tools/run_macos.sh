@@ -250,7 +250,7 @@ cd "$build"
 # On Apple Silicon, CoreAudio may report a six-channel built-in speaker
 # device without a discrete 5.1 speaker layout. Default to a proper stereo
 # downmix; allow explicit opt-in to automatic/surround output for HDMI users.
-args=(--gpu.driver=metal "--apu.speakers=${DOA4_MAC_SPEAKERS:-stereo}" "--user_data_root=$user_data")
+args=(--gpu.driver=doa4_native "--apu.speakers=${DOA4_MAC_SPEAKERS:-stereo}" "--user_data_root=$user_data")
 if [[ -f "$game/default.xex" ]]; then
   args+=("--game_data_root=$game")
 fi

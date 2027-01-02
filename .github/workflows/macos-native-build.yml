@@ -56,6 +56,7 @@ jobs:
           git clone --filter=blob:none "$repo" rexglue-sdk
           git -C rexglue-sdk checkout "$commit"
           git -C rexglue-sdk submodule update --init --recursive
+          git -C rexglue-sdk apply "$GITHUB_WORKSPACE/doa4-recomp/patches/rexglue-b6fa242d-macos-native-compat.patch"
       - name: Install build deps and Vulkan SDK
         env:
           VULKAN_SDK_VERSION: "1.4.363.1"
@@ -118,6 +119,12 @@ jobs:
               exit 1
             fi
           done < <(awk '/^[[:space:]]+@rpath\// { print $1 }' <<< "$libs")
+      - name: Repeated Darwin write-watch recovery
+        working-directory: doa4-recomp
+        run: |
+          set -o pipefail
+          REXSDK_DIR="$GITHUB_WORKSPACE/rexglue-sdk" DOA4_MAC_BUILD_DIR="$PWD/out/build/mac-arm64-release" \
+            bash tests/macos/run_repeated_write_watch.sh 512 2>&1 | tee write_watch_test.log
       - name: Host tests
         working-directory: doa4-recomp
         run: |
@@ -137,3 +144,4 @@ jobs:
             doa4-recomp/msl_compiler_test.log
             doa4-recomp/runtime_libs.log
             doa4-recomp/host_tests.log
+            doa4-recomp/write_watch_test.log

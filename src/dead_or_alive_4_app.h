@@ -4594,7 +4594,11 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
   // The test driver's atomic command file contains: sequence mask hold_ms action [mask_p2].
   // Dual-pad mode is a separate explicit opt-in and isolates guest input from physical devices.
   // Action 1 captures a frame; 2/3 switch windowed/fullscreen in memory only; 4 reads stage status.
-  void MacOfflineTestTick(rex::netplay::IHidTitleControl* hid) {
+  template <typename Hid>
+  void MacOfflineTestTick(Hid* hid) {
+    constexpr bool has_dual_pad = requires(Hid& control) {
+      control.SetMacOfflineDualPad(false, uint16_t{0}, uint16_t{0});
+    };
     static const char* path = std::getenv("DOA4_MAC_TEST_CONTROL");
     if (!path || !*path || !hid) return;
     using Clock = std::chrono::steady_clock;
@@ -4604,6 +4608,7 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
     static bool held = false;
     static bool dual_enabled = false;
     static const bool dual_requested = [] {
+      if constexpr (!has_dual_pad) return false;
       const char* dual = std::getenv("DOA4_MAC_TEST_DUAL_PAD");
       const char* rp = std::getenv("DOA4_RP");
       return dual && std::string_view(dual) == "1" && rp && std::string_view(rp) == "off";
@@ -4614,12 +4619,16 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
                          !doa4::np::Active();
     if (dual_requested && offline != dual_enabled) {
       dual_enabled = offline;
-      hid->SetMacOfflineDualPad(dual_enabled, 0, 0);
+      if constexpr (has_dual_pad) hid->SetMacOfflineDualPad(dual_enabled, 0, 0);
       held = false;
     }
     if (held && (!offline || now >= release_at)) {
-      if (dual_enabled) hid->SetMacOfflineDualPad(true, 0, 0);
-      else hid->SetTestButtons(0);
+      if constexpr (has_dual_pad) {
+        if (dual_enabled) hid->SetMacOfflineDualPad(true, 0, 0);
+        else hid->SetTestButtons(0);
+      } else {
+        hid->SetTestButtons(0);
+      }
       held = false;
     }
     if (!offline || now < next_poll) return;
@@ -4631,8 +4640,12 @@ class DeadOrAlive4App : public rex::app::TitleApp, public rex::ui::IUIEventListe
         seq <= last_seq || mask > 0xffff || hold_ms > 10000 || photo > 4 ||
         (dual_enabled && (!(command >> mask_p2) || mask_p2 > 0xffff))) return;
     last_seq = seq;
-    if (dual_enabled) {
-      hid->SetMacOfflineDualPad(true, static_cast<uint16_t>(mask), static_cast<uint16_t>(mask_p2));
+    if constexpr (has_dual_pad) {
+      if (dual_enabled) {
+        hid->SetMacOfflineDualPad(true, static_cast<uint16_t>(mask), static_cast<uint16_t>(mask_p2));
+      } else {
+        hid->SetTestButtons(static_cast<uint16_t>(mask));
+      }
     } else {
       hid->SetTestButtons(static_cast<uint16_t>(mask));
     }

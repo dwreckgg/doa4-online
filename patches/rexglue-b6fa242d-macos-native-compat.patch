@@ -1,0 +1,378 @@
+diff --git a/include/rex/savestate.h b/include/rex/savestate.h
+index 838b49e7..c141750d 100644
+--- a/include/rex/savestate.h
++++ b/include/rex/savestate.h
+@@ -33,11 +33,19 @@ struct PPCContext;  // rex/ppc/context.h (global namespace); CtxHash (T14) reads
+ 
+ namespace rex::savestate {
+ 
++#if REX_PLATFORM_MAC
++inline constexpr size_t kMacStoreMapSize = 1u << 20;
++#endif
++
+ // What Enable needs from Memory.
+ struct Setup {
+   uint8_t* virtual_membase;
+   uint8_t* physical_membase;
+   rex::memory::FileMappingHandle mapping;
++#if REX_PLATFORM_MAC
++  // MapViewsMac owns a PROT_NONE prefix immediately below virtual_membase.
++  bool store_map_reserved = false;
++#endif
+ };
+ 
+ // The switch: non-zero once Enable has placed the map. The inline tests read it. Enable sets g_on and the map
+diff --git a/src/base/CMakeLists.txt b/src/base/CMakeLists.txt
+index a552e0fe..bc997e20 100644
+--- a/src/base/CMakeLists.txt
++++ b/src/base/CMakeLists.txt
+@@ -86,7 +86,9 @@ target_compile_definitions(
+ )
+ rex_target_pch(rexbase)
+ 
+-if (MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
++if (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64|arm64" OR CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
++  set_source_files_properties(savestate/savestate_miss.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
++elseif (MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+   set_source_files_properties(
+     savestate/savestate_miss.cpp
+     PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS "/clang:-mno-vzeroupper"
+diff --git a/src/base/crash.cpp b/src/base/crash.cpp
+index 1386b584..4e40d2f0 100644
+--- a/src/base/crash.cpp
++++ b/src/base/crash.cpp
+@@ -235,6 +235,12 @@ void ReportFault(const FaultReport& fault) {
+     Line("fault address: {:#018x} ({})", *fault.fault_address,
+          fault.access.empty() ? std::string_view("unknown") : fault.access);
+   }
++#if REX_PLATFORM_MAC && REX_ARCH_ARM64
++  if (fault.darwin_esr) {
++    Line("Darwin signal: code={} esr={:#010x} far={:#018x}", fault.darwin_signal_code,
++         *fault.darwin_esr, fault.darwin_far);
++  }
++#endif
+   DescribeAddress(fault.fault_address.value_or(0));
+   if (fault.context) {
+     LogRegisters(*fault.context);
+diff --git a/src/base/crash_posix.cpp b/src/base/crash_posix.cpp
+index 51824a1e..ee8ec13b 100644
+--- a/src/base/crash_posix.cpp
++++ b/src/base/crash_posix.cpp
+@@ -45,6 +45,10 @@ namespace {
+ constexpr size_t kAltStackSize = size_t{128} * 1024;
+ constexpr int kBacktraceFrames = 32;
+ constexpr u32 kMaxRepeatedFaults = 64;
++#if REX_PLATFORM_MAC && REX_ARCH_ARM64
++// The PPC SEH layer may forward a signal before the SDK sees a write watch.
++thread_local int t_last_forwarded_signal = 0;
++#endif
+ constexpr u32 kReportWatchdogSeconds = 10;
+ constexpr std::array kReporterSignals = {SIGSEGV, SIGILL, SIGBUS, SIGFPE, SIGABRT};
+ 
+@@ -265,6 +269,16 @@ void ReportFatalSignal(int signal_number, siginfo_t* info, void* signal_context)
+     fault.fault_address = reinterpret_cast<u64>(info->si_addr);
+     if (signal_number == SIGSEGV || signal_number == SIGBUS) {
+       fault.access = access;
++#if REX_PLATFORM_MAC && REX_ARCH_ARM64
++      if (signal_context) {
++        auto* uc = static_cast<ucontext_t*>(signal_context);
++        if (uc->uc_mcontext) {
++          fault.darwin_esr = uc->uc_mcontext->__es.__esr;
++          fault.darwin_far = uc->uc_mcontext->__es.__far;
++          fault.darwin_signal_code = info->si_code;
++        }
++      }
++#endif
+     }
+   }
+   detail::ReportFault(fault);
+@@ -273,7 +287,11 @@ void ReportFatalSignal(int signal_number, siginfo_t* info, void* signal_context)
+ 
+ void ForwardSignal(struct sigaction& original, int signal_number, siginfo_t* info,
+                    void* signal_context) {
++#if REX_PLATFORM_MAC && REX_ARCH_ARM64
++  int& last_signal = t_last_forwarded_signal;
++#else
+   thread_local int last_signal = 0;
++#endif
+   thread_local void* last_address = nullptr;
+   thread_local u32 repeats = 0;
+   void* address = info ? info->si_addr : nullptr;
+@@ -306,6 +324,13 @@ void ForwardSignal(struct sigaction& original, int signal_number, siginfo_t* inf
+ 
+ namespace detail {
+ 
++#if REX_PLATFORM_MAC && REX_ARCH_ARM64
++void ResetForwardedFault() {
++  // Signal numbers are nonzero. The next forward starts a fresh count.
++  t_last_forwarded_signal = 0;
++}
++#endif
++
+ bool IsReadable(u64 address, u64 size) {
+   std::array<int, 2> pipe_fds{};
+   if (pipe(pipe_fds.data()) != 0) {
+diff --git a/src/base/crash_report.h b/src/base/crash_report.h
+index 3e1d7449..c589eedb 100644
+--- a/src/base/crash_report.h
++++ b/src/base/crash_report.h
+@@ -41,6 +41,12 @@ struct FaultReport {
+   std::string_view access;
+   /** Registers, or null when none were captured. */
+   const HostThreadContext* context = nullptr;
++#if REX_PLATFORM_MAC && REX_ARCH_ARM64
++  // Keep the raw syndrome and FAR alongside the delivered signal address.
++  std::optional<u32> darwin_esr;
++  u64 darwin_far = 0;
++  int darwin_signal_code = 0;
++#endif
+ };
+ 
+ /** Takes the report guard. */
+@@ -104,6 +110,11 @@ void UninstallPlatform();
+ /** Sends every later report line through WriteRaw instead of the logger. */
+ void UseRawOutput();
+ 
++#if REX_PLATFORM_MAC && REX_ARCH_ARM64
++// A handled write watch ends the sequence of unclaimed, repeating faults.
++void ResetForwardedFault();
++#endif
++
+ /**
+  * Writes a report line to stderr and the log file without allocating or locking.
+  *
+diff --git a/src/base/exception_handler_posix.cpp b/src/base/exception_handler_posix.cpp
+index e1311918..96450200 100644
+--- a/src/base/exception_handler_posix.cpp
++++ b/src/base/exception_handler_posix.cpp
+@@ -225,11 +225,17 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
+       // Bit 6 of a Data Abort syndrome is set for a write.
+ #if REX_PLATFORM_MAC
+       {
+-        // Darwin keeps the syndrome and the fault address of the last exception in __es.
++        // Darwin supplies the synchronous exception address in siginfo. FAR
++        // describes the last CPU exception and is not reliable in every signal
++        // context (for example when the syndrome has FnV set). Don't replace
++        // si_addr with FAR: that can send a recoverable guest write-watch fault
++        // to another page or outside the guest mapping altogether.
+         const u32 mac_esr = mcontext->__es.__esr;
+         const u32 mac_exception_class = mac_esr >> 26;
+-        if ((mac_exception_class & 0b111110) == 0b100100) {
+-          fault_address = mcontext->__es.__far;
++        if (signal_info->si_code <= 0) {
++          // A process-generated signal is not a guest memory fault.
++          access_violation_operation = Exception::AccessViolationOperation::kUnknown;
++        } else if ((mac_exception_class & 0b111110) == 0b100100) {
+           access_violation_operation = (mac_esr & (1U << 6))
+                                            ? Exception::AccessViolationOperation::kWrite
+                                            : Exception::AccessViolationOperation::kRead;
+@@ -289,6 +295,14 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
+ 
+   for (size_t i = 0; i < g_handlers.size() && g_handlers[i].fn; ++i) {
+     if (g_handlers[i].fn(&ex, g_handlers[i].data)) {
++#if REX_PLATFORM_MAC && REX_ARCH_ARM64
++      // SEH forwards SIGBUS here before the memory handler can service it.
++      // A re-armed watch can fault at exactly the same address every frame.
++      if (ex.GetCode() == Exception::Code::kAccessViolation &&
++          ex.GetAccessViolationOperation() == Exception::AccessViolationOperation::kWrite) {
++        detail::ResetForwardedFault();
++      }
++#endif
+ #if REX_ARCH_AMD64
+ #if REX_PLATFORM_MAC
+       mcontext->__ss.__rip = thread_context.rip;
+diff --git a/src/base/savestate/savestate_log.cpp b/src/base/savestate/savestate_log.cpp
+index c6aa9baa..00d1d6f5 100644
+--- a/src/base/savestate/savestate_log.cpp
++++ b/src/base/savestate/savestate_log.cpp
+@@ -33,7 +33,9 @@
+ #include <thread>
+ #include <vector>
+ 
++#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+ #include <immintrin.h>
++#endif
+ 
+ #include <rex/memory/virtual_memory.h>
+ 
+@@ -41,6 +43,16 @@ namespace rex::savestate {
+ 
+ namespace {
+ 
++inline void CpuPause() {
++#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
++  _mm_pause();
++#elif defined(__aarch64__)
++  __asm__ volatile("yield");
++#else
++  std::this_thread::yield();
++#endif
++}
++
+ constexpr uint32_t kPageSize = 4096;
+ constexpr uint32_t kPageCount = 1u << 20;              // the guest's 4 GB in pages
+ constexpr uint32_t kWords = kPageCount / 64;           // a page set: one bit a page
+@@ -158,7 +170,7 @@ uint32_t* KeysOf(uint8_t* chunk) {
+ 
+ void PoolLock() {
+   while (g_pool_busy.test_and_set(std::memory_order_acquire)) {
+-    _mm_pause();
++    CpuPause();
+   }
+ }
+ 
+@@ -191,10 +203,14 @@ uint8_t* TakeChunk() {
+   // rep stosq (8 bytes/iter, 1024-byte key table is 4 KB-aligned), no VEX code (ruling L12) and 8x fewer iterations
+   // than rep stosb on CPUs without ERMS (e.g. AMD FX / Zen 1-2).
+   static_assert((kChunkPages * sizeof(uint32_t)) % 8 == 0);
++#if defined(__x86_64__) || defined(_M_X64)
+   uint64_t* keys = reinterpret_cast<uint64_t*>(KeysOf(chunk));
+   size_t count = (kChunkPages * sizeof(uint32_t)) / 8;
+   uint64_t fill = ~uint64_t{0};
+   __asm__ volatile("rep stosq" : "+D"(keys), "+c"(count) : "a"(fill) : "memory");
++#else
++  std::memset(KeysOf(chunk), 0xff, kChunkPages * sizeof(uint32_t));
++#endif
+   return chunk;
+ }
+ 
+@@ -260,7 +276,7 @@ void Retire(Frame& frame) {
+ 
+ void DetectorLock(Frame& frame) {
+   while (frame.detector_busy.test_and_set(std::memory_order_acquire)) {
+-    _mm_pause();
++    CpuPause();
+   }
+ }
+ 
+@@ -387,8 +403,12 @@ bool RangeOk(uint32_t first_page, uint32_t page_count) {
+ // Bridge) while remaining fast-string accelerated on ERMS CPUs.
+ void CopyPage(uint8_t* to, const uint8_t* from) {
+   static_assert(kPageSize % 8 == 0);
++#if defined(__x86_64__) || defined(_M_X64)
+   size_t count = kPageSize / 8;
+   __asm__ volatile("rep movsq" : "+D"(to), "+S"(from), "+c"(count) : : "memory");
++#else
++  std::memcpy(to, from, kPageSize);
++#endif
+ }
+ 
+ // A miss on a page the log keeps: claim on the key byte, copy, clear the other aliases, release the key (L4).
+@@ -425,7 +445,7 @@ void ClaimAndCopy(uint8_t* map, uint32_t key) {
+       state.store(kQuiet, std::memory_order_release);
+       return;
+     }
+-    _mm_pause();  // kCopying: another thread copies it
++    CpuPause();  // kCopying: another thread copies it
+   }
+ }
+ 
+diff --git a/src/base/savestate/savestate_map.cpp b/src/base/savestate/savestate_map.cpp
+index d203ef5b..5291bdd9 100644
+--- a/src/base/savestate/savestate_map.cpp
++++ b/src/base/savestate/savestate_map.cpp
+@@ -12,6 +12,9 @@
+ #include <rex/savestate.h>
+ 
+ #include <atomic>
++#if REX_PLATFORM_MAC
++#include <sys/mman.h>
++#endif
+ 
+ #include <rex/memory/virtual_memory.h>
+ #include <rex/memory/map_table.h>
+@@ -66,6 +69,27 @@ bool Enable(const Setup& setup) {
+     return false;
+   }
+   uint8_t* const want = setup.virtual_membase - kMapSize;
++#if REX_PLATFORM_MAC
++  static_assert(kMacStoreMapSize == kMapSize);
++  // MapViewsMac already owns this range. Commit only changes protection.
++  // For standalone callers use a non-fixed hint, never destructive MAP_FIXED.
++  if (!setup.store_map_reserved) {
++    void* reservation = mmap(want, kMapSize, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
++    if (reservation != want) {
++      if (reservation != MAP_FAILED) munmap(reservation, kMapSize);
++      return false;
++    }
++  }
++  if (mprotect(want, kMapSize, PROT_READ | PROT_WRITE) != 0 ||
++      !detail::PlaceSaveView(setup.mapping, setup.virtual_membase)) {
++    if (setup.store_map_reserved) {
++      mprotect(want, kMapSize, PROT_NONE);
++    } else {
++      munmap(want, kMapSize);
++    }
++    return false;
++  }
++#else
+   // Reserve first, then commit: a reservation refuses a range that is already taken on every platform (on POSIX a
+   // commit-type AllocFixed would re-protect an existing mapping instead).
+   void* const reserved = rex::memory::AllocFixed(want, kMapSize, rex::memory::AllocationType::kReserve,
+@@ -87,6 +111,7 @@ bool Enable(const Setup& setup) {
+     rex::memory::DeallocFixed(want, kMapSize, rex::memory::DeallocationType::kRelease);
+     return false;
+   }
++#endif
+   g_map = want;  // fresh pages read 0: nothing is armed
+   g_virt_base = reinterpret_cast<uintptr_t>(setup.virtual_membase);
+   g_armed_any = 0;
+diff --git a/src/kernel/memory.cpp b/src/kernel/memory.cpp
+index b8ec2793..0db02abe 100644
+--- a/src/kernel/memory.cpp
++++ b/src/kernel/memory.cpp
+@@ -511,12 +511,13 @@ int GuestAddressSpace::MapViewsMac() {
+       static_cast<size_t>(kViewRanges[rex::CountOf(kViewRanges) - 1].virtual_address_end -
+                           kViewRanges[0].virtual_address_start + 1);
+ 
+-  void* reserved_base = mmap(nullptr, total_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++  constexpr size_t prefix = rex::savestate::kMacStoreMapSize;
++  void* reserved_base = mmap(nullptr, total_size + prefix, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+   if (reserved_base == MAP_FAILED) {
+     REXSYS_FAIL(1, "MapViewsMac: reserve failed: {}", std::strerror(errno));
+   }
+ 
+-  u8* mapping_base = reinterpret_cast<u8*>(reserved_base);
++  u8* mapping_base = reinterpret_cast<u8*>(reserved_base) + prefix;
+ 
+   for (size_t n = 0; n < rex::CountOf(kViewRanges); n++) {
+     size_t view_size = static_cast<size_t>(kViewRanges[n].virtual_address_end -
+@@ -532,7 +533,7 @@ int GuestAddressSpace::MapViewsMac() {
+           "MapViewsMac: map failed view {} addr 0x{:016X} size 0x{:X} offset 0x{:X} err {} ({})", n,
+           reinterpret_cast<uintptr_t>(target_address), view_size, file_offset, err,
+           std::strerror(err));
+-      munmap(reserved_base, total_size);
++      munmap(reserved_base, total_size + prefix);
+       for (auto& view : views_.all_views) {
+         view = nullptr;
+       }
+@@ -571,6 +572,12 @@ void GuestAddressSpace::BumpAccessRevokeEpoch() noexcept {
+ 
+ void GuestAddressSpace::UnmapViews() {
+   BumpAccessRevokeEpoch();
++#if REX_PLATFORM_MAC
++  if (views_.all_views[0]) {
++    constexpr size_t prefix = rex::savestate::kMacStoreMapSize;
++    munmap(views_.all_views[0] - prefix, prefix);
++  }
++#endif
+   for (size_t n = 0; n < rex::CountOf(views_.all_views); n++) {
+     if (views_.all_views[n]) {
+       size_t length = kViewRanges[n].virtual_address_end - kViewRanges[n].virtual_address_start + 1;
+diff --git a/src/kernel/savestate_glue.cpp b/src/kernel/savestate_glue.cpp
+index 4a381ac5..5546a779 100644
+--- a/src/kernel/savestate_glue.cpp
++++ b/src/kernel/savestate_glue.cpp
+@@ -93,8 +93,10 @@ bool EnableFor(rex::kernel::TitleRuntime& runtime) {
+   }
+   SetSeams(Seams{&KindOfCurrentThread, &SeamProtectOnRelease, &SeamInvalidate, &SeamCurrentRecord,
+                  &SeamReadSpLr, &KindNameOfCurrentThread});
+-  const Setup setup{memory->GetVirtualMembase(), memory->GetPhysicalMembase(),
+-                    memory->GetMapping()};
++  Setup setup{memory->GetVirtualMembase(), memory->GetPhysicalMembase(), memory->GetMapping()};
++#if REX_PLATFORM_MAC
++  setup.store_map_reserved = true;
++#endif
+   if (!Enable(setup)) {
+     return false;
+   }

@@ -6649,9 +6649,9 @@ def test_macos_install_names(root):
 
 
 def test_macos_metal_only_archive(root):
-    # An old local build may still have diagnostic Vulkan files. Stage a
-    # fake native runtime with both stale and absent Vulkan to exercise the
-    # actual archive collection without requiring a GPU or Mach-O binaries.
+    # The SDL_GPU native renderer uses the null Xenos driver. Old builds
+    # may still contain legacy Vulkan/Metal Xenos modules and converter
+    # libraries; neither stale nor clean archives should include them.
     from pathlib import Path
     import tarfile
     from unittest.mock import patch
@@ -6659,7 +6659,12 @@ def test_macos_metal_only_archive(root):
     fake = Path(root) / "source"
     build = Path(root) / "build"
     build.mkdir()
-    for name in {"dead_or_alive_4", *module.REQUIRED, "librexgpu-xenos-vulkan.dylib"}:
+    required = {"dead_or_alive_4", "libSDL3.0.dylib", "librexapp.dylib",
+                "librexbase.dylib", "librexgpu.dylib", "librexgpu-xenos-null.dylib",
+                "librexui-sdl3.dylib", "librexhid-sdl3.dylib", "librexapu-sdl3.dylib"}
+    stale_modules = {"librexgpu-xenos-vulkan.dylib", "librexgpu-xenos-metal.dylib",
+                     "libdxilconv.dylib", "libmetalirconverter.dylib"}
+    for name in required | stale_modules:
         (build / name).touch()
     stale = build / "vulkan/lib"
     stale.mkdir(parents=True)
@@ -6684,7 +6689,8 @@ def test_macos_metal_only_archive(root):
     for suffix in ("stale", "clean"):
         out = Path(root) / suffix
         if suffix == "clean":
-            (build / "librexgpu-xenos-vulkan.dylib").unlink()
+            for name in stale_modules:
+                (build / name).unlink()
             shutil.rmtree(build / "vulkan")
         with patch.object(module, "ROOT", fake), \
              patch.object(module, "runtime_search_paths", return_value=["@loader_path"]), \
@@ -6696,13 +6702,13 @@ def test_macos_metal_only_archive(root):
         archive = next(out.glob("*.tar.gz"))
         with tarfile.open(archive) as tf:
             names = tf.getnames()
-        check(any(n.endswith("/librexgpu-xenos-metal.dylib") for n in names),
-              f"macOS {suffix}: Metal driver included")
+        check(required <= {Path(n).name for n in names},
+              f"macOS {suffix}: executable, SDL_GPU runtime and null Xenos driver included")
         check(not any("/vulkan/" in n or n.endswith("/vulkan") or
-                      Path(n).name.startswith("librexgpu-xenos-vulkan") or
-                      Path(n).name in ("libMoltenVK.dylib", "libvulkan.1.dylib")
+                      Path(n).name.startswith(("librexgpu-xenos-vulkan", "librexgpu-xenos-metal")) or
+                      Path(n).name in stale_modules | {"libMoltenVK.dylib", "libvulkan.1.dylib"}
                       for n in names),
-              f"macOS {suffix}: no Vulkan module, runtime or ICD in archive")
+              f"macOS {suffix}: no legacy Xenos GPU modules, Vulkan runtime or shader converters")
 
 
 def test_macos_attach_retry(root):
